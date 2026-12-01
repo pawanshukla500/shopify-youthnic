@@ -1,5 +1,6 @@
 import prisma from '../../database/prisma';
 import { config } from '../../config';
+import { pickupActionState } from '../returns/return-tracking';
 import shopifyService from '../shopify/shopify.service';
 import delhiveryService from '../delhivery/delhivery.service';
 import velocityService from '../velocity/velocity.service';
@@ -1741,7 +1742,9 @@ class OrderService {
       refundArn: order.refundArn || refundSummary.refundArn,
       refundSource: order.refundSource || refundSummary.refundSource,
       refundGatewayStatus: order.refundGatewayStatus || refundSummary.refundGatewayStatus,
-      returns: (order.returns || []).map((ret: any) => {
+      returns: (order.returns || []).map((raw: any) => {
+        // Same Cancel & Re-raise / Reschedule rules and tooltips as the Returns tab.
+        const ret = { ...raw, pickupAction: pickupActionState(raw, new Date(), config.tracking.returnPickupSlaHours) };
         if (ret.isExchange || ret.returnStatus === 'CANCELLED') return ret;
         const isRetRefunded = ret.refundStatus === 'PROCESSED' || ret.returnStatus === 'REFUNDED' || Boolean(ret.shopifyRefundId);
         if (!isRetRefunded) return ret;

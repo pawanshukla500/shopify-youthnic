@@ -97,6 +97,26 @@ REFUNDED_ORDER = {
 }
 
 
+# Velocity reverse pickup the courier failed to collect (the case from the order page screenshot).
+STUCK_PICKUP_ORDER = json.loads(json.dumps(REFUNDED_ORDER))
+STUCK_PICKUP_ORDER.update({
+    "id": 1885, "shopifyOrderName": "#26YOU6301", "status": "RETURN_REQUESTED",
+    "financialStatus": "paid", "refundSummary": None,
+})
+STUCK_PICKUP_ORDER["returns"] = [{
+    "id": 31, "orderId": 1885, "returnWaybillNumber": "VELR1388568849", "carrier": "Velocity",
+    "returnStatus": "PICKUP_SCHEDULED", "qcStatus": None, "refundStatus": "NONE", "refundAmount": 1499,
+    "returnReason": "Quality is not good", "createdAt": "2026-11-25T09:00:00Z",
+    "pickupIssue": "No pickup within 72h of scheduling",
+    "pickupAction": {
+        "issue": "No pickup within 72h of scheduling",
+        "reraise": {"enabled": True, "reason": "No pickup within 72h of scheduling"},
+        "reschedule": {"enabled": False, "reason": "Velocity has no API to reschedule a reverse pickup. Use Cancel & Re-raise."},
+    },
+    "items": REFUNDED_ORDER["returns"][0]["items"],
+}]
+
+
 def run():
     artifacts = Path(os.environ.get("ORDER_UI_ARTIFACT_DIR") or tempfile.mkdtemp(prefix="youthnic-order-ui-"))
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -156,6 +176,17 @@ def run():
                                 "refundSource": "Original UPI (@ptaxis) via Easebuzz",
                             }))
                             return
+                    if route.request.method == "POST" and path == "returns/31/reraise-pickup":
+                        route.fulfill(content_type="application/json", body=json.dumps({
+                            "success": True, "oldWaybill": "VELR1388568849", "newWaybill": "VELR2000000001", "carrier": "Velocity",
+                        }))
+                        return
+                    if path == "orders/1885":
+                        route.fulfill(content_type="application/json", body=json.dumps({"order": STUCK_PICKUP_ORDER}))
+                        return
+                    if path == "orders/1885/payment":
+                        route.fulfill(content_type="application/json", body=json.dumps({"payment": STUCK_PICKUP_ORDER}))
+                        return
                     if path == "orders/1883" or path.endswith("/refresh-shopify"):
                         data = {"order": current}
                     elif path == "orders/1883/payment":
@@ -257,6 +288,28 @@ def run():
                 page.get_by_role("button", name="Dark", exact=True).click()
                 page.wait_for_timeout(150)
                 page.screenshot(path=str(artifacts / "refund-order-dark.png"), full_page=True)
+
+                # Cancel & Re-raise straight from the order page's return card
+                page.set_viewport_size({"width": 1440, "height": 1000})
+                page.goto(BASE + "/orders/1885")
+                card = page.locator(".pickup-actions").first
+                expect(card).to_contain_text("Pickup Issue: No pickup within 72h of scheduling")
+                reraise = card.get_by_role("button", name="Cancel & Re-raise")
+                expect(reraise).to_be_enabled()
+                expect(card.get_by_role("button", name="Reschedule")).to_be_disabled()
+                expect(card.locator("span[title^='Velocity has no API']")).to_have_count(1)
+                reraise.click()
+                dialog = page.get_by_role("dialog")
+                expect(dialog).to_contain_text("Cancel AWB VELR1388568849 with Velocity")
+                dialog.get_by_placeholder("e.g. Customer confirmed availability on call").fill("Courier never came")
+                dialog.get_by_role("button", name="Cancel & Re-raise").click()
+                expect(page.get_by_text("Pickup re-raised: new AWB VELR2000000001")).to_be_visible()
+                assert "returns/31/reraise-pickup" in mutations, mutations
+                for width in [375, 1440]:
+                    page.set_viewport_size({"width": width, "height": 900})
+                    page.wait_for_timeout(150)
+                    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), f"pickup-{width}"
+                page.screenshot(path=str(artifacts / "order-pickup-reraise-mobile.png"), full_page=False)
 
                 assert not errors, errors
                 browser.close()

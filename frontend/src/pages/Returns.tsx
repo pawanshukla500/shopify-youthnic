@@ -5,6 +5,7 @@ import { api, apiError, decideReturnIssue, getReturns, reraiseReturnPickup, resc
 import { formatDate, formatMoney } from '../lib'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { ManualRefundModal, encodeFileBase64 } from '../components/ManualRefundModal'
+import { PickupActionModal } from '../components/PickupActionModal'
 import { isCodRefundPending, isCodReturn, isReturnRefundSettled, returnSegment, type ReturnSegment } from '../return-segments'
 import type { ReturnRecord } from '../types'
 import './Returns.css'
@@ -751,70 +752,6 @@ export function Returns() {
         />
       )}
     </div>
-  )
-}
-
-/** Confirmation for Cancel & Re-raise / Reschedule. The button locks while the request runs. */
-function PickupActionModal({
-  target,
-  onClose,
-  onDone,
-}: {
-  target: { item: ReturnRecord; mode: 'reraise' | 'reschedule' }
-  onClose: () => void
-  onDone: () => void
-}) {
-  const toast = useToast()
-  const [reason, setReason] = useState('')
-  const reraise = target.mode === 'reraise'
-  const item = target.item
-  const mutation = useMutation({
-    mutationFn: () => (reraise ? reraiseReturnPickup(item.id, reason.trim()) : rescheduleReturnPickup(item.id, reason.trim())),
-    onSuccess: (res: any) => {
-      toast.toast(
-        'success',
-        reraise ? `Pickup re-raised: new AWB ${res.newWaybill} (${res.oldWaybill} cancelled).` : `Pickup rescheduled for AWB ${res.waybill}.`
-      )
-      onDone()
-    },
-    onError: (err) => toast.toast('error', apiError(err)),
-  })
-  const busy = mutation.isPending
-
-  return (
-    <Modal
-      isOpen
-      onClose={busy ? () => undefined : onClose}
-      title={reraise ? 'Cancel and re-raise this pickup?' : 'Reschedule this pickup?'}
-      description={`${item.order?.shopifyOrderName || `Return #${item.id}`} · ${item.carrier || 'Courier'} AWB ${item.returnWaybillNumber}`}
-      footer={
-        <>
-          <Button className="button-secondary" onClick={onClose} disabled={busy}>
-            Keep as is
-          </Button>
-          <Button className="button-primary" loading={busy} disabled={busy || !reason.trim()} onClick={() => mutation.mutate()}>
-            {reraise ? 'Cancel & Re-raise' : 'Reschedule'}
-          </Button>
-        </>
-      }
-    >
-      <p style={{ margin: '0 0 10px', fontSize: '13px' }}>
-        <strong>Pickup issue:</strong> {item.pickupAction?.issue || 'Not recorded'}
-      </p>
-      {reraise ? (
-        <ol style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px', lineHeight: 1.6 }}>
-          <li>Cancel AWB {item.returnWaybillNumber} with {item.carrier || 'the courier'}.</li>
-          <li>Book a new reverse pickup and get the new AWB.</li>
-          <li>Save the new AWB in Shopify and here; the old one stays in history as "Cancelled (Re-raised)".</li>
-          <li>Write who did it, when and why to the audit log, and message the customer the new AWB.</li>
-        </ol>
-      ) : (
-        <p style={{ margin: '0 0 12px', fontSize: '13px' }}>Delhivery will attempt the pickup again on the same AWB.</p>
-      )}
-      <FormField label="Reason (saved in the audit log)" required>
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} placeholder="e.g. Customer confirmed availability on call" />
-      </FormField>
-    </Modal>
   )
 }
 

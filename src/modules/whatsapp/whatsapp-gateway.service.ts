@@ -313,6 +313,38 @@ export class WhatsAppGatewayService {
   /**
    * Dispatches WhatsApp alert to Ekta Bhayani when a COD return is received requiring manual refund.
    */
+  /**
+   * Alert ops when a reverse pickup re-raise needs a person: the re-raise
+   * failed, the courier never confirmed cancelling the old AWB, or the old
+   * AWB was picked up anyway (two live pickups). Sent once per dedupKey.
+   */
+  async notifyOpsPickupProblem(params: {
+    order: { id?: number; shopifyOrderName?: string; customerName?: string; customerPhone?: string };
+    returnId: number;
+    title: string;
+    lines: string[];
+    dedupKey: string;
+  }): Promise<WhatsAppSendResult> {
+    const orderId = typeof params.order?.id === 'number' ? params.order.id : undefined;
+    const dedupKey = `EKTA_WA:PICKUP:${params.dedupKey}`;
+    if (await this.checkDedup(orderId, dedupKey)) {
+      return { success: true, messageId: 'DEDUPLICATED' };
+    }
+    const recipient = config.whatsappGateway.ektaJid;
+    const message = [
+      `⚠️ *${params.title}*`,
+      `------------------------------------------`,
+      `• *Order:* ${params.order?.shopifyOrderName || 'Unknown'}`,
+      `• *Customer:* ${params.order?.customerName || 'Customer'} (${params.order?.customerPhone || 'no phone'})`,
+      ...params.lines.map((line) => `• ${line}`),
+      ``,
+      `👉 Open the order in the OMS (Returns → Return in Transit) to fix it.`,
+    ].join('\n');
+    const result = await this.sendTextMessage(recipient, message);
+    await this.recordDedup({ orderId, returnId: params.returnId, dedupKey, recipient, result });
+    return result;
+  }
+
   async notifyEktaCodReturnReceived(params: {
     order: any;
     returnRecord?: any;

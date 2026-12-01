@@ -333,13 +333,6 @@
   border-bottom-color: var(--tone-info-fg);
 }
 
-/* Pickup issue badge (Return in Transit) */
-.badge-pickup-issue {
-  background: var(--tone-danger-bg);
-  color: var(--tone-danger-fg);
-  border: 1px solid var(--tone-danger-border);
-}
-
 /* Three-segment selector */
 .returns-segments {
   grid-template-columns: repeat(3, minmax(0, 1fr));

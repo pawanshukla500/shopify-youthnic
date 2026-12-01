@@ -389,17 +389,15 @@ export function RefundDetailsCard({
   }
 
   return (
-    <div className="order-return-refund-overview refund-standalone-card">
-      <div className="refund-standalone-head">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <div className="refund-standalone-icon" aria-hidden="true">
+    <div className="order-return-refund-overview order-return-overview">
+      <div className="order-return-overview-head">
+        <div className="order-return-overview-title">
+          <div className="order-return-overview-icon is-success" aria-hidden="true">
             <Icon name="creditCard" size={18} />
           </div>
           <div>
-            <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--ink)' }}>
-              Refund &amp; Settlement Details
-            </h3>
-            <span style={{ fontSize: '12px', color: 'var(--tone-success-fg)' }}>
+            <h3>Refund &amp; Settlement Details</h3>
+            <span>
               {isManualCod
                 ? 'Manual COD payout recorded on this order'
                 : 'Direct / RTO refund linked to customer payment source'}
@@ -407,7 +405,7 @@ export function RefundDetailsCard({
           </div>
         </div>
       </div>
-      <div style={{ padding: '14px 18px' }}>{innerContent}</div>
+      <div className="order-return-record">{innerContent}</div>
     </div>
   )
 }

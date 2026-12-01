@@ -17,6 +17,9 @@ vi.mock('../src/database/prisma', () => ({ default: prismaStub }));
 vi.mock('../src/modules/firebase/firebase.service', () => ({ default: firebaseStub }));
 vi.mock('../src/modules/velocity/velocity.service', () => ({ default: velocityStub, isVelocityCourier: (c: string) => c?.toLowerCase().includes('velocity') }));
 vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiveryStub }));
+vi.mock('../src/modules/shopify/shopify.service', () => ({
+  default: { fetchOrderRefundData: vi.fn().mockResolvedValue({ order: null, refunds: [], transactions: [] }) },
+}));
 
 import { recordManualRefund, ALLOWED_EVIDENCE_TYPES } from '../src/modules/accounts/account-trail.service';
 
@@ -40,6 +43,7 @@ beforeEach(() => {
   velocityStub.cancelShipment.mockReset();
   delhiveryStub.cancelShipment.mockReset();
 
+  prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
   prismaStub.order.findUnique.mockResolvedValue({ id: 266049, shopifyOrderName: '#26YOU6049', currency: 'INR', status: 'DISPATCHED' });
   prismaStub.return.findUnique.mockResolvedValue({ id: 12, orderId: 266049 });
   prismaStub.accountTrailEvent.create.mockResolvedValue({ id: 501 });

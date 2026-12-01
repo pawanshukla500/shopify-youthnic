@@ -1,16 +1,36 @@
 import prisma from '../../database/prisma';
+import { Prisma, type Order, type OrderItem, type Shipment } from '@prisma/client';
 import { config } from '../../config';
 import delhiveryService from '../delhivery/delhivery.service';
 import velocityService from '../velocity/velocity.service';
 import { isVelocityCourier } from '../../utils/courier';
 import shopifyService, { matchShopifyLineItem } from '../shopify/shopify.service';
 import notificationEngine from '../notifications/notification.service';
-import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
+import { randomUUID } from 'node:crypto';
+import { decodeEvidence, recordAccountTrailEvent, type AccountTrailActor, type ManualRefundInput } from '../accounts/account-trail.service';
+import firebaseService from '../firebase/firebase.service';
+import { requestCodRefundDetails } from './return-portal';
+import { returnPortalLink } from './portal-link';
 import whatsappGatewayService from '../whatsapp/whatsapp-gateway.service';
 import logger from '../../utils/logger';
-import { applyReturnCarrierScan } from './return-tracking';
+import {
+  applyReturnCarrierScan,
+  notifyPickupIssueOnce,
+  pickupActionState,
+  PICKUP_ACTION_STALE_MS,
+  PRE_PICKUP_STATUSES,
+} from './return-tracking';
 import { mapReturnReason, reverseProductDescription } from './return-reasons';
 import { extractRefundDetailsFromShopify, formatRefundSource, pickHigherRefundStage } from './refund-details';
+import {
+  alreadyRefundedMessage,
+  findExistingDbRefund,
+  findExistingShopifyRefund,
+  logBlockedRefund,
+  RefundBlockedError,
+  withOrderRefundLock,
+  type ExistingRefund,
+} from './refund-guard';
 
 /** Failed refund attempts before the hourly retry leaves a return for a person. */
 export const REFUND_MAX_ATTEMPTS = 5;
@@ -19,11 +39,11 @@ export const REFUND_MAX_ATTEMPTS = 5;
 const STALE_REFUND_CLAIM_MS = 30 * 60 * 1000;
 
 /**
- * Orders with a refund or reverse-pickup booking in flight in this process.
- * A double click must not refund twice or book two Delhivery reverse pickups
- * (each booking takes a fresh waybill, so Delhivery does not dedupe them).
+ * Orders with a reverse-pickup booking in flight in this process. A double
+ * click must not book two Delhivery reverse pickups (each booking takes a
+ * fresh waybill, so Delhivery does not dedupe them). Refunds use the DB lock
+ * in refund-guard.ts, which also covers other PM2 workers.
  */
-const refundsInFlight = new Set<number>();
 const returnBookingsInFlight = new Set<number>();
 
 /** Note for an order with no captured online payment, so nothing was refunded. */
@@ -39,6 +59,17 @@ const NO_ONLINE_PAYMENT_NOTE =
  * The "scan" flow: when returned goods arrive at the warehouse, they are scanned.
  * This triggers QC. If QC passes, the refund is automatically processed on Shopify.
  */
+/** The order with the phone/address the customer gave on the return portal, for booking a new pickup. */
+export function withCustomerContact<T extends { customerPhone: string; customerAddress: string; customerPincode: string }>(order: T, response: unknown): T {
+  const contact = response as { action?: string; phone?: string; address?: string; pincode?: string } | null;
+  if (contact?.action !== 'UPDATE_CONTACT') return order;
+  return {
+    ...order,
+    ...(contact.phone ? { customerPhone: contact.phone } : {}),
+    ...(contact.address ? { customerAddress: contact.address, customerPincode: contact.pincode || order.customerPincode } : {}),
+  };
+}
+
 class ReturnService {
   /**
    * Create a return request for an order.
@@ -505,6 +536,88 @@ class ReturnService {
     }
   }
 
+  /**
+   * Book a reverse pickup with the courier and return its AWB. Delhivery
+   * falls back to Velocity when the pincode is not serviceable. Used by new
+   * returns and by Cancel & Re-raise.
+   */
+  private async createReversePickup(
+    order: Order & { items: OrderItem[]; shipment?: Shipment | null },
+    returnReason: string,
+    items: Array<{ orderItemId: number; quantity: number }>,
+    carrier: 'Velocity' | 'Delhivery',
+    velocityOrderId: string
+  ): Promise<{ waybill: string; labelUrl: string | null; carrier: 'Velocity' | 'Delhivery' }> {
+    const forwardWaybill = order.shipment?.waybillNumber || null;
+    if (carrier === 'Delhivery') {
+      const selectedLines = items.map((item) => {
+        const line = order.items.find((row) => row.id === item.orderItemId)!;
+        return { title: line.title, sku: line.sku, quantity: item.quantity };
+      });
+      try {
+        const created = await delhiveryService.createReturnShipment(order, returnReason, forwardWaybill || undefined, selectedLines);
+        let labelUrl: string | null = null;
+        try {
+          labelUrl = (await delhiveryService.generateLabel(created.waybillNumber)) || null;
+        } catch {
+          labelUrl = null;
+        }
+        return { waybill: created.waybillNumber, labelUrl, carrier: 'Delhivery' };
+      } catch (delhiveryErr: any) {
+        if (!/non serviceable|not serviceable|unserviceable/i.test(delhiveryErr?.message || '')) throw delhiveryErr;
+        logger.warn(`Delhivery return reverse pickup non-serviceable for pincode ${order.customerPincode}. Falling back to Velocity reverse orchestration.`, {
+          orderId: order.id,
+          error: delhiveryErr.message,
+        });
+      }
+    }
+
+    if (!forwardWaybill) {
+      throw new Error(
+        `Cannot create Velocity reverse pickup for ${order.shopifyOrderName}: forward AWB is required to link the return to the delivered shipment.`
+      );
+    }
+    const selectedLines = items.map((item) => {
+      const line = order.items.find((row) => row.id === item.orderItemId)!;
+      const unitPrice = Math.max(1, Math.round(line.price || 0));
+      return {
+        name: line.title,
+        sku: line.sku || `SKU-${line.id}`,
+        units: item.quantity,
+        quantity: item.quantity,
+        selling_price: unitPrice,
+        price: unitPrice,
+      };
+    });
+    const parts = (order.customerName || 'Customer').trim().split(/\s+/);
+    const totalOrderItemsSum = (order.items || []).reduce((sum, i) => sum + (i.price || 0) * i.quantity, 0);
+    const returnedItemsSum = items.reduce((sum, item) => {
+      const line = order.items.find((i) => i.id === item.orderItemId);
+      return sum + (line?.price || 0) * item.quantity;
+    }, 0);
+    const proRatedReturnAmount = totalOrderItemsSum > 0
+      ? Math.round((order.totalAmount * (returnedItemsSum / totalOrderItemsSum)) * 100) / 100
+      : returnedItemsSum;
+
+    const velReturn = await velocityService.createReverseShipment({
+      orderId: velocityOrderId,
+      forwardAwb: forwardWaybill,
+      returnReason,
+      storeName: 'youthnic2024',
+      pickupCustomerName: parts[0] || 'Customer',
+      pickupLastName: parts.slice(1).join(' ') || '.',
+      pickupAddress: (order.customerAddress || 'Address').substring(0, 200),
+      pickupCity: order.customerCity || 'City',
+      pickupState: order.customerState || 'State',
+      pickupPincode: order.customerPincode?.trim() || '000000',
+      pickupPhone: order.customerPhone || '9999999999',
+      pickupEmail: order.customerEmail || undefined,
+      items: selectedLines,
+      totalAmount: Math.max(1, Math.round(proRatedReturnAmount)),
+    });
+    return { waybill: velReturn.awbCode, labelUrl: velReturn.labelUrl || null, carrier: 'Velocity' };
+  }
+
   private async bookReturn(
     orderId: number,
     returnReason: string,
@@ -577,111 +690,31 @@ class ReturnService {
     let isVel = isVelocityCourier(carrierName, null, typedWaybill) || /velocity/i.test(carrierName);
     let isDelhivery = /delhivery/i.test(carrierName) && !isVel;
 
-    if (isDelhivery && !finalReturnWaybill) {
+    if (!finalReturnWaybill && (isVel || isDelhivery)) {
       if (!forwardDelivered) {
         throw new Error(
           `Reverse pickup is created after the forward shipment is delivered, the same way Delhivery ONE "Initiate Return" works. ${order.shopifyOrderName} is still ${order.status}.`
         );
       }
-      const selectedLines = items.map((item) => {
-        const line = order.items.find((row) => row.id === item.orderItemId)!;
-        return { title: line.title, sku: line.sku, quantity: item.quantity };
-      });
-      try {
-        const created = await delhiveryService.createReturnShipment(
-          order,
-          returnReason,
-          forwardWaybill || undefined,
-          selectedLines
-        );
-        finalReturnWaybill = created.waybillNumber;
-        pickupAutomatic = true;
-      } catch (delhiveryErr: any) {
-        const isNonServiceable = /non serviceable|not serviceable|unserviceable/i.test(delhiveryErr?.message || '');
-        if (isNonServiceable) {
-          logger.warn(`Delhivery return reverse pickup non-serviceable for pincode ${order.customerPincode}. Falling back to Velocity reverse orchestration.`, {
-            orderId: order.id,
-            error: delhiveryErr.message,
-          });
-          isVel = true;
-          isDelhivery = false;
-          carrierName = 'Velocity';
-        } else {
-          throw delhiveryErr;
-        }
-      }
-    }
-
-    if (isVel && !finalReturnWaybill) {
-      if (!forwardDelivered) {
-        throw new Error(
-          `Reverse pickup is created after the forward shipment is delivered. ${order.shopifyOrderName} is still ${order.status}.`
-        );
-      }
-      const selectedLines = items.map((item) => {
-        const line = order.items.find((row) => row.id === item.orderItemId)!;
-        const unitPrice = Math.max(1, Math.round(line.price || 0));
-        return {
-          name: line.title,
-          sku: line.sku || `SKU-${line.id}`,
-          units: item.quantity,
-          quantity: item.quantity,
-          selling_price: unitPrice,
-          price: unitPrice,
-        };
-      });
-      const rawName = (order.customerName || 'Customer').trim();
-      const parts = rawName.split(/\s+/);
-      if (!forwardWaybill) {
-        throw new Error(
-          `Cannot create Velocity reverse pickup for ${order.shopifyOrderName}: forward AWB is required to link the return to the delivered shipment.`
-        );
-      }
-      const totalOrderItemsSum = (order.items || []).reduce((sum, i) => sum + (i.price || 0) * i.quantity, 0);
-      const returnedItemsSum = items.reduce((sum, item) => {
-        const line = order.items.find((i) => i.id === item.orderItemId);
-        return sum + (line?.price || 0) * item.quantity;
-      }, 0);
-      const proRatedReturnAmount = totalOrderItemsSum > 0
-        ? Math.round((order.totalAmount * (returnedItemsSum / totalOrderItemsSum)) * 100) / 100
-        : returnedItemsSum;
-
       const cleanOrderName = order.shopifyOrderName.replace('#', '').trim();
       const returnCount = (order.returns || []).length;
-      const returnOrderId = returnCount > 0 ? `${cleanOrderName}-RET-${returnCount + 1}` : `${cleanOrderName}-RET`;
-
-      const velReturn = await velocityService.createReverseShipment({
-        orderId: returnOrderId,
-        forwardAwb: forwardWaybill || undefined,
+      const booked = await this.createReversePickup(
+        order,
         returnReason,
-        storeName: 'youthnic2024',
-        pickupCustomerName: parts[0] || 'Customer',
-        pickupLastName: parts.slice(1).join(' ') || '.',
-        pickupAddress: (order.customerAddress || 'Address').substring(0, 200),
-        pickupCity: order.customerCity || 'City',
-        pickupState: order.customerState || 'State',
-        pickupPincode: order.customerPincode?.trim() || '000000',
-        pickupPhone: order.customerPhone || '9999999999',
-        pickupEmail: order.customerEmail || undefined,
-        items: selectedLines,
-        totalAmount: Math.max(1, Math.round(proRatedReturnAmount)),
-      });
-      finalReturnWaybill = velReturn.awbCode;
-      labelUrl = velReturn.labelUrl || null;
-      pickupAutomatic = Boolean(finalReturnWaybill);
+        items,
+        isVel ? 'Velocity' : 'Delhivery',
+        returnCount > 0 ? `${cleanOrderName}-RET-${returnCount + 1}` : `${cleanOrderName}-RET`
+      );
+      finalReturnWaybill = booked.waybill;
+      labelUrl = booked.labelUrl;
+      pickupAutomatic = Boolean(booked.waybill);
+      isVel = booked.carrier === 'Velocity';
+      isDelhivery = !isVel;
+      carrierName = booked.carrier;
     } else if (!finalReturnWaybill) {
       throw new Error(`Enter the ${carrierName} return waybill. Automatic reverse pickup is available for Delhivery and Velocity.`);
     } else if (isDelhivery && !/^\d{8,}$/.test(finalReturnWaybill)) {
       throw new Error('A Delhivery return AWB is the numeric waybill from Delhivery. Leave the field blank to create one automatically.');
-    }
-
-    if (isDelhivery && pickupAutomatic) {
-      try {
-        const generated = await delhiveryService.generateLabel(finalReturnWaybill);
-        labelUrl = generated || null;
-      } catch {
-        labelUrl = null;
-      }
     }
 
     const returnRecord = await prisma.return.create({
@@ -695,6 +728,7 @@ class ReturnService {
         carrier: isVel ? 'Velocity' : carrierName,
         pickupAutomatic,
         trackingStatus: pickupAutomatic ? 'Pickup scheduled' : 'Linked AWB',
+        pickupScheduledAt: new Date(),
         labelUrl,
         refundStatus: 'NONE',
         refundAmount: (() => {
@@ -892,7 +926,259 @@ class ReturnService {
         });
       }
     }
+    await this.flagPickupSlaBreaches().catch((err) => logger.warn('Pickup SLA check failed', { error: err.message }));
     return updated;
+  }
+
+  /**
+   * Flag reverse pickups not done within RETURN_PICKUP_SLA_HOURS and tell the
+   * customer once. Only returns from the last 30 days, so a deploy does not
+   * message customers about months-old stuck pickups (those still show the
+   * badge and actions on the Returns page).
+   */
+  async flagPickupSlaBreaches(now = new Date()): Promise<number> {
+    const hours = config.tracking.returnPickupSlaHours;
+    const cutoff = new Date(now.getTime() - hours * 3600_000);
+    const rows = await prisma.return.findMany({
+      where: {
+        returnStatus: { in: PRE_PICKUP_STATUSES as any },
+        returnWaybillNumber: { not: null },
+        pickupIssue: null,
+        createdAt: { gte: new Date(now.getTime() - 30 * 24 * 3600_000) },
+        OR: [{ pickupScheduledAt: { lt: cutoff } }, { pickupScheduledAt: null, createdAt: { lt: cutoff } }],
+      },
+      select: { id: true },
+      take: 100,
+    });
+    let flagged = 0;
+    for (const row of rows) {
+      const claimed = await prisma.return.updateMany({
+        where: { id: row.id, pickupIssue: null },
+        data: { pickupIssue: `No pickup within ${hours}h of scheduling`, pickupIssueAt: now },
+      });
+      if (!claimed.count) continue;
+      flagged += 1;
+      await notifyPickupIssueOnce(row.id);
+    }
+    return flagged;
+  }
+
+  /** Load a return for a pickup action and check the action is allowed now. */
+  private async loadForPickupAction(returnId: number, action: 'reraise' | 'reschedule') {
+    const record = await prisma.return.findUnique({
+      where: { id: returnId },
+      include: { order: { include: { items: true, shipment: true } }, items: true },
+    });
+    if (!record) throw new Error(`Return not found: ${returnId}`);
+    const state = pickupActionState(record, new Date(), config.tracking.returnPickupSlaHours);
+    if (!state[action].enabled) throw new Error(state[action].reason);
+    // Claim: one re-raise/reschedule per return at a time, across PM2 workers.
+    // A double click or a second admin stops here instead of booking two pickups.
+    const claimed = await prisma.return.updateMany({
+      where: {
+        id: returnId,
+        returnWaybillNumber: record.returnWaybillNumber,
+        OR: [{ pickupActionAt: null }, { pickupActionAt: { lt: new Date(Date.now() - PICKUP_ACTION_STALE_MS) } }],
+      },
+      data: { pickupActionAt: new Date() },
+    });
+    if (!claimed.count) throw new Error('Another pickup action is already running for this return.');
+    return { record, issue: state.issue };
+  }
+
+  /**
+   * Cancel & Re-raise: cancel the stuck reverse AWB, book a new one, point
+   * Shopify and our DB at it, keep the old AWB in history and audit it.
+   * The old AWB is cancelled before the new one is booked, and a failed
+   * cancel stops the action, so a return never has two live pickups.
+   */
+  async reraisePickup(returnId: number, reason: string, actor?: AccountTrailActor | null): Promise<{
+    oldWaybill: string;
+    newWaybill: string;
+    carrier: string;
+  }> {
+    const cleanReason = (reason || '').trim();
+    if (!cleanReason) throw new Error('Enter why the pickup is being re-raised.');
+    const { record, issue } = await this.loadForPickupAction(returnId, 'reraise');
+    const oldWaybill = record.returnWaybillNumber as string;
+    const oldCarrier: 'Velocity' | 'Delhivery' = isVelocityCourier(record.carrier, null, oldWaybill) ? 'Velocity' : 'Delhivery';
+    const history: any[] = Array.isArray(record.reverseShipmentHistory) ? [...(record.reverseShipmentHistory as any[])] : [];
+    const by = actor?.email || actor?.name || 'OMS automation';
+    const auditActor = {
+      actorType: actor?.uid ? 'USER' : 'SYSTEM',
+      actor: actor || { name: 'OMS automation', role: 'SYSTEM' },
+    } as const;
+
+    try {
+      // A retry after "cancelled but booking failed" must not cancel again.
+      if (!history.some((h) => h?.waybill === oldWaybill)) {
+        const cancelled =
+          oldCarrier === 'Velocity'
+            ? (await velocityService.cancelShipment(oldWaybill, cleanReason)).cancelled
+            : await delhiveryService.cancelShipment(oldWaybill);
+        if (!cancelled) {
+          throw new Error(
+            `${oldCarrier} did not cancel reverse AWB ${oldWaybill}, so no new pickup was booked. Try again, or cancel it on the ${oldCarrier} panel first.`
+          );
+        }
+        history.push({
+          waybill: oldWaybill,
+          carrier: oldCarrier,
+          status: 'Cancelled (Re-raised)',
+          cancelledAt: new Date().toISOString(),
+          pickupIssue: issue,
+          reason: cleanReason,
+          by,
+        });
+        await prisma.return.update({
+          where: { id: returnId },
+          data: { reverseShipmentHistory: history, trackingStatus: 'Pickup cancelled, re-raising' },
+        });
+      }
+
+      const cleanOrderName = record.order.shopifyOrderName.replace('#', '').trim();
+      const booked = await this.createReversePickup(
+        withCustomerContact(record.order, record.pickupCustomerResponse),
+        record.returnReason,
+        record.items.map((i) => ({ orderItemId: i.orderItemId, quantity: i.quantity })),
+        oldCarrier,
+        `${cleanOrderName}-RET-RR${history.length}`
+      );
+      if (!booked.waybill) throw new Error(`${booked.carrier} did not return an AWB for the new pickup.`);
+      const entry = history.find((h) => h?.waybill === oldWaybill);
+      if (entry) entry.replacedBy = booked.waybill;
+
+      const updated = await prisma.return.update({
+        where: { id: returnId },
+        data: {
+          returnWaybillNumber: booked.waybill,
+          carrier: booked.carrier,
+          labelUrl: booked.labelUrl,
+          pickupAutomatic: true,
+          returnStatus: 'PICKUP_SCHEDULED',
+          returnShipmentStatus: 'Pickup scheduled',
+          trackingStatus: 'Pickup scheduled',
+          trackingLocation: null,
+          trackingHistory: [],
+          trackingUpdatedAt: null,
+          pickupScheduledAt: new Date(),
+          pickupIssue: null,
+          pickupIssueAt: null,
+          pickupIssueNotifiedAt: null,
+          pickupActionAt: null,
+          pickupCustomerResponse: Prisma.DbNull,
+          reverseShipmentHistory: history,
+          errorMessage: null,
+        },
+      });
+
+      const note = `[Return pickup re-raised] Reverse AWB ${oldWaybill} (${oldCarrier}) cancelled, new AWB ${booked.waybill} (${booked.carrier}). Reason: ${cleanReason}. By: ${by}`;
+      if (record.shopifyReturnId) {
+        await shopifyService
+          .updateReverseTracking(record.shopifyReturnId, booked.waybill, booked.carrier)
+          .catch((err: any) => logger.warn('Shopify reverse tracking not updated after re-raise', { returnId, error: err.message }));
+      }
+      Promise.resolve(shopifyService.appendOrderNote(record.order.shopifyOrderId, note)).catch((err: any) =>
+        logger.warn('Failed to append Shopify order note for re-raise', { error: err.message })
+      );
+
+      await recordAccountTrailEvent({
+        orderId: record.orderId,
+        returnId,
+        eventType: 'PICKUP_RERAISED',
+        ...auditActor,
+        source: 'OMS_UI',
+        status: 'COMPLETED',
+        externalReference: booked.waybill,
+        note: cleanReason,
+        metadata: { oldWaybill, newWaybill: booked.waybill, oldCarrier, newCarrier: booked.carrier, pickupIssue: issue },
+      }).catch((err: any) => logger.error('Re-raise audit event not written', { returnId, error: err.message }));
+      await prisma.syncLog.create({
+        data: { orderId: record.orderId, syncType: 'RETURN_CREATE', status: 'SUCCESS', message: note },
+      });
+      await Promise.resolve(notificationEngine.notifyReturnInitiated(record.order, updated)).catch((err: any) =>
+        logger.warn('New pickup notification failed', { returnId, error: err.message })
+      );
+
+      return { oldWaybill, newWaybill: booked.waybill, carrier: booked.carrier };
+    } catch (err: any) {
+      await prisma.return
+        .update({ where: { id: returnId }, data: { pickupActionAt: null, errorMessage: `Re-raise failed: ${err.message}` } })
+        .catch(() => undefined);
+      await recordAccountTrailEvent({
+        orderId: record.orderId,
+        returnId,
+        eventType: 'PICKUP_RERAISED',
+        ...auditActor,
+        source: 'OMS_UI',
+        status: 'FAILED',
+        note: `${cleanReason} | ${err.message}`.slice(0, 1000),
+        metadata: { oldWaybill, cancelledOld: history.some((h) => h?.waybill === oldWaybill) },
+      }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /** Ask Delhivery to attempt the reverse pickup again (Velocity has no such API). */
+  async reschedulePickup(returnId: number, reason: string, actor?: AccountTrailActor | null): Promise<{ waybill: string }> {
+    const cleanReason = (reason || '').trim();
+    if (!cleanReason) throw new Error('Enter why the pickup is being rescheduled.');
+    const { record, issue } = await this.loadForPickupAction(returnId, 'reschedule');
+    const waybill = record.returnWaybillNumber as string;
+    const contact = record.pickupCustomerResponse as any;
+    if (contact?.action === 'UPDATE_CONTACT') {
+      // Delhivery edits phone and address line only; a new pincode needs a new pickup.
+      if (contact.pincode && contact.pincode !== (record.order.customerPincode || '').trim()) {
+        await prisma.return.update({ where: { id: returnId }, data: { pickupActionAt: null } }).catch(() => undefined);
+        throw new Error('The customer gave an address with a different pincode. Use Cancel & Re-raise so the new pickup goes there.');
+      }
+      const edited = await delhiveryService
+        .ndrAction(waybill, 'EDIT_DETAILS', { phone: contact.phone, address: contact.address })
+        .catch((err: any) => ({ success: false, message: err.message }));
+      if (!edited.success) {
+        await prisma.return.update({ where: { id: returnId }, data: { pickupActionAt: null } }).catch(() => undefined);
+        throw new Error(`Delhivery did not accept the customer's new phone/address for ${waybill}: ${edited.message || 'unknown error'}. Use Cancel & Re-raise instead.`);
+      }
+    }
+    const result: { success: boolean; message?: string; uplId?: string } = await delhiveryService
+      .ndrAction(waybill, 'PICKUP_RESCHEDULE')
+      .catch((err: any) => ({ success: false, message: err.message }));
+    if (!result.success) {
+      await prisma.return.update({ where: { id: returnId }, data: { pickupActionAt: null } }).catch(() => undefined);
+      throw new Error(`Delhivery did not accept the reschedule for ${waybill}: ${result.message || 'unknown error'}`);
+    }
+    await prisma.return.update({
+      where: { id: returnId },
+      data: {
+        pickupScheduledAt: new Date(),
+        pickupIssue: null,
+        pickupIssueAt: null,
+        pickupIssueNotifiedAt: null,
+        pickupActionAt: null,
+        pickupCustomerResponse: Prisma.DbNull,
+        trackingStatus: 'Pickup rescheduled',
+      },
+    });
+    await recordAccountTrailEvent({
+      orderId: record.orderId,
+      returnId,
+      eventType: 'PICKUP_RESCHEDULED',
+      actorType: actor?.uid ? 'USER' : 'SYSTEM',
+      actor: actor || { name: 'OMS automation', role: 'SYSTEM' },
+      source: 'OMS_UI',
+      status: 'COMPLETED',
+      note: cleanReason,
+      metadata: { waybill, pickupIssue: issue, uplId: result.uplId || null },
+    }).catch((err: any) => logger.error('Reschedule audit event not written', { returnId, error: err.message }));
+    await prisma.syncLog.create({
+      data: {
+        orderId: record.orderId,
+        syncType: 'RETURN_TRACKING',
+        status: 'SUCCESS',
+        message: `Reverse pickup ${waybill} rescheduled on Delhivery. Reason: ${cleanReason}`,
+      },
+    });
+    return { waybill };
   }
 
   /**
@@ -915,15 +1201,7 @@ class ReturnService {
     emailDispatched?: boolean;
     emailResult?: any;
   }> {
-    if (refundsInFlight.has(orderId)) {
-      throw new Error('A refund for this order is already in progress.');
-    }
-    refundsInFlight.add(orderId);
-    try {
-      return await this.refundOrderUnlocked(orderId, refundAmount, reason, actor);
-    } finally {
-      refundsInFlight.delete(orderId);
-    }
+    return withOrderRefundLock(orderId, () => this.refundOrderUnlocked(orderId, refundAmount, reason, actor));
   }
 
   private async refundOrderUnlocked(
@@ -951,20 +1229,20 @@ class ReturnService {
       throw new Error(`Order not found: ${orderId}`);
     }
 
-    // Single-refund invariant: each order can only be refunded once
+    // Single-refund invariant: each order can only be refunded once. Checked
+    // against our DB and Shopify's own refunds; a refusal is logged.
+    const refuse = async (existing: ExistingRefund) => {
+      const message = `Order ${order.shopifyOrderName}: ${alreadyRefundedMessage(existing)}. Only one refund per order is permitted.`;
+      await logBlockedRefund({ orderId, actor, source: 'ORDER_PAGE', message, amount: refundAmount ?? null, existing });
+      return new RefundBlockedError(message, existing);
+    };
+    const priorDbRefund = await findExistingDbRefund(orderId);
+    if (priorDbRefund) throw await refuse(priorDbRefund);
     if (order.financialStatus === 'refunded' || order.status === 'REFUNDED') {
-      throw new Error(`Order ${order.shopifyOrderName} has already been refunded. Only one refund per order is permitted.`);
+      throw await refuse({ at: order.refundReferenceUpdatedAt || order.updatedAt, ref: order.refundRrn || order.refundArn || null });
     }
-    const priorCompletedRefund = await prisma.accountTrailEvent.findFirst({
-      where: {
-        orderId,
-        eventType: { in: ['REFUND_AUTOMATIC', 'REFUND_MANUAL'] },
-        status: 'COMPLETED',
-      },
-    });
-    if (priorCompletedRefund) {
-      throw new Error(`Order ${order.shopifyOrderName} already has a completed refund. Only one refund per order is permitted.`);
-    }
+    const priorShopifyRefund = await findExistingShopifyRefund(order.shopifyOrderId, { ownKey: `oms-order-${orderId}` });
+    if (priorShopifyRefund) throw await refuse(priorShopifyRefund);
 
     // Exchange guard: an order with an active exchange return cannot have direct monetary refund
     if (order.returns?.some((r) => r.isExchange && r.returnStatus !== 'CANCELLED')) {
@@ -1005,7 +1283,8 @@ class ReturnService {
       order.shopifyOrderId,
       amount,
       shopifyRefundItems,
-      !isPartial
+      !isPartial,
+      { idempotencyKey: `oms-order-${orderId}` }
     );
     const refundedAmount = refundResult.amount;
     const orderExtracted = extractRefundDetailsFromShopify({
@@ -1235,6 +1514,9 @@ class ReturnService {
     if (returnRecord.returnStatus === 'CANCELLED') {
       throw new Error(`Return ${waybillNumber} is cancelled.`);
     }
+    if (returnRecord.issueDecision && returnRecord.refundStatus !== 'PROCESSED') {
+      throw new Error(`The owner already decided this return (${returnRecord.issueDecision.replace('_', ' ').toLowerCase()}). Change it on the Returns page.`);
+    }
     const refundedAlready = returnRecord.returnStatus === 'REFUNDED' || returnRecord.refundStatus === 'PROCESSED';
     if (refundedAlready) {
       if (returnRecord.qcCheckedAt) {
@@ -1338,6 +1620,22 @@ class ReturnService {
       };
     }
 
+    // Received with an issue (PARTIAL / REJECTED QC: wrong item, damaged,
+    // missing parts). Nothing is refunded automatically; the owner decides on
+    // the Returns page ("Received with Issue").
+    if (qcStatus !== 'APPROVED') {
+      await prisma.return.update({
+        where: { id: returnRecord.id },
+        data: { returnStatus: 'RECEIVED', refundStatus: 'NONE', receivedAt: returnRecord.receivedAt || new Date() },
+      });
+      logger.info('Return received with an issue, waiting for owner decision', { returnId: returnRecord.id, qcStatus, qcRemark });
+      return {
+        returnId: returnRecord.id,
+        refundProcessed: false,
+        message: 'Return received with an issue. Nothing was refunded; the owner decides under Received with Issue.',
+      };
+    }
+
     // COD handling: COD orders must be refunded manually with bank UTR or payment screenshot proof
     const isCod = returnRecord.order.paymentMethod === 'COD' || /cash/i.test(returnRecord.order.paymentGateway || '');
     if (isCod) {
@@ -1354,6 +1652,9 @@ class ReturnService {
             errorMessage: 'COD return QC passed. Manual refund required via bank transfer or UPI with proof (screenshot or UTR).',
           },
         });
+        await requestCodRefundDetails(returnRecord.id).catch((err) =>
+          logger.warn('COD refund details request failed', { returnId: returnRecord.id, error: err.message })
+        );
         try {
           await shopifyService.updateOrderTags(returnRecord.order.shopifyOrderId, ['COD_MANUAL_REFUND_DUE']);
         } catch (tagErr: any) {
@@ -1400,9 +1701,9 @@ class ReturnService {
       };
     }
 
-    // If QC approved on prepaid order, auto-process refund
-    if (qcStatus === 'APPROVED' || qcStatus === 'PARTIAL') {
-      const refundResult = await this.processRefund(returnRecord.id, qcStatus === 'PARTIAL', actor);
+    // Clean scan + QC pass on a prepaid order: refund automatically.
+    {
+      const refundResult = await this.processRefund(returnRecord.id, false, actor);
       return {
         returnId: returnRecord.id,
         refundProcessed: refundResult.success,
@@ -1417,21 +1718,6 @@ class ReturnService {
         refundError: refundResult.error,
       };
     }
-
-    // QC rejected — no refund, notify customer
-    if (qcStatus === 'REJECTED') {
-      await prisma.return.update({
-        where: { id: returnRecord.id },
-        data: { returnStatus: 'QC_REJECTED', refundStatus: 'NONE' },
-      });
-
-      logger.info('Return QC rejected, no refund processed', {
-        returnId: returnRecord.id,
-        qcRemark,
-      });
-    }
-
-    return { returnId: returnRecord.id, refundProcessed: false };
   }
 
   /**
@@ -1503,11 +1789,13 @@ class ReturnService {
 
     // Single-refund invariant per order
     if (returnRecord.order.financialStatus === 'refunded' || returnRecord.order.status === 'REFUNDED') {
-      return {
-        success: false,
-        refundAmount: 0,
-        error: `Order ${returnRecord.order.shopifyOrderName} has already been refunded. Only one refund per order is permitted.`,
+      const existing = (await findExistingDbRefund(returnRecord.orderId)) || {
+        at: returnRecord.order.refundReferenceUpdatedAt || returnRecord.order.updatedAt,
+        ref: returnRecord.order.refundRrn || returnRecord.order.refundArn || null,
       };
+      const error = `Order ${returnRecord.order.shopifyOrderName}: ${alreadyRefundedMessage(existing)}. Only one refund per order is permitted.`;
+      await logBlockedRefund({ orderId: returnRecord.orderId, returnId, actor, source: 'RETURN_QC', message: error, existing });
+      return { success: false, refundAmount: 0, error };
     }
 
     // COD guard: COD returns must be refunded manually with bank proof
@@ -1520,7 +1808,9 @@ class ReturnService {
       };
     }
 
-    if (approveQc && returnRecord.qcStatus !== 'APPROVED' && returnRecord.qcStatus !== 'PARTIAL') {
+    // "Approve QC & Refund" is for a parcel the courier delivered but nobody
+    // inspected. It never overrides an issue found at QC (owner decides those).
+    if (approveQc && !returnRecord.qcStatus) {
       const isReceived = Boolean(
         returnRecord.receivedAt ||
         returnRecord.returnStatus === 'RECEIVED' ||
@@ -1554,14 +1844,20 @@ class ReturnService {
       returnRecord.receivedAt = returnRecord.receivedAt || now;
     }
 
-    if (returnRecord.qcStatus !== 'APPROVED' && returnRecord.qcStatus !== 'PARTIAL') {
+    // An issue return (PARTIAL/REJECTED QC) is refunded only on the owner's decision.
+    const ownerApproved = returnRecord.issueDecision === 'FULL_REFUND' || returnRecord.issueDecision === 'PARTIAL_REFUND';
+    if (returnRecord.qcStatus !== 'APPROVED' && !ownerApproved) {
       return {
         success: false,
         refundAmount: 0,
-        error: `Return ${returnRecord.returnWaybillNumber || returnId} has not passed QC (${returnRecord.qcStatus || 'not scanned'}). Scan it in with QC first.`,
+        error: returnRecord.qcStatus
+          ? `Return ${returnRecord.returnWaybillNumber || returnId} arrived with an issue (QC ${returnRecord.qcStatus}). The owner decides under Received with Issue.`
+          : `Return ${returnRecord.returnWaybillNumber || returnId} has not passed QC (not scanned). Scan it in with QC first.`,
       };
     }
-    const partialQc = partial ?? returnRecord.qcStatus === 'PARTIAL';
+    const partialQc = partial ?? returnRecord.qcStatus !== 'APPROVED';
+    // Owner-approved partial refund: money capped at the approved amount (also on cron retries).
+    const ownerAmount = returnRecord.issueDecision === 'PARTIAL_REFUND' ? returnRecord.refundAmount : null;
 
     // Claim the refund. Only one caller (scan, retry cron, Returns page button)
     // can move it out of NONE/FAILED; everyone else stops here.
@@ -1570,11 +1866,15 @@ class ReturnService {
       data: { returnStatus: 'REFUND_PENDING', refundStatus: 'PENDING' },
     });
     if (claim.count === 0) {
-      return {
-        success: false,
-        refundAmount: returnRecord.refundAmount || 0,
-        error: `Refund for return ${returnRecord.returnWaybillNumber || returnId} is already ${returnRecord.refundStatus === 'PROCESSED' ? 'done' : 'in progress'}.`,
-      };
+      const error =
+        returnRecord.refundStatus === 'PROCESSED'
+          ? `Return ${returnRecord.returnWaybillNumber || returnId}: ${alreadyRefundedMessage({
+              at: returnRecord.refundProcessedAt,
+              ref: returnRecord.shopifyRefundId || returnRecord.refundRrn,
+            })}`
+          : `Refund for return ${returnRecord.returnWaybillNumber || returnId} is already in progress.`;
+      await logBlockedRefund({ orderId: returnRecord.orderId, returnId, actor, source: 'RETURN_QC', message: error });
+      return { success: false, refundAmount: returnRecord.refundAmount || 0, error };
     }
 
     const orderUnits = (returnRecord.order.items || []).reduce((sum, item) => sum + item.quantity, 0);
@@ -1599,16 +1899,38 @@ class ReturnService {
         return { lineItemId: lineItem.id, quantity: retItem.quantity, restockType };
       });
 
-      const refundShipping = !partialQc && orderUnits > 0 && returnedUnits >= orderUnits;
+      const refundShipping = !partialQc && !ownerAmount && orderUnits > 0 && returnedUnits >= orderUnits;
+
+      // Shopify may already hold a refund for these items (made on Shopify
+      // admin, or by a direct order refund). Never refund them twice.
+      const priorShopifyRefund = await findExistingShopifyRefund(shopifyOrderId, {
+        lineItemIds: shopifyRefundItems.map((i) => i.lineItemId),
+        ownKey: `oms-return-${returnId}`,
+      });
+      if (priorShopifyRefund) {
+        throw new RefundBlockedError(
+          `Return ${returnRecord.returnWaybillNumber || returnId}: ${alreadyRefundedMessage(priorShopifyRefund)} (on Shopify).`,
+          priorShopifyRefund
+        );
+      }
 
       refundResult = await shopifyService.createRefund(
         shopifyOrderId,
-        null,
+        ownerAmount ?? null,
         shopifyRefundItems,
         refundShipping,
         { idempotencyKey: `oms-return-${returnId}` }
       );
     } catch (error: any) {
+      if (error instanceof RefundBlockedError) {
+        // Not a failure to retry: release the claim and leave it for a person.
+        await prisma.return.update({
+          where: { id: returnId },
+          data: { refundStatus: 'NONE', returnStatus: returnRecord.returnStatus, errorMessage: error.message },
+        });
+        await logBlockedRefund({ orderId: returnRecord.orderId, returnId, actor, source: 'RETURN_QC', message: error.message, existing: error.existing });
+        return { success: false, refundAmount: 0, error: error.message };
+      }
       await prisma.return.update({
         where: { id: returnId },
         data: {
@@ -1840,6 +2162,114 @@ class ReturnService {
   }
 
   /**
+   * Owner decision for a return received with an issue (PARTIAL/REJECTED QC):
+   * full refund, partial refund (amount), hold, or reject. Records reason and
+   * photos, audits it, and tells the customer. Refunds go through processRefund
+   * (prepaid) or the manual COD payout, so the refund guardrail applies.
+   */
+  async decideReturnIssue(
+    returnId: number,
+    input: {
+      decision: string;
+      reason: string;
+      note?: string;
+      amount?: number;
+      photos?: Array<NonNullable<ManualRefundInput['evidence']>>;
+    },
+    actor?: AccountTrailActor | null
+  ): Promise<{ decision: string; refund: Awaited<ReturnType<ReturnService['processRefund']>> | null; codPayoutDue: boolean }> {
+    const decision = String(input.decision || '').toUpperCase();
+    if (!['FULL_REFUND', 'PARTIAL_REFUND', 'HOLD', 'REJECT'].includes(decision)) {
+      throw new Error('Choose Full refund, Partial refund, Hold refund or Reject return.');
+    }
+    const reason = (input.reason || '').trim().slice(0, 500);
+    if (!reason) throw new Error('Enter the reason the customer will see.');
+    if (!actor?.uid) throw new Error('An authenticated user is required to decide a return.');
+
+    const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
+    if (!record) throw new Error(`Return not found: ${returnId}`);
+    if (record.qcStatus !== 'PARTIAL' && record.qcStatus !== 'REJECTED') {
+      throw new Error('Only a return received with an issue needs an owner decision.');
+    }
+    if (record.issueDecision && record.issueDecision !== 'HOLD') {
+      throw new Error(`This return was already decided: ${record.issueDecision.replace('_', ' ').toLowerCase()}.`);
+    }
+    if (record.refundStatus === 'PROCESSED') {
+      throw new Error(alreadyRefundedMessage({ at: record.refundProcessedAt, ref: record.shopifyRefundId || record.refundRrn }));
+    }
+    if (record.refundStatus === 'PENDING') throw new Error('A refund for this return is already in progress.');
+    const refunding = decision === 'FULL_REFUND' || decision === 'PARTIAL_REFUND';
+    if (refunding && record.isExchange) throw new Error('Exchange returns get the replacement item, not a refund.');
+
+    let amount: number | null = null;
+    if (decision === 'PARTIAL_REFUND') {
+      amount = Math.round(Number(input.amount) * 100) / 100;
+      const cap = record.refundAmount || record.order.totalAmount;
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter the partial refund amount.');
+      if (amount > cap) throw new Error(`Partial refund cannot be more than Rs. ${cap.toFixed(2)}.`);
+    }
+
+    const photos = input.photos || [];
+    if (photos.length > 3) throw new Error('Attach up to 3 photos.');
+    const decoded = photos.map((photo) => ({ photo, ...decodeEvidence(photo) })); // validate all before uploading any
+    const photoPaths: string[] = [];
+    for (const { photo, buffer, extension } of decoded) {
+      const uploaded = await firebaseService.uploadPrivateBuffer(
+        `orders/${record.orderId}/return-issue-${returnId}-${randomUUID()}.${extension}`,
+        buffer,
+        photo.contentType
+      );
+      photoPaths.push(uploaded.path);
+    }
+
+    const isCod = record.order.paymentMethod === 'COD' || /cash/i.test(record.order.paymentGateway || '');
+    const priorPhotos = Array.isArray(record.issuePhotoPaths) ? (record.issuePhotoPaths as string[]) : [];
+    await prisma.return.update({
+      where: { id: returnId },
+      data: {
+        issueDecision: decision,
+        issueReason: reason,
+        issueDecisionAt: new Date(),
+        issuePhotoPaths: [...priorPhotos, ...photoPaths],
+        ...(amount !== null ? { refundAmount: amount } : {}),
+        ...(decision === 'REJECT' ? { returnStatus: 'QC_REJECTED', refundStatus: 'NONE' } : {}),
+        ...(refunding && isCod
+          ? { returnStatus: 'REFUND_PENDING', errorMessage: 'Owner approved a manual COD refund. Record the payout with proof.' }
+          : {}),
+      },
+    });
+
+    await recordAccountTrailEvent({
+      orderId: record.orderId,
+      returnId,
+      eventType: 'RETURN_ISSUE_DECISION',
+      actorType: 'USER',
+      actor,
+      source: 'OMS_UI',
+      status: 'COMPLETED',
+      amount,
+      note: [reason, input.note?.trim()].filter(Boolean).join(' | ').slice(0, 1000),
+      evidenceStoragePath: photoPaths[0] || null,
+      evidenceFileName: decoded[0]?.fileName || null,
+      evidenceContentType: decoded[0]?.photo.contentType || null,
+      metadata: { decision, qcStatus: record.qcStatus, qcRemark: record.qcRemark, photos: photoPaths },
+    }).catch((err: any) => logger.error('Return decision audit event not written', { returnId, error: err.message }));
+
+    // Prepaid refunds email the customer themselves (refund receipt); other
+    // decisions get a decision notice.
+    const refund = refunding && !isCod ? await this.processRefund(returnId, true, actor) : null;
+    if (refunding && isCod) {
+      await requestCodRefundDetails(returnId).catch((err) => logger.warn('COD refund details request failed', { returnId, error: err.message }));
+    }
+    if (!refund) {
+      await Promise.resolve(notificationEngine.notifyReturnIssueDecision(record.order, decision as any, reason, amount)).catch((err: any) =>
+        logger.warn('Return decision notification failed', { returnId, error: err.message })
+      );
+    }
+    return { decision, refund, codPayoutDue: refunding && isCod };
+  }
+
+  /**
    * Get all returns with optional status filter.
    */
   async getReturns(status?: string): Promise<any[]> {
@@ -1872,10 +2302,13 @@ class ReturnService {
           },
         },
         items: { include: { orderItem: true } },
+        refundDetails: { select: { method: true, masked: true, purgedAt: true, updatedAt: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    const now = new Date();
+    const slaHours = config.tracking.returnPickupSlaHours;
     // Fallback enrichment so historical returns immediately surface RRN/ARN/Source even before backfill
     return rows.map((row: any) => {
       const ord = row.order;
@@ -1889,6 +2322,8 @@ class ReturnService {
       });
       return {
         ...row,
+        pickupAction: pickupActionState(row, now, slaHours),
+        portalLink: returnPortalLink(row.id),
         refundRrn: row.refundRrn || ord.refundRrn || extracted.refundRrn || null,
         refundArn: row.refundArn || ord.refundArn || extracted.refundArn || null,
         refundSource: row.refundSource || ord.refundSource || extracted.refundSource || null,
@@ -1918,7 +2353,7 @@ class ReturnService {
     const failedReturns = await prisma.return.findMany({
       where: {
         refundStatus: 'FAILED',
-        qcStatus: { in: ['APPROVED', 'PARTIAL'] },
+        OR: [{ qcStatus: 'APPROVED' }, { issueDecision: { in: ['FULL_REFUND', 'PARTIAL_REFUND'] } }],
         refundAttempts: { lt: REFUND_MAX_ATTEMPTS },
         isExchange: false,
       },

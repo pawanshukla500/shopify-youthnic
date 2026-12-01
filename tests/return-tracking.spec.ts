@@ -41,6 +41,9 @@ describe('warehouse pickup slot', () => {
 describe('reverse scans follow the forward shipment', () => {
   it('maps pickup planned, picked up, transit, and warehouse delivery', () => {
     expect(mapCarrierScanToReturnStatus('PP', 'Scheduled')).toBe('PICKUP_SCHEDULED');
+    // Failed attempt / out for pickup are still before pickup, not in transit.
+    expect(mapCarrierScanToReturnStatus('PP', 'Pending', 'Customer not available')).toBe('PICKUP_SCHEDULED');
+    expect(mapCarrierScanToReturnStatus('PP', 'Dispatched')).toBe('PICKUP_SCHEDULED');
     expect(mapCarrierScanToReturnStatus('UD', 'Manifested')).toBe('PICKUP_SCHEDULED');
     expect(mapCarrierScanToReturnStatus('PU', 'In Transit')).toBe('PICKED_UP');
     expect(mapCarrierScanToReturnStatus('UD', 'In Transit')).toBe('IN_TRANSIT');

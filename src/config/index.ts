@@ -331,11 +331,22 @@ export const config = {
     velocityFinancialSync: optional('CRON_VELOCITY_FINANCIAL_SYNC', '15 */2 * * *'),
   },
 
+  // Customer return portal (/r/:token). Without RETURN_PORTAL_SECRET no links
+  // are sent; without REFUND_DETAILS_KEY (base64, 32 bytes) COD bank/UPI
+  // details cannot be collected.
+  returnPortal: {
+    secret: optional('RETURN_PORTAL_SECRET', ''),
+    refundDetailsKey: optional('REFUND_DETAILS_KEY', ''),
+    linkDays: parseInt(optional('RETURN_PORTAL_LINK_DAYS', '30'), 10) || 30,
+  },
+
   // Tracking sync resilience — prevents Delhivery 429 fallback during large backlogs.
   // Stale-first + batch cap + min-interval skip keeps each cron cycle bounded.
   tracking: {
     batchLimit: parseInt(optional('TRACKING_SYNC_BATCH_LIMIT', '200'), 10),
     minIntervalMinutes: parseInt(optional('TRACKING_SYNC_MIN_INTERVAL_MINUTES', '10'), 10),
+    // A scheduled reverse pickup not done within this many hours is a pickup issue.
+    returnPickupSlaHours: parseInt(optional('RETURN_PICKUP_SLA_HOURS', '72'), 10) || 72,
   },
 
   // Meta Model API (Muse Spark 1.3 Contributor)

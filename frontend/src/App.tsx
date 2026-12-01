@@ -26,6 +26,7 @@ const Products = lazyPage(() => import('./pages/Products'), 'Products')
 const Communications = lazyPage(() => import('./pages/Communications'), 'Communications')
 const SupportDesk = lazyPage(() => import('./pages/SupportDesk'), 'SupportDesk')
 const Remittances = lazyPage(() => import('./pages/Remittances'), 'Remittances')
+const ReturnPortal = lazyPage(() => import('./pages/ReturnPortal'), 'ReturnPortal')
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -62,6 +63,8 @@ export function App() {
                 <Suspense fallback={<LoadingState label="Loading..." />}>
                   <Routes>
                     <Route path="/login" element={<Login />} />
+                    {/* Public customer return portal (signed link, no staff login) */}
+                    <Route path="/r/:token" element={<ReturnPortal />} />
                     <Route
                       element={
                         <RequireAuth>

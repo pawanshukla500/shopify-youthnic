@@ -332,3 +332,52 @@
   color: var(--tone-info-fg);
   border-bottom-color: var(--tone-info-fg);
 }
+
+/* Pickup issue badge (Return in Transit) */
+.badge-pickup-issue {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  border: 1px solid var(--tone-danger-border);
+}
+
+/* Three-segment selector */
+.returns-segments {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.returns-segments .returns-metric-card {
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.returns-segment-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .returns-segments {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Customer replied on the return portal */
+.badge-customer-reply {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+  border: 1px solid var(--tone-info-border);
+  display: inline-block;
+}
+.returns-table .link-button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-weight: 650;
+  cursor: pointer;
+  text-align: left;
+}
+.returns-table .link-button:hover {
+  text-decoration: underline;
+}

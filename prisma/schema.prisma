@@ -68,6 +68,9 @@ model Order {
   refundSource             String? // Canonical refund destination e.g. "UPI (@ptaxis) · Easebuzz" or "Manual UPI · HDFC"
   refundGatewayStatus      String? // INITIATED | CREDITED | SETTLED | MANUAL_RECORDED | FAILED
   refundReferenceUpdatedAt DateTime? // When refund RRN/ARN/credited status was last captured
+  // DB refund lock (refund-guard.ts): set while one process refunds this order,
+  // so two PM2 workers or two admins cannot refund it at the same time.
+  refundLockedAt           DateTime?
 
   // Our internal status
   status OrderStatus @default(NEW)
@@ -345,6 +348,27 @@ model Return {
   pickedUpAt           DateTime?
   receivedAt           DateTime?
 
+  // Reverse pickup issue (courier failure/exception, or no pickup within
+  // RETURN_PICKUP_SLA_HOURS). Cleared on pickup, re-raise or reschedule.
+  pickupScheduledAt      DateTime? // SLA clock start; createdAt when null
+  pickupIssue            String?
+  pickupIssueAt          DateTime?
+  pickupIssueNotifiedAt  DateTime? // customer told once per issue
+  pickupActionAt         DateTime? // claim for re-raise/reschedule (idempotent double click)
+  reverseShipmentHistory Json? // [{ waybill, carrier, status: 'Cancelled (Re-raised)', ... }]
+  // Customer return portal (/r/:token): what the customer asked for on a
+  // pickup issue, and wrong phone-digit attempts (locks the portal at 5).
+  pickupCustomerResponse   Json? // { action, phone?, address?, pincode?, preferredDate?, note?, at }
+  portalFailedAttempts     Int       @default(0)
+  refundDetailsRequestedAt DateTime? // COD "share your bank/UPI" link sent once
+  refundDetails            CustomerRefundDetails?
+
+  // Owner decision for a return received with an issue (qcStatus PARTIAL/REJECTED).
+  issueDecision     String? // FULL_REFUND | PARTIAL_REFUND | HOLD | REJECT
+  issueReason       String? // customer-facing reason
+  issueDecisionAt   DateTime?
+  issuePhotoPaths   Json? // private Firebase Storage paths
+
   // Refund
   refundStatus        RefundStatus @default(NONE)
   refundAmount        Float?
@@ -413,6 +437,22 @@ model Return {
   @@index([refundStatus, refundAttempts])
   @@index([refundRrn])
   @@index([refundArn])
+}
+
+// COD refund payout details the customer typed on the return portal.
+// The account/UPI is AES-256-GCM encrypted (REFUND_DETAILS_KEY); staff see
+// `masked` until they reveal it (audited). `encrypted` is cleared once the
+// manual payout is recorded.
+model CustomerRefundDetails {
+  id        Int       @id @default(autoincrement())
+  returnId  Int       @unique
+  returnObj Return    @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  method    String // UPI | BANK
+  masked    String // e.g. "UPI ra••••@okaxis" or "HDFC0001234 ••••6789"
+  encrypted String? // v1:iv:tag:ciphertext (base64)
+  purgedAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
 }
 
 // One open warehouse pickup per location per day. Delhivery's pickup API

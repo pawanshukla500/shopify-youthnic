@@ -9,6 +9,7 @@ import accountsRoutes from './routes/accounts';
 import webhookRoutes from './routes/webhooks';
 import delhiveryWebhookRoutes from './routes/delhivery-webhooks';
 import velocityWebhookRoutes from './routes/velocity-webhooks';
+import portalRoutes from './routes/portal';
 import scheduler from './jobs/scheduler';
 import prisma from './database/prisma';
 import { normalizeLegacyShipmentCouriers } from './utils/courier';
@@ -115,6 +116,8 @@ app.use('/', delhiveryWebhookRoutes);
 app.use('/webhooks', velocityWebhookRoutes);
 app.use('/api/webhooks', velocityWebhookRoutes);
 app.use('/', velocityWebhookRoutes);
+// Customer return portal: public, signed links (return-portal.ts). Must stay above the /api auth mount.
+app.use('/api/portal', portalRoutes);
 app.use('/api/accounts', requireAuth, accountsRoutes);
 app.use('/api', requireAuth, apiRoutes);
 

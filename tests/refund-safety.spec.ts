@@ -60,6 +60,8 @@ function resetStubs() {
     for (const fn of Object.values(group)) (fn as any).mockReset();
   }
   prismaStub.return.update.mockResolvedValue({});
+  prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
+  vi.spyOn(shopifyService, 'fetchOrderRefundData').mockResolvedValue({ order: null, refunds: [], transactions: [] });
   prismaStub.order.update.mockResolvedValue({});
   prismaStub.syncLog.create.mockResolvedValue({});
   prismaStub.accountTrailEvent.create.mockResolvedValue({ id: 1 });
@@ -286,14 +288,60 @@ describe('returnService.processRefund', () => {
     expect(refundShipping).toBe(true);
   });
 
-  it('PARTIAL QC refunds the items without shipping and without restocking them', async () => {
+  it('never refunds a PARTIAL QC return until the owner decides', async () => {
     prismaStub.return.findUnique.mockResolvedValue(returnOf([returnedS, returnedM], { qcStatus: 'PARTIAL' }));
+
+    const result = await returnService.processRefund(7);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/owner decides/);
+    expect(shopifyService.createRefund).not.toHaveBeenCalled();
+  });
+
+  it('owner-approved full refund of an issue return refunds the items without shipping or restocking', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(
+      returnOf([returnedS, returnedM], { qcStatus: 'PARTIAL', issueDecision: 'FULL_REFUND' })
+    );
 
     await returnService.processRefund(7);
 
-    const [, , lines, refundShipping] = (shopifyService.createRefund as any).mock.calls[0];
+    const [, amount, lines, refundShipping] = (shopifyService.createRefund as any).mock.calls[0];
+    expect(amount).toBeNull();
     expect(lines.every((l: any) => l.restockType === 'no_restock')).toBe(true);
     expect(refundShipping).toBe(false);
+  });
+
+  it('owner-approved partial refund is capped at the approved amount, also on a retry', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(
+      returnOf([returnedM], { qcStatus: 'REJECTED', issueDecision: 'PARTIAL_REFUND', refundAmount: 300 })
+    );
+
+    await returnService.processRefund(7);
+
+    const [, amount, , refundShipping] = (shopifyService.createRefund as any).mock.calls[0];
+    expect(amount).toBe(300);
+    expect(refundShipping).toBe(false);
+  });
+
+  it('blocks a return whose items Shopify already refunded, without counting a failed attempt', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(returnOf([returnedM]));
+    (shopifyService.fetchOrderRefundData as any).mockResolvedValue({
+      order: null,
+      transactions: [],
+      refunds: [{ id: 8800, created_at: '2026-11-20T10:00:00+05:30', refund_line_items: [{ line_item_id: 502 }], transactions: [] }],
+    });
+
+    const result = await returnService.processRefund(7);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/Already refunded on 20 Nov 2026 — Ref ID 8800/);
+    expect(shopifyService.createRefund).not.toHaveBeenCalled();
+    expect(prismaStub.return.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ refundStatus: 'NONE' }) })
+    );
+    expect(prismaStub.accountTrailEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ eventType: 'REFUND_BLOCKED', status: 'BLOCKED' }) })
+    );
   });
 
   it('does nothing when another caller already claimed the refund', async () => {
@@ -316,7 +364,7 @@ describe('returnService.processRefund', () => {
     const result = await returnService.processRefund(7);
 
     expect(result.success).toBe(false);
-    expect(result.error).toMatch(/not passed QC/);
+    expect(result.error).toMatch(/arrived with an issue/);
     expect(prismaStub.return.updateMany).not.toHaveBeenCalled();
   });
 
@@ -511,7 +559,7 @@ describe('returnService.scanReturn and retryFailedRefunds', () => {
       expect.objectContaining({
         where: {
           refundStatus: 'FAILED',
-          qcStatus: { in: ['APPROVED', 'PARTIAL'] },
+          OR: [{ qcStatus: 'APPROVED' }, { issueDecision: { in: ['FULL_REFUND', 'PARTIAL_REFUND'] } }],
           refundAttempts: { lt: REFUND_MAX_ATTEMPTS },
           isExchange: false,
         },
@@ -548,7 +596,7 @@ describe('returnService.refundOrder (direct refund from the order page)', () => 
   it('a partial goodwill refund is money only and leaves the order and its return open', async () => {
     await returnService.refundOrder(3, 200);
 
-    expect(shopifyService.createRefund).toHaveBeenCalledWith('333', 200, [], false);
+    expect(shopifyService.createRefund).toHaveBeenCalledWith('333', 200, [], false, { idempotencyKey: 'oms-order-3' });
     expect(prismaStub.order.update).toHaveBeenCalledWith({
       where: { id: 3 },
       data: expect.objectContaining({

@@ -21,15 +21,22 @@ MOCK_RETURNS = [
         "orderId": 2001,
         "returnWaybillNumber": "REV-DEL-888999",
         "returnReason": "Wrong size received",
-        "returnStatus": "PICKED_UP",
+        "returnStatus": "PICKUP_SCHEDULED",
         "qcStatus": None,
         "qcRemark": None,
         "refundStatus": "NONE",
         "refundAmount": 1499,
         "isExchange": False,
         "pickupAutomatic": True,
-        "trackingStatus": "In Transit",
+        "carrier": "Delhivery",
+        "trackingStatus": "Pending",
         "trackingLocation": "Surat Hub",
+        "pickupIssue": "Courier: Pending (Customer not available)",
+        "pickupAction": {
+            "issue": "Courier: Pending (Customer not available)",
+            "reraise": {"enabled": True, "reason": "Courier: Pending (Customer not available)"},
+            "reschedule": {"enabled": True, "reason": "Courier: Pending (Customer not available)"},
+        },
         "forwardWaybill": "301008100111",
         "createdAt": "2026-10-29T10:00:00Z",
         "order": {
@@ -118,6 +125,58 @@ MOCK_RETURNS = [
             "financialStatus": "refunded",
             "status": "REFUNDED",
             "totalAmount": 999,
+        },
+    },
+    {
+        "id": 105,
+        "orderId": 2005,
+        "returnWaybillNumber": "30100810055555",
+        "returnReason": "Damaged",
+        "returnStatus": "RECEIVED",
+        "qcStatus": "PARTIAL",
+        "qcRemark": "Missing dupatta",
+        "refundStatus": "NONE",
+        "refundAmount": 1200,
+        "isExchange": False,
+        "carrier": "Delhivery",
+        "receivedAt": "2026-11-29T10:00:00Z",
+        "createdAt": "2026-11-20T10:00:00Z",
+        "order": {
+            "shopifyOrderName": "#26YOU2005",
+            "customerName": "Meera Shah",
+            "paymentMethod": "PREPAID",
+            "paymentGateway": "Easebuzz",
+            "financialStatus": "paid",
+            "status": "RETURN_RECEIVED",
+            "totalAmount": 1200,
+        },
+    },
+    {
+        "id": 106,
+        "orderId": 2006,
+        "returnWaybillNumber": "30100810066666",
+        "returnReason": "Size issue",
+        "returnStatus": "PICKUP_SCHEDULED",
+        "qcStatus": None,
+        "refundStatus": "NONE",
+        "refundAmount": 899,
+        "isExchange": False,
+        "carrier": "Delhivery",
+        "trackingStatus": "Pickup scheduled",
+        "createdAt": "2026-11-30T10:00:00Z",
+        "pickupAction": {
+            "issue": None,
+            "reraise": {"enabled": False, "reason": "Enabled after a failed pickup attempt, a courier exception, or 72h without pickup."},
+            "reschedule": {"enabled": False, "reason": "Enabled after a failed pickup attempt, a courier exception, or 72h without pickup."},
+        },
+        "order": {
+            "shopifyOrderName": "#26YOU2006",
+            "customerName": "Kabir Rao",
+            "paymentMethod": "PREPAID",
+            "paymentGateway": "Easebuzz",
+            "financialStatus": "paid",
+            "status": "RETURN_REQUESTED",
+            "totalAmount": 899,
         },
     },
 ]
@@ -211,6 +270,18 @@ def run():
                                 "refundProcessed": False,
                             }),
                         )
+                    elif "/reraise-pickup" in url and method == "POST":
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"success": True, "oldWaybill": "REV-DEL-888999", "newWaybill": "30100810077777", "carrier": "Delhivery"}),
+                        )
+                    elif "/issue-decision" in url and method == "POST":
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"success": True, "decision": body.get("decision"), "codPayoutDue": False, "refund": {"success": True, "refundAmount": body.get("amount")}}),
+                        )
                     elif "/refunds/manual" in url and method == "POST":
                         route.fulfill(
                             status=200,
@@ -241,44 +312,51 @@ def run():
                 page = context.new_page()
                 page.goto(f"{BASE}/returns")
 
-                # Verify Page Heading & 5 Metric Cards
+                # Heading and the three segments
                 expect(page.get_by_role("heading", name="Returns & Refunds")).to_be_visible()
-                expect(page.get_by_text("Reverse Logistics & Settlements")).to_be_visible()
+                cards = page.locator(".returns-metric-card")
+                expect(cards).to_have_count(3)
+                expect(cards.nth(0)).to_contain_text("Return in Transit")
+                expect(cards.nth(0)).to_contain_text("2")
+                expect(cards.nth(0)).to_contain_text("1 with pickup issue")
+                expect(cards.nth(1)).to_contain_text("Return Received")
+                expect(cards.nth(1)).to_contain_text("3")
+                expect(cards.nth(2)).to_contain_text("Received with Issue")
+                expect(cards.nth(2)).to_contain_text("1")
+                checks.append("three segments rendered with counts")
 
-                # Check metric counts
-                expect(page.locator(".returns-metric-card").nth(0)).to_contain_text("4")  # Total
-                expect(page.locator(".returns-metric-card").nth(1)).to_contain_text("1")  # Pending QC
-                expect(page.locator(".returns-metric-card").nth(2)).to_contain_text("1")  # COD Due
-                expect(page.locator(".returns-metric-card").nth(3)).to_contain_text("1")  # Size Exchanges
-                expect(page.locator(".returns-metric-card").nth(4)).to_contain_text("1")  # Settled
-
-                checks.append("5-card metrics ribbon rendered and verified")
-
-                # Test Quick Filter Navigation Tabs
-                # Tab 1: COD Refund Due
-                page.get_by_role("button", name="COD Refund Due").click()
-                expect(page.get_by_text("#26YOU2003")).to_be_visible()
-                expect(page.get_by_text("#26YOU2001")).to_have_count(0)
-                expect(page.get_by_text("#26YOU2002")).to_have_count(0)
-                expect(page.get_by_text("#26YOU2004")).to_have_count(0)
-
-                # Tab 2: Size Exchanges
-                page.get_by_role("button", name="Size Exchanges").click()
-                expect(page.get_by_text("#26YOU2002")).to_be_visible()
-                expect(page.get_by_text("Size Replacement (No Cash Refund)")).to_be_visible()
-                expect(page.get_by_text("#26YOU2003")).to_have_count(0)
-
-                # Tab 3: Settled / Refunded
-                page.get_by_role("button", name="Settled / Refunded").click()
-                expect(page.get_by_text("#26YOU2004")).to_be_visible()
-                expect(page.get_by_role("cell", name="Settled", exact=True)).to_be_visible()
-
-                # Tab 4: Back to All
-                page.get_by_role("button", name="All Returns").click()
+                # A: Return in Transit (default) with pickup issue actions
                 expect(page.get_by_text("#26YOU2001")).to_be_visible()
-                expect(page.get_by_text("#26YOU2003")).to_be_visible()
+                expect(page.get_by_text("#26YOU2003")).to_have_count(0)
+                expect(page.get_by_text("Pickup Issue", exact=True)).to_be_visible()
+                reraise_buttons = page.get_by_role("button", name="Cancel & Re-raise")
+                expect(reraise_buttons).to_have_count(2)
+                expect(reraise_buttons.nth(0)).to_be_enabled()  # issue rows sort first
+                expect(reraise_buttons.nth(1)).to_be_disabled()
+                expect(page.locator("span[title^='Enabled after a failed pickup attempt']").first).to_be_visible()
+                reraise_buttons.nth(0).click()
+                dialog = page.get_by_role("dialog")
+                expect(dialog.get_by_role("heading", name="Cancel and re-raise this pickup?")).to_be_visible()
+                confirm = dialog.get_by_role("button", name="Cancel & Re-raise")
+                expect(confirm).to_be_disabled()
+                dialog.get_by_placeholder("e.g. Customer confirmed availability on call").fill("Customer available after 4pm")
+                confirm.click()
+                expect(page.get_by_text(re.compile("Pickup re-raised: new AWB 30100810077777"))).to_be_visible()
+                reraise_calls = [c for c in calls if "/reraise-pickup" in c[1]]
+                assert len(reraise_calls) == 1 and "/api/returns/101/" in reraise_calls[0][1]
+                assert reraise_calls[0][2]["reason"] == "Customer available after 4pm"
+                checks.append("pickup issue badge, disabled tooltip, confirmation modal and re-raise call")
 
-                checks.append("quick filter tabs correctly isolate COD, Exchange, QC, and Settled orders")
+                # B: Return Received, with the COD refund pending list
+                cards.nth(1).click()
+                expect(page.get_by_text("#26YOU2002")).to_be_visible()
+                expect(page.get_by_text("#26YOU2003")).to_be_visible()
+                expect(page.get_by_text("#26YOU2004")).to_be_visible()
+                expect(page.get_by_text("#26YOU2001")).to_have_count(0)
+                page.get_by_role("button", name=re.compile("^COD refund pending")).click()
+                expect(page.get_by_text("#26YOU2003")).to_be_visible()
+                expect(page.get_by_text("#26YOU2002")).to_have_count(0)
+                checks.append("Return Received segment and COD refund pending list")
 
                 # Test Warehouse Scan Box with Barcode gun Enter key
                 waybill_input = page.get_by_placeholder("Scan or enter waybill (press Enter)")
@@ -312,6 +390,25 @@ def run():
                 assert payout_calls[0][2]["amount"] == 1850
 
                 checks.append("manual COD refund modal validates proof requirement and submits payout record")
+
+                # C: Received with Issue -> owner decision
+                cards.nth(2).click()
+                expect(page.get_by_text("#26YOU2005")).to_be_visible()
+                expect(page.get_by_text("QC Note: Missing dupatta")).to_be_visible()
+                expect(page.get_by_text("Awaiting owner decision")).to_be_visible()
+                page.get_by_role("button", name="Decide", exact=True).click()
+                dialog = page.get_by_role("dialog")
+                dialog.get_by_label(re.compile("^Decision")).select_option("PARTIAL_REFUND")
+                dialog.get_by_label(re.compile("^Refund amount")).fill("300")
+                dialog.get_by_label(re.compile("^Reason")).fill("Dupatta missing from the set")
+                dialog.get_by_role("button", name="Save decision").click()
+                expect(page.get_by_text(re.compile("Decision saved"))).to_be_visible()
+                decision_calls = [c for c in calls if "/issue-decision" in c[1]]
+                assert len(decision_calls) == 1 and "/api/returns/105/" in decision_calls[0][1]
+                assert decision_calls[0][2]["decision"] == "PARTIAL_REFUND"
+                assert decision_calls[0][2]["amount"] == 300
+                assert decision_calls[0][2]["reason"] == "Dupatta missing from the set"
+                checks.append("owner decision modal submits partial refund with reason")
 
                 page.screenshot(path=str(artifacts / "returns_workspace_complete.png"))
 

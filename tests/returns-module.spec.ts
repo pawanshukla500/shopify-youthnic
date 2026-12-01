@@ -1,0 +1,345 @@
+/**
+ * Returns module requirements:
+ *   1. Pickup issue detection (courier failure / SLA) and Cancel & Re-raise / Reschedule
+ *   2. No-double-refund guardrail (DB lock, Shopify check, blocked attempts logged)
+ *   3. Three Returns-tab segments; issue returns wait for the owner's decision
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../src/utils/logger', () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+const { prismaStub, delhiveryStub, velocityStub, notifyStub, firebaseStub } = vi.hoisted(() => ({
+  prismaStub: {
+    order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    return: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    returnItem: { updateMany: vi.fn() },
+    accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
+    syncLog: { create: vi.fn() },
+  },
+  delhiveryStub: { cancelShipment: vi.fn(), createReturnShipment: vi.fn(), generateLabel: vi.fn(), ndrAction: vi.fn() },
+  velocityStub: { cancelShipment: vi.fn(), createReverseShipment: vi.fn() },
+  notifyStub: {
+    notifyReturnPickupIssue: vi.fn(),
+    notifyReturnInitiated: vi.fn(),
+    notifyReturnReceived: vi.fn(),
+    notifyReturnIssueDecision: vi.fn(),
+    notifyRefundProcessed: vi.fn(),
+  },
+  firebaseStub: { uploadPrivateBuffer: vi.fn() },
+}));
+vi.mock('../src/database/prisma', () => ({ default: prismaStub }));
+vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiveryStub }));
+vi.mock('../src/modules/velocity/velocity.service', () => ({ default: velocityStub }));
+vi.mock('../src/modules/notifications/notification.service', () => ({ default: notifyStub }));
+vi.mock('../src/modules/firebase/firebase.service', () => ({ default: firebaseStub }));
+
+import shopifyService from '../src/modules/shopify/shopify.service';
+import returnService from '../src/modules/returns/return.service';
+import {
+  applyReturnCarrierScan,
+  isPickupFailureScan,
+  pickupActionState,
+} from '../src/modules/returns/return-tracking';
+import { alreadyRefundedMessage, pickBlockingShopifyRefund, withOrderRefundLock } from '../src/modules/returns/refund-guard';
+import { isCodRefundPending, returnSegment } from '../frontend/src/return-segments';
+
+const NOW = new Date('2026-12-01T12:00:00Z');
+const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3600_000);
+
+beforeEach(() => {
+  for (const group of [...Object.values(prismaStub), delhiveryStub, velocityStub, notifyStub, firebaseStub]) {
+    for (const fn of Object.values(group)) (fn as any).mockReset();
+  }
+  prismaStub.return.update.mockImplementation(async ({ data }: any) => ({ id: 7, ...data }));
+  prismaStub.return.updateMany.mockResolvedValue({ count: 1 });
+  prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
+  prismaStub.syncLog.create.mockResolvedValue({});
+  prismaStub.accountTrailEvent.create.mockResolvedValue({ id: 1 });
+  prismaStub.accountTrailEvent.findFirst.mockResolvedValue(null);
+  vi.spyOn(shopifyService, 'appendOrderNote').mockResolvedValue({ success: true } as any);
+  vi.spyOn(shopifyService, 'updateReverseTracking').mockResolvedValue(undefined);
+});
+
+describe('pickup issue detection', () => {
+  it('recognises courier pickup failures but not routine pickup scans', () => {
+    expect(isPickupFailureScan('Pickup Failed')).toBe(true);
+    expect(isPickupFailureScan('pickup_exception')).toBe(true);
+    expect(isPickupFailureScan('Pending', 'Customer not available')).toBe(true);
+    expect(isPickupFailureScan('Pickup Scheduled')).toBe(false);
+    expect(isPickupFailureScan('Out for Pickup')).toBe(false);
+    // Our own Reschedule button produces this; it must not re-flag the issue.
+    expect(isPickupFailureScan('Pickup Rescheduled')).toBe(false);
+  });
+
+  const base = { returnStatus: 'PICKUP_SCHEDULED', returnWaybillNumber: '3010', carrier: 'Delhivery', createdAt: hoursAgo(10) };
+
+  it('enables actions only on a pickup issue, and explains why otherwise', () => {
+    const fresh = pickupActionState(base, NOW, 72);
+    expect(fresh.issue).toBeNull();
+    expect(fresh.reraise.enabled).toBe(false);
+    expect(fresh.reraise.reason).toMatch(/failed pickup attempt, a courier exception, or 72h/);
+
+    const overdue = pickupActionState({ ...base, createdAt: hoursAgo(80) }, NOW, 72);
+    expect(overdue.issue).toBe('No pickup within 72h of scheduling');
+    expect(overdue.reraise.enabled).toBe(true);
+    expect(overdue.reschedule.enabled).toBe(true);
+
+    const failed = pickupActionState({ ...base, pickupIssue: 'Courier: Pickup Failed' }, NOW, 72);
+    expect(failed.reraise.enabled).toBe(true);
+  });
+
+  it('a rescheduled pickup restarts the SLA clock', () => {
+    const state = pickupActionState({ ...base, createdAt: hoursAgo(200), pickupScheduledAt: hoursAgo(5) }, NOW, 72);
+    expect(state.issue).toBeNull();
+  });
+
+  it('disables actions after pickup, while another action runs, and Reschedule for Velocity', () => {
+    expect(pickupActionState({ ...base, returnStatus: 'IN_TRANSIT', pickupIssue: 'x' }, NOW, 72).reraise.enabled).toBe(false);
+    const running = pickupActionState({ ...base, pickupIssue: 'x', pickupActionAt: new Date(NOW.getTime() - 60_000) }, NOW, 72);
+    expect(running.reraise).toEqual({ enabled: false, reason: 'Another pickup action is already running for this return.' });
+    const velocity = pickupActionState({ ...base, carrier: 'Velocity', pickupIssue: 'x' }, NOW, 72);
+    expect(velocity.reraise.enabled).toBe(true);
+    expect(velocity.reschedule.enabled).toBe(false);
+    expect(velocity.reschedule.reason).toMatch(/Velocity has no API/);
+  });
+
+  it('flags a failed courier scan once and tells the customer', async () => {
+    const record = { id: 7, orderId: 1, returnStatus: 'PICKUP_SCHEDULED', pickupIssue: null, pickupScheduledAt: hoursAgo(30), order: { status: 'RETURN_REQUESTED' } };
+    prismaStub.return.findFirst.mockResolvedValue(record);
+    prismaStub.return.findUnique.mockResolvedValue({ ...record, order: { id: 1 } });
+
+    await applyReturnCarrierScan('3010', { statusType: 'PP', status: 'Pending', remarks: 'Customer not available', scannedAt: hoursAgo(1) });
+
+    expect(prismaStub.return.update.mock.calls[0][0].data.pickupIssue).toBe('Courier: Pending (Customer not available)');
+    expect(prismaStub.return.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, pickupIssue: { not: null }, pickupIssueNotifiedAt: null },
+      data: { pickupIssueNotifiedAt: expect.any(Date) },
+    });
+    expect(notifyStub.notifyReturnPickupIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a failure scan older than the last reschedule, and clears the issue on pickup', async () => {
+    prismaStub.return.findFirst.mockResolvedValue({
+      id: 7, orderId: 1, returnStatus: 'PICKUP_SCHEDULED', pickupIssue: null, pickupScheduledAt: hoursAgo(1), order: { status: 'RETURN_REQUESTED' },
+    });
+    await applyReturnCarrierScan('3010', { status: 'Pickup Failed', scannedAt: hoursAgo(3) });
+    expect(prismaStub.return.update.mock.calls[0][0].data.pickupIssue).toBeUndefined();
+    expect(notifyStub.notifyReturnPickupIssue).not.toHaveBeenCalled();
+
+    prismaStub.return.findFirst.mockResolvedValue({
+      id: 7, orderId: 1, returnStatus: 'PICKUP_SCHEDULED', pickupIssue: 'Courier: Pickup Failed', order: { status: 'RETURN_REQUESTED' },
+    });
+    await applyReturnCarrierScan('3010', { statusType: 'PU', status: 'Picked Up' });
+    expect(prismaStub.return.update.mock.calls[1][0].data).toMatchObject({ returnStatus: 'PICKED_UP', pickupIssue: null });
+  });
+});
+
+describe('Cancel & Re-raise', () => {
+  const stuck = () => ({
+    id: 7,
+    orderId: 1,
+    returnStatus: 'PICKUP_SCHEDULED',
+    returnWaybillNumber: 'OLD-AWB-1',
+    carrier: 'Delhivery',
+    createdAt: hoursAgo(100),
+    pickupIssue: 'Courier: Pickup Failed',
+    returnReason: 'Size issue',
+    shopifyReturnId: 'gid://shopify/Return/1',
+    reverseShipmentHistory: null,
+    items: [{ orderItemId: 11, quantity: 1 }],
+    order: {
+      id: 1,
+      shopifyOrderId: '123',
+      shopifyOrderName: '#26YOU6301',
+      totalAmount: 999,
+      items: [{ id: 11, title: 'Kurta', sku: 'K-M', price: 999, quantity: 1 }],
+      shipment: { waybillNumber: 'FWD-1' },
+    },
+  });
+  const actor = { uid: 'u1', email: 'ops@youthnic.com', name: 'Ops' };
+
+  it('cancels the old AWB, books a new one, updates Shopify and our DB, keeps history and audits it', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(stuck());
+    delhiveryStub.cancelShipment.mockResolvedValue(true);
+    delhiveryStub.createReturnShipment.mockResolvedValue({ waybillNumber: 'NEW-AWB-2' });
+    delhiveryStub.generateLabel.mockResolvedValue('https://label');
+
+    const result = await returnService.reraisePickup(7, 'Customer available on call', actor);
+
+    expect(result).toEqual({ oldWaybill: 'OLD-AWB-1', newWaybill: 'NEW-AWB-2', carrier: 'Delhivery' });
+    expect(delhiveryStub.cancelShipment.mock.invocationCallOrder[0]).toBeLessThan(delhiveryStub.createReturnShipment.mock.invocationCallOrder[0]);
+    const final = prismaStub.return.update.mock.calls.at(-1)![0].data;
+    expect(final).toMatchObject({ returnWaybillNumber: 'NEW-AWB-2', returnStatus: 'PICKUP_SCHEDULED', pickupIssue: null, pickupActionAt: null });
+    expect(final.reverseShipmentHistory[0]).toMatchObject({ waybill: 'OLD-AWB-1', status: 'Cancelled (Re-raised)', replacedBy: 'NEW-AWB-2', by: 'ops@youthnic.com' });
+    expect(shopifyService.updateReverseTracking).toHaveBeenCalledWith('gid://shopify/Return/1', 'NEW-AWB-2', 'Delhivery');
+    expect(prismaStub.accountTrailEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          eventType: 'PICKUP_RERAISED',
+          status: 'COMPLETED',
+          actorEmail: 'ops@youthnic.com',
+          note: 'Customer available on call',
+          metadata: expect.objectContaining({ oldWaybill: 'OLD-AWB-1', newWaybill: 'NEW-AWB-2' }),
+        }),
+      })
+    );
+  });
+
+  it('books nothing when the courier refuses to cancel, so there is never a second live pickup', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(stuck());
+    delhiveryStub.cancelShipment.mockResolvedValue(false);
+
+    await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/did not cancel reverse AWB OLD-AWB-1/);
+    expect(delhiveryStub.createReturnShipment).not.toHaveBeenCalled();
+    expect(prismaStub.return.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ pickupActionAt: null }) }));
+  });
+
+  it('a double click is refused by the claim and books nothing', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(stuck());
+    prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/already running/);
+    expect(delhiveryStub.cancelShipment).not.toHaveBeenCalled();
+  });
+
+  it('a retry after "cancelled but booking failed" does not cancel again', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({
+      ...stuck(),
+      reverseShipmentHistory: [{ waybill: 'OLD-AWB-1', status: 'Cancelled (Re-raised)' }],
+    });
+    delhiveryStub.createReturnShipment.mockResolvedValue({ waybillNumber: 'NEW-AWB-3' });
+
+    await returnService.reraisePickup(7, 'retry', actor);
+    expect(delhiveryStub.cancelShipment).not.toHaveBeenCalled();
+    expect(delhiveryStub.createReturnShipment).toHaveBeenCalledTimes(1);
+  });
+
+  it('the cancelled old AWB reporting "Cancelled" does not cancel the return mid re-raise', async () => {
+    prismaStub.return.findFirst.mockResolvedValue({
+      id: 7, orderId: 1, returnStatus: 'PICKUP_SCHEDULED', pickupIssue: 'x',
+      reverseShipmentHistory: [{ waybill: 'OLD-AWB-1', status: 'Cancelled (Re-raised)' }],
+      order: { status: 'RETURN_REQUESTED' },
+    });
+    await applyReturnCarrierScan('OLD-AWB-1', { statusType: 'CN', status: 'Cancelled' });
+    expect(prismaStub.return.update.mock.calls[0][0].data.returnStatus).toBeUndefined();
+  });
+
+  it('refuses when there is no pickup issue', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...stuck(), pickupIssue: null, createdAt: hoursAgo(2) });
+    await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/Enabled after a failed pickup attempt/);
+    expect(prismaStub.return.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('refund guardrail', () => {
+  it('blocks an order refund when Shopify already refunded money, counting pending gateway refunds', () => {
+    const refunds = [{ id: 1, created_at: '2026-11-02T10:00:00Z', refund_line_items: [], transactions: [{ kind: 'refund', status: 'pending', amount: '500.00' }] }];
+    expect(pickBlockingShopifyRefund(refunds)).toEqual({ at: '2026-11-02T10:00:00Z', ref: '1' });
+    expect(pickBlockingShopifyRefund([{ id: 2, transactions: [{ kind: 'refund', status: 'failure', amount: '500' }] }])).toBeNull();
+  });
+
+  it('blocks a return refund only for the same line items, and skips our own idempotent attempt', () => {
+    const refunds = [{ id: 9, note: '[oms-return-7] Refund issued by Youthnic OMS', refund_line_items: [{ line_item_id: 502 }], transactions: [] }];
+    expect(pickBlockingShopifyRefund(refunds, { lineItemIds: [501] })).toBeNull();
+    expect(pickBlockingShopifyRefund(refunds, { lineItemIds: [502] })).toEqual({ at: null, ref: '9' });
+    expect(pickBlockingShopifyRefund(refunds, { lineItemIds: [502], ownKey: 'oms-return-7' })).toBeNull();
+  });
+
+  it('says when and under which reference it was refunded', () => {
+    expect(alreadyRefundedMessage({ at: '2026-11-20T10:00:00+05:30', ref: '8800' })).toBe('Already refunded on 20 Nov 2026 — Ref ID 8800');
+  });
+
+  it('a second refund of the same order, in any worker, is refused while the first runs', async () => {
+    prismaStub.order.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    let release!: () => void;
+    const first = withOrderRefundLock(1, () => new Promise<void>((r) => (release = r)));
+    await expect(withOrderRefundLock(1, async () => 'second')).rejects.toThrow(/already in progress/);
+    release();
+    await first;
+    expect(prismaStub.order.updateMany).toHaveBeenLastCalledWith({ where: { id: 1 }, data: { refundLockedAt: null } });
+  });
+});
+
+describe('Returns tab segments and issue returns', () => {
+  const order = { paymentMethod: 'COD', financialStatus: 'pending', status: 'RETURN_RECEIVED' } as any;
+  const row = (over: Record<string, unknown>) => ({ returnStatus: 'IN_TRANSIT', refundStatus: 'NONE', receivedAt: null, qcCheckedAt: null, qcStatus: null, isExchange: false, order, ...over }) as any;
+
+  it('puts each return in exactly one of the three segments', () => {
+    expect(returnSegment(row({}))).toBe('IN_TRANSIT');
+    // Refunded from the order page while the parcel is still moving: still in transit.
+    expect(returnSegment(row({ returnStatus: 'REFUNDED', refundStatus: 'PROCESSED' }))).toBe('IN_TRANSIT');
+    expect(returnSegment(row({ returnStatus: 'QC_PENDING', receivedAt: '2026-11-30' }))).toBe('RECEIVED');
+    expect(returnSegment(row({ returnStatus: 'RECEIVED', qcStatus: 'APPROVED' }))).toBe('RECEIVED');
+    expect(returnSegment(row({ returnStatus: 'RECEIVED', qcStatus: 'PARTIAL' }))).toBe('ISSUE');
+    expect(returnSegment(row({ returnStatus: 'QC_REJECTED', qcStatus: 'REJECTED' }))).toBe('ISSUE');
+    expect(returnSegment(row({ returnStatus: 'CANCELLED' }))).toBeNull();
+  });
+
+  it('lists clean COD returns not yet paid back as COD refund pending', () => {
+    expect(isCodRefundPending(row({ returnStatus: 'REFUND_PENDING', qcStatus: 'APPROVED' }))).toBe(true);
+    expect(isCodRefundPending(row({ returnStatus: 'REFUND_PENDING', qcStatus: 'APPROVED', isExchange: true }))).toBe(false);
+    expect(isCodRefundPending(row({ returnStatus: 'RECEIVED', qcStatus: 'PARTIAL' }))).toBe(false);
+  });
+
+  const scanned = (qcStatus: string | null, paymentMethod = 'Prepaid') => ({
+    id: 7,
+    orderId: 1,
+    returnStatus: 'IN_TRANSIT',
+    refundStatus: 'NONE',
+    qcStatus,
+    qcCheckedAt: null,
+    issueDecision: null,
+    isExchange: false,
+    returnReason: 'Damaged',
+    refundAmount: 999,
+    order: { id: 1, shopifyOrderId: '123', shopifyOrderName: '#26YOU6301', paymentMethod, totalAmount: 999, items: [] },
+    items: [],
+  });
+
+  it('a scan with an issue refunds nothing and waits for the owner', async () => {
+    prismaStub.return.findFirst.mockResolvedValue(scanned(null));
+    const processRefund = vi.spyOn(returnService, 'processRefund');
+
+    const result = await returnService.scanReturn('3010', 'PARTIAL', 'Missing dupatta');
+
+    expect(result.refundProcessed).toBe(false);
+    expect(result.message).toMatch(/owner decides/);
+    expect(processRefund).not.toHaveBeenCalled();
+    processRefund.mockRestore();
+  });
+
+  const actor = { uid: 'owner-1', email: 'owner@youthnic.com' };
+
+  it('owner rejects: return closed as QC_REJECTED and the customer is told why', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...scanned('REJECTED'), returnStatus: 'RECEIVED' });
+
+    const result = await returnService.decideReturnIssue(7, { decision: 'REJECT', reason: 'Wrong item returned' }, actor);
+
+    expect(result.refund).toBeNull();
+    expect(prismaStub.return.update.mock.calls[0][0].data).toMatchObject({ issueDecision: 'REJECT', returnStatus: 'QC_REJECTED', issueReason: 'Wrong item returned' });
+    expect(prismaStub.accountTrailEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: 'RETURN_ISSUE_DECISION' }) }));
+    expect(notifyStub.notifyReturnIssueDecision).toHaveBeenCalledWith(expect.anything(), 'REJECT', 'Wrong item returned', null);
+  });
+
+  it('owner partial refund on COD: amount saved, payout left to the manual COD refund, never over the return value', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...scanned('PARTIAL', 'COD'), returnStatus: 'RECEIVED' });
+    const processRefund = vi.spyOn(returnService, 'processRefund');
+
+    await expect(
+      returnService.decideReturnIssue(7, { decision: 'PARTIAL_REFUND', reason: 'Torn sleeve', amount: 5000 }, actor)
+    ).rejects.toThrow(/cannot be more than Rs. 999.00/);
+
+    const result = await returnService.decideReturnIssue(7, { decision: 'PARTIAL_REFUND', reason: 'Torn sleeve', amount: 400 }, actor);
+    expect(result.codPayoutDue).toBe(true);
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(prismaStub.return.update.mock.calls[0][0].data).toMatchObject({ refundAmount: 400, returnStatus: 'REFUND_PENDING' });
+    processRefund.mockRestore();
+  });
+
+  it('a final decision cannot be made twice', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...scanned('PARTIAL'), returnStatus: 'QC_REJECTED', issueDecision: 'REJECT' });
+    await expect(returnService.decideReturnIssue(7, { decision: 'FULL_REFUND', reason: 'x' }, actor)).rejects.toThrow(/already decided/);
+  });
+});

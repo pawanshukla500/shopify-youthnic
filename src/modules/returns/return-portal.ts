@@ -1,0 +1,299 @@
+import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'node:crypto';
+import prisma from '../../database/prisma';
+import { config } from '../../config';
+import logger from '../../utils/logger';
+import notificationEngine from '../notifications/notification.service';
+import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
+import { PRE_PICKUP_STATUSES } from './return-tracking';
+import { returnPortalLink, verifyPortalToken } from './portal-link';
+
+/**
+ * Customer return portal (/r/:token, no login):
+ *   - pickup issue: the customer confirms availability, gives a new phone or
+ *     address, or asks for a new date; staff act on it from the Returns page
+ *   - COD refund: the customer gives a bank account or UPI ID for the manual
+ *     payout, stored encrypted and shown masked until a staff member reveals it
+ * Every change needs the last 4 digits of the order phone; 5 wrong tries lock it.
+ */
+
+export const PORTAL_MAX_FAILED_ATTEMPTS = 5;
+const CUSTOMER = { name: 'Customer (return portal)', role: 'CUSTOMER' };
+const PICKUP_ACTIONS = ['CONFIRM_AVAILABLE', 'UPDATE_CONTACT', 'RESCHEDULE'] as const;
+export type PickupAction = (typeof PICKUP_ACTIONS)[number];
+
+export class PortalError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+    this.name = 'PortalError';
+  }
+}
+
+// ── Encryption (AES-256-GCM) ────────────────────────────────────────────
+
+function refundDetailsKey(raw = config.returnPortal.refundDetailsKey): Buffer | null {
+  if (!raw) return null;
+  const key = Buffer.from(raw, 'base64');
+  return key.length === 32 ? key : null;
+}
+
+export function encryptRefundDetails(payload: Record<string, unknown>, key: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), data.toString('base64')].join(':');
+}
+
+export function decryptRefundDetails(blob: string, key: Buffer): Record<string, any> {
+  const [version, iv, tag, data] = blob.split(':');
+  if (version !== 'v1' || !iv || !tag || !data) throw new Error('Unreadable refund details.');
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(tag, 'base64'));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8'));
+}
+
+// ── Validation ──────────────────────────────────────────────────────────
+
+const clean = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+export interface RefundDetails {
+  method: 'UPI' | 'BANK';
+  holder: string;
+  upiId?: string;
+  accountNumber?: string;
+  ifsc?: string;
+}
+
+/** Validate typed payout details and build the masked label staff see. */
+export function normalizeRefundDetails(input: any): RefundDetails & { masked: string } {
+  const method = String(input?.method || '').toUpperCase();
+  const holder = clean(input?.accountHolder, 100);
+  if (!/^[\p{L} .'-]{2,100}$/u.test(holder)) throw new PortalError('Enter the account holder name as it appears in the bank.');
+  if (method === 'UPI') {
+    const upiId = clean(input?.upiId, 100).toLowerCase();
+    if (!/^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,63}$/.test(upiId)) throw new PortalError('Enter a valid UPI ID, like name@okaxis.');
+    const [local, handle] = upiId.split('@');
+    return { method, holder, upiId, masked: `${holder} · UPI ${local.slice(0, 2)}••••@${handle}` };
+  }
+  if (method === 'BANK') {
+    const accountNumber = String(input?.accountNumber ?? '').replace(/\s+/g, '');
+    const confirm = String(input?.accountNumberConfirm ?? accountNumber).replace(/\s+/g, '');
+    const ifsc = clean(input?.ifsc, 11).toUpperCase();
+    if (!/^\d{9,18}$/.test(accountNumber)) throw new PortalError('Enter the bank account number (9 to 18 digits).');
+    if (confirm !== accountNumber) throw new PortalError('The two account numbers do not match.');
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new PortalError('Enter a valid 11-character IFSC code, like HDFC0001234.');
+    return { method, holder, accountNumber, ifsc, masked: `${holder} · ${ifsc} ••••${accountNumber.slice(-4)}` };
+  }
+  throw new PortalError('Choose UPI or bank account.');
+}
+
+/** YYYY-MM-DD from today to 7 days ahead (India time). */
+export function validatePickupDate(value: unknown, now = new Date()): string {
+  const date = String(value || '').trim();
+  const istToday = new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const last = new Date(Date.parse(`${istToday}T00:00:00Z`) + 7 * 86400_000).toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || date < istToday || date > last) {
+    throw new PortalError('Pick a pickup date within the next 7 days.');
+  }
+  return date;
+}
+
+// ── View ────────────────────────────────────────────────────────────────
+
+type PortalRecord = NonNullable<Awaited<ReturnType<typeof loadRecord>>>;
+
+const isCodOrder = (order: { paymentMethod?: string | null; paymentGateway?: string | null }) =>
+  order.paymentMethod === 'COD' || /cash/i.test(order.paymentGateway || '');
+
+function isRefunded(r: PortalRecord): boolean {
+  return r.refundStatus === 'PROCESSED' || r.returnStatus === 'REFUNDED' || r.order.financialStatus === 'refunded' || r.order.status === 'REFUNDED';
+}
+
+function canShareRefundDetails(r: PortalRecord): boolean {
+  return isCodOrder(r.order) && !r.isExchange && r.returnStatus !== 'CANCELLED' && r.issueDecision !== 'REJECT' && !isRefunded(r);
+}
+
+const STATUS_TEXT: Record<string, string> = {
+  INITIATED: 'Return requested',
+  PICKUP_SCHEDULED: 'Pickup scheduled',
+  PICKED_UP: 'Picked up',
+  IN_TRANSIT: 'On the way to our warehouse',
+  RECEIVED: 'Received at our warehouse',
+  QC_PENDING: 'Received at our warehouse',
+  QC_APPROVED: 'Quality check passed',
+  QC_REJECTED: 'Return not accepted',
+  REFUND_PENDING: 'Refund being processed',
+  REFUNDED: 'Refunded',
+  CANCELLED: 'Return cancelled',
+};
+
+/** What the customer sees. No address, phone or full payout details. */
+export function buildPortalView(r: PortalRecord) {
+  const response = (r.pickupCustomerResponse as any) || null;
+  const prePickup = PRE_PICKUP_STATUSES.includes(r.returnStatus);
+  return {
+    orderName: r.order.shopifyOrderName,
+    customerFirstName: (r.order.customerName || '').trim().split(/\s+/)[0] || 'there',
+    status: STATUS_TEXT[r.returnStatus] || 'In progress',
+    returnAwb: r.returnWaybillNumber,
+    carrier: r.carrier,
+    isExchange: r.isExchange,
+    locked: r.portalFailedAttempts >= PORTAL_MAX_FAILED_ATTEMPTS,
+    pickup: {
+      canRespond: prePickup,
+      issue: prePickup && r.pickupIssue ? 'The courier could not complete your pickup.' : null,
+      response: response ? { action: response.action, preferredDate: response.preferredDate || null, at: response.at } : null,
+    },
+    refund: {
+      cod: isCodOrder(r.order),
+      refunded: isRefunded(r),
+      canShareDetails: canShareRefundDetails(r) && Boolean(refundDetailsKey()),
+      shared: r.refundDetails ? { masked: r.refundDetails.masked, at: r.refundDetails.updatedAt } : null,
+    },
+  };
+}
+
+// ── Actions ─────────────────────────────────────────────────────────────
+
+function loadRecord(id: number) {
+  return prisma.return.findUnique({ where: { id }, include: { order: true, refundDetails: true } });
+}
+
+async function loadByToken(token: string): Promise<PortalRecord> {
+  const id = verifyPortalToken(token);
+  const record = id ? await loadRecord(id) : null;
+  if (!record) throw new PortalError('This link is invalid or has expired. Reply to our WhatsApp message for a new one.', 404);
+  return record;
+}
+
+/** Last 4 digits of the order phone. Wrong tries count towards a lock. */
+async function checkPhoneDigits(r: PortalRecord, digits: unknown): Promise<void> {
+  // Count the attempt before comparing, atomically, so parallel requests
+  // cannot all read "under the limit" and guess more than 5 times.
+  const reserved = await prisma.return.updateMany({
+    where: { id: r.id, portalFailedAttempts: { lt: PORTAL_MAX_FAILED_ATTEMPTS } },
+    data: { portalFailedAttempts: { increment: 1 } },
+  });
+  if (!reserved.count) {
+    throw new PortalError('Too many wrong attempts. Please reply to our WhatsApp message and we will help you.', 429);
+  }
+  const want = (r.order.customerPhone || '').replace(/\D/g, '').slice(-4);
+  const given = String(digits ?? '').replace(/\D/g, '');
+  if (want.length !== 4 || given.length !== 4 || !timingSafeEqual(Buffer.from(given), Buffer.from(want))) {
+    throw new PortalError('The last 4 digits do not match the phone number on this order.', 403);
+  }
+  await prisma.return.update({ where: { id: r.id }, data: { portalFailedAttempts: 0 } });
+}
+
+export async function getPortalView(token: string) {
+  return buildPortalView(await loadByToken(token));
+}
+
+export async function submitPickupResponse(token: string, body: any) {
+  const r = await loadByToken(token);
+  if (!PRE_PICKUP_STATUSES.includes(r.returnStatus)) throw new PortalError('Your parcel has already been picked up, so the pickup cannot be changed.', 409);
+  const action = String(body?.action || '').toUpperCase() as PickupAction;
+  if (!PICKUP_ACTIONS.includes(action)) throw new PortalError('Choose what you would like us to do.');
+  await checkPhoneDigits(r, body?.phoneLast4);
+
+  const response: Record<string, string> = { action, at: new Date().toISOString() };
+  const note = clean(body?.note, 300);
+  if (note) response.note = note;
+  if (action === 'UPDATE_CONTACT') {
+    const phone = String(body?.phone ?? '').replace(/\D/g, '').slice(-10);
+    const address = clean(body?.address, 250);
+    const pincode = String(body?.pincode ?? '').replace(/\D/g, '');
+    if (phone && !/^[6-9]\d{9}$/.test(phone)) throw new PortalError('Enter a 10-digit mobile number.');
+    if (address && address.length < 10) throw new PortalError('Enter the full pickup address.');
+    if (address && !/^\d{6}$/.test(pincode)) throw new PortalError('Enter the 6-digit pincode for the new address.');
+    if (!phone && !address) throw new PortalError('Enter a new phone number or address.');
+    if (phone) response.phone = phone;
+    if (address) Object.assign(response, { address, pincode });
+  }
+  if (action === 'RESCHEDULE' || body?.preferredDate) response.preferredDate = validatePickupDate(body?.preferredDate);
+
+  await prisma.return.update({ where: { id: r.id }, data: { pickupCustomerResponse: response } });
+  await recordAccountTrailEvent({
+    orderId: r.orderId,
+    returnId: r.id,
+    eventType: 'PICKUP_CUSTOMER_RESPONSE',
+    actorType: 'EXTERNAL',
+    actor: CUSTOMER,
+    source: 'RETURN_PORTAL',
+    status: 'COMPLETED',
+    note: `${action.replace('_', ' ').toLowerCase()}${response.preferredDate ? ` on ${response.preferredDate}` : ''}${note ? `: ${note}` : ''}`,
+    metadata: { action, preferredDate: response.preferredDate || null, newPhone: Boolean(response.phone), newAddress: Boolean(response.address) },
+  }).catch((err: any) => logger.warn('Pickup response audit event not written', { returnId: r.id, error: err.message }));
+  return buildPortalView({ ...r, pickupCustomerResponse: response, portalFailedAttempts: 0 });
+}
+
+export async function submitRefundDetails(token: string, body: any) {
+  const key = refundDetailsKey();
+  if (!key) throw new PortalError('We cannot collect bank details online right now. Please reply to our WhatsApp message.', 503);
+  const r = await loadByToken(token);
+  if (!canShareRefundDetails(r)) throw new PortalError('This return does not need bank or UPI details.', 409);
+  await checkPhoneDigits(r, body?.phoneLast4);
+  const details = normalizeRefundDetails(body);
+  const { masked, ...secret } = details;
+  const encrypted = encryptRefundDetails(secret, key);
+  const saved = await prisma.customerRefundDetails.upsert({
+    where: { returnId: r.id },
+    create: { returnId: r.id, method: details.method, masked, encrypted },
+    update: { method: details.method, masked, encrypted, purgedAt: null },
+  });
+  await recordAccountTrailEvent({
+    orderId: r.orderId,
+    returnId: r.id,
+    eventType: 'REFUND_DETAILS_SUBMITTED',
+    actorType: 'EXTERNAL',
+    actor: CUSTOMER,
+    source: 'RETURN_PORTAL',
+    status: 'COMPLETED',
+    note: `Customer shared ${details.method === 'UPI' ? 'a UPI ID' : 'a bank account'} for the COD refund: ${masked}`,
+    metadata: { method: details.method, masked, replaced: Boolean(r.refundDetails) },
+  }).catch((err: any) => logger.warn('Refund details audit event not written', { returnId: r.id, error: err.message }));
+  return buildPortalView({ ...r, refundDetails: saved, portalFailedAttempts: 0 });
+}
+
+/** Staff: full payout details for the manual COD refund. Every view is audited. */
+export async function revealRefundDetails(returnId: number, actor?: AccountTrailActor | null) {
+  if (!actor?.uid) throw new PortalError('Sign in to view payout details.', 401);
+  const row = await prisma.customerRefundDetails.findUnique({ where: { returnId }, include: { returnObj: { select: { orderId: true } } } });
+  if (!row) throw new PortalError('The customer has not shared payout details yet.', 404);
+  if (!row.encrypted) throw new PortalError('These details were deleted after the payout was recorded.', 410);
+  const key = refundDetailsKey();
+  if (!key) throw new PortalError('REFUND_DETAILS_KEY is not set on the server.', 503);
+  const details = decryptRefundDetails(row.encrypted, key);
+  await recordAccountTrailEvent({
+    orderId: row.returnObj.orderId,
+    returnId,
+    eventType: 'REFUND_DETAILS_VIEWED',
+    actorType: 'USER',
+    actor,
+    source: 'OMS_UI',
+    status: 'COMPLETED',
+    note: `Viewed customer payout details: ${row.masked}`,
+  });
+  return { method: row.method, masked: row.masked, ...details };
+}
+
+/**
+ * Send the COD customer the link to share bank/UPI details, once per return
+ * and only while none are on file. No-op unless the portal is configured.
+ */
+export async function requestCodRefundDetails(returnId: number): Promise<boolean> {
+  if (!config.returnPortal.secret || !refundDetailsKey()) return false;
+  const claimed = await prisma.return.updateMany({
+    where: { id: returnId, refundDetailsRequestedAt: null, isExchange: false, refundDetails: { is: null } },
+    data: { refundDetailsRequestedAt: new Date() },
+  });
+  if (!claimed.count) return false;
+  const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
+  const link = returnPortalLink(returnId);
+  if (!record?.order || !link || !isCodOrder(record.order)) return false;
+  try {
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+  } catch (err: any) {
+    logger.warn('COD refund details request not sent', { returnId, error: err.message });
+  }
+  return true;
+}

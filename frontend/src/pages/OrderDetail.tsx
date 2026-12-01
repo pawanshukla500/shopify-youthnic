@@ -2891,6 +2891,11 @@ function OrderReturnRefundOverviewCard({
                   >
                     {isCod ? 'Cash on Delivery (COD)' : `Prepaid (${order.paymentProvider || order.paymentGateway || 'Easebuzz'})`}
                   </span>
+                  {ret.pickupIssue && ['INITIATED', 'PICKUP_SCHEDULED'].includes(ret.returnStatus) && (
+                    <Link to="/returns?tab=IN_TRANSIT" className="tone-chip tone-chip-danger" title={`${ret.pickupIssue}. Fix it on the Returns page.`}>
+                      Pickup Issue
+                    </Link>
+                  )}
                   <StatusBadge status={ret.returnStatus} />
                 </div>
               </div>

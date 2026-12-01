@@ -21,9 +21,12 @@ Customer Return Initiated
   Warehouse Intake
   (Barcode Gun Scan on /returns)
          │
-         ├── QC Outcome: REJECTED ──> Mark QC_REJECTED (No Refund)
+         ├── QC Outcome: PARTIAL / REJECTED (wrong item, damaged, missing parts)
+         │         └── Stay RECEIVED, no refund ──> "Received with Issue"
+         │                  └── Owner decides: Full / Partial refund, Hold, Reject
+         │                           (reason, notes, photos; customer notified)
          │
-         └── QC Outcome: APPROVED / PARTIAL
+         └── QC Outcome: APPROVED
                   │
                   ├── Is Size Exchange? (`isExchange === true`)
                   │         └── Dispatch Size Replacement (Zero Money Refund)
@@ -53,13 +56,16 @@ Customer Return Initiated
 ## 3. Financial Invariants & Concurrency Safeguards
 
 ### 3.1 Single-Refund Invariant
-Across all four refund entry points:
+Implemented in `src/modules/returns/refund-guard.ts`. Before any refund the system checks our DB (completed `REFUND_AUTOMATIC` / `REFUND_MANUAL` trail events, order and return refund status) and Shopify's existing refunds (any money refund for an order refund; a refund covering the same line items for a return refund). A refusal reads "Already refunded on [date] — Ref ID …" and is written to the account trail as `REFUND_BLOCKED` (status `BLOCKED`).
+
+Across all five refund entry points:
 - `POST /api/orders/:id/refund`
 - `POST /api/orders/:id/refunds/manual`
 - `POST /api/returns/:id/refund`
 - `POST /api/returns/scan`
+- `POST /api/returns/:id/issue-decision`
 
-The system evaluates:
+The order-level part of the check (simplified):
 ```typescript
 if (order.financialStatus === 'refunded' || order.status === 'REFUNDED') {
   throw new Error(`Order ${order.shopifyOrderName} has already been refunded. Only one refund per order is permitted.`);
@@ -77,23 +83,22 @@ if (priorCompletedRefund) {
 }
 ```
 
-### 3.2 In-Flight Concurrency Mutex
-To prevent race conditions caused by operator double-clicking or simultaneous requests from different workstations:
+### 3.2 Concurrency Lock and Idempotency
+The app runs as a PM2 cluster, so an in-memory set does not stop two workers. Direct order refunds and manual COD payouts take a DB lock on the order row:
 ```typescript
-const manualRefundsInFlight = new Set<number>();
-
-if (manualRefundsInFlight.has(orderId)) {
-  throw new Error('A manual refund for this order is currently being recorded. Please wait.');
-}
-manualRefundsInFlight.add(orderId);
-try {
-  // Execute database transaction and audit trail write
-} finally {
-  manualRefundsInFlight.delete(orderId);
-}
+// withOrderRefundLock(orderId, fn)
+const claimed = await prisma.order.updateMany({
+  where: { id: orderId, OR: [{ refundLockedAt: null }, { refundLockedAt: { lt: fifteenMinutesAgo } }] },
+  data: { refundLockedAt: new Date() },
+});
+if (!claimed.count) throw new Error('A refund for this order is already in progress.');
 ```
+Return refunds claim the return atomically (`refundStatus` NONE/FAILED → PENDING). Shopify refunds carry an idempotency key (`oms-return-<id>`, `oms-order-<id>`) written into the refund note, so a retry after a lost response adopts the earlier refund.
 
-### 3.3 Proof of Payment Validation
+### 3.3 Customer Payout Details
+COD customers share a UPI ID or bank account on the return portal (`/r/:token`, see `docs/HANDOFF.md` item 16). Details are AES-256-GCM encrypted (`CustomerRefundDetails`, `REFUND_DETAILS_KEY`), shown masked, revealed to staff only through the audited Reveal button in the manual refund modal, and the encrypted copy is deleted once the payout is recorded.
+
+### 3.4 Proof of Payment Validation
 A manual refund payload must supply at least one proof of remittance:
 ```typescript
 const hasUtr = Boolean(externalReference && externalReference.trim());
@@ -108,16 +113,10 @@ if (!hasUtr && !hasEvidence) {
 
 ## 4. UI/UX Reverse Logistics Workspace (`/returns`)
 
-The `/returns` workspace has been modernized with:
-1. **Interactive 5-Metric Ribbon**:
-   - `Total Returns`: Complete reverse logistics count.
-   - `Pending QC`: Returns awaiting warehouse package inspection.
-   - `COD Refund Due` *(Amber Highlight)*: Identifies COD returns that passed QC and need cash payout.
-   - `Size Exchanges` *(Purple Theme)*: Replacements without money movement.
-   - `Settled / Refunded` *(Green Theme)*: Fully resolved return cases.
-   - *Clicking any card acts as a quick-filter toggle.*
-2. **Category Quick-Filter Tabs**:
-   - Tab strip (`All Returns`, `COD Refund Due`, `Size Exchanges`, `Pending QC`, `Settled / Refunded`) with live counts.
+The `/returns` workspace has three segments only (`frontend/src/return-segments.ts`, `?tab=IN_TRANSIT|RECEIVED|ISSUE`):
+1. **Return in Transit**: pickup booked or moving, not at the warehouse. Shows courier, tracking ID, status and last update. A **Pickup Issue** badge appears after a failed courier attempt/exception or `RETURN_PICKUP_SLA_HOURS` without pickup; then **Cancel & Re-raise** (confirmation modal) and **Reschedule** (Delhivery only) are enabled, otherwise disabled with a tooltip saying why.
+2. **Return Received**: scanned with no issue. Exchange = no refund; prepaid = automatic refund; COD = **COD refund pending** list with `Record COD Refund`.
+3. **Received with Issue**: QC PARTIAL/REJECTED. `Decide` opens the owner decision (Full refund, Partial refund with amount, Hold, Reject; reason sent to the customer, internal notes, up to 3 photos).
 3. **Hands-Free Warehouse Scanner Intake**:
    - Waybill input listener triggers submission when the warehouse barcode gun sends `Enter` keypress.
 4. **Action Routing**:

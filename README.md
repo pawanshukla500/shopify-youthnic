@@ -106,7 +106,7 @@ Shopify Store (youthnic2024.myshopify.com)
     - Complete specifications in [docs/COD_MANUAL_REFUND_AND_REVERSE_LOGISTICS_SPEC.md](docs/COD_MANUAL_REFUND_AND_REVERSE_LOGISTICS_SPEC.md).
 
 12. **Modernized Reverse Logistics Workspace & Barcode Scanner Intake (PR #74)**:
-    - **Interactive 5-Metric Ribbon**: Displays Total Returns, Pending QC, COD Refund Due (with amber highlight), Size Exchanges, and Settled / Refunded with interactive quick-filtering.
+    - **Three segments** (since 2026-12-01): Return in Transit (pickup-issue badge, Cancel & Re-raise / Reschedule), Return Received (COD refund pending list), Received with Issue (owner decision). See docs/HANDOFF.md item 15.
     - **Hands-Free Warehouse Intake**: Barcode scanner Enter key listener automatically triggers return package arrival and QC intake.
     - **Visual Hierarchy & Badges**: High-contrast pill badges (.badge-cod, .badge-prepaid, .badge-exchange, .badge-refund-due, .badge-settled) and forward AWB tracking chips.
     - **Full Browser Test Suite**: Covered with Playwright automation in 	ests/browser/returns_workspace.py.
@@ -257,8 +257,13 @@ Test suites include:
 
 ### Returns & QC
 - `GET /api/returns` — List returns and inspections
-- `POST /api/returns/scan` — Warehouse QC barcode scan (triggers auto-refund on approval)
+- `POST /api/returns/scan` — Warehouse QC barcode scan (auto-refund only for a clean, approved prepaid return; PARTIAL/REJECTED waits for the owner)
 - `POST /api/returns/:id/refund` — Process refund on Shopify
+- `POST /api/returns/:id/reraise-pickup` — Cancel the stuck reverse AWB and book a new one (pickup issue only)
+- `POST /api/returns/:id/reschedule-pickup` — Ask Delhivery to attempt the reverse pickup again (pickup issue only)
+- `POST /api/returns/:id/issue-decision` — Owner decision for a return received with an issue
+- `POST /api/returns/:id/refund-details/reveal` — Show the COD customer's full bank/UPI details (audited)
+- `GET|POST /api/portal/returns/:token[/pickup|/refund-details]` — Public customer return portal (signed link + last 4 phone digits), page at `/r/:token`
 
 ---
 

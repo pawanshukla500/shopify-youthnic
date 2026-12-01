@@ -6,8 +6,9 @@ import emailLogService from '../email/email-log.service';
 import firebaseService from '../firebase/firebase.service';
 import logger from '../../utils/logger';
 import { Order, Return } from '@prisma/client';
-import { EmailTemplateData } from '../email/email-templates';
+import { EmailTemplateData, escapeEmailHtml } from '../email/email-templates';
 import { isVelocityCourier } from '../../utils/courier';
+import { returnPortalLink } from '../returns/portal-link';
 import {
   extractRefundDetailsFromShopify,
   formatCustomerRefundSource,
@@ -31,7 +32,7 @@ class NotificationEngine {
     order: Order,
     templateType: EmailTemplateType,
     extra: Partial<EmailTemplateData> = {},
-    options: { fromEmail?: string; replyTo?: string; force?: boolean } = {}
+    options: { fromEmail?: string; replyTo?: string; force?: boolean; subject?: string } = {}
   ): Promise<any> {
     const to = order.customerEmail?.trim();
     if (!to) return null;
@@ -42,6 +43,7 @@ class NotificationEngine {
         fromEmail: options.fromEmail,
         replyTo: options.replyTo,
         force: options.force,
+        subject: options.subject,
         orderId: order.id,
         syncWhatsApp: false, // Prevent duplicate WhatsApp dispatch since notificationEngine handles it directly
         data: {
@@ -305,6 +307,97 @@ class NotificationEngine {
       returnReason: returnRecord.returnReason,
       courier: courierLabel,
     });
+  }
+
+  /**
+   * Reverse pickup failed or is overdue. The customer confirms availability,
+   * gives a new address/phone or asks for a new date on the return portal
+   * (when RETURN_PORTAL_SECRET is set), or by replying.
+   */
+  async notifyReturnPickupIssue(order: Order, returnRecord: Return): Promise<void> {
+    const link = returnPortalLink(returnRecord.id);
+    const text = [
+      `Hi ${order.customerName || 'Customer'}, the courier could not complete the return pickup for your Youthnic order ${order.shopifyOrderName}` +
+        `${returnRecord.returnWaybillNumber ? ` (return AWB ${returnRecord.returnWaybillNumber})` : ''}.`,
+      '',
+      ...(link ? [`Tap here to fix it in a minute: ${link}`, ''] : []),
+      `${link ? 'Or reply' : 'Please reply'} to this message to:`,
+      '1. Confirm you are available for pickup',
+      '2. Share a corrected address or phone number',
+      '3. Ask for a new pickup date',
+      '',
+      'We will arrange the pickup again as soon as we hear from you.',
+    ].join('\n');
+    try {
+      await kwikengageService.sendCriticalTrigger('CUSTOM', order, { customText: text, waybillNumber: returnRecord.returnWaybillNumber || undefined });
+    } catch (err) {
+      logger.warn('KwikEngage send failed for return pickup issue', { err });
+    }
+    await this.sendLifecycleEmail(
+      order,
+      'CUSTOM',
+      { customMessage: escapeEmailHtml(text), waybillNumber: returnRecord.returnWaybillNumber || undefined, ...(link ? { actionUrl: link } : {}) },
+      { replyTo: 'returns@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
+    );
+  }
+
+  /** COD return: ask for a bank account or UPI ID on the return portal for the manual refund. */
+  async notifyCodRefundDetailsRequest(order: Order, link: string): Promise<void> {
+    const text = [
+      `Hi ${order.customerName || 'Customer'}, your return for Youthnic order ${order.shopifyOrderName} is being processed. ` +
+        'Since you paid cash on delivery, we will send your refund to your bank account or UPI.',
+      '',
+      `Please share your details securely here: ${link}`,
+      '',
+      'For your safety, do not send bank details in a chat message.',
+    ].join('\n');
+    try {
+      await kwikengageService.sendCriticalTrigger('CUSTOM', order, { customText: text });
+    } catch (err) {
+      logger.warn('KwikEngage send failed for COD refund details request', { err });
+    }
+    await this.sendLifecycleEmail(
+      order,
+      'CUSTOM',
+      { customMessage: escapeEmailHtml(text), actionUrl: link },
+      { replyTo: 'refunds@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
+    );
+  }
+
+  /** Owner's decision on a return that arrived with an issue. */
+  async notifyReturnIssueDecision(
+    order: Order,
+    decision: 'FULL_REFUND' | 'PARTIAL_REFUND' | 'HOLD' | 'REJECT',
+    reason: string,
+    amount?: number | null
+  ): Promise<void> {
+    const outcome =
+      decision === 'FULL_REFUND'
+        ? 'we have approved a full refund'
+        : decision === 'PARTIAL_REFUND'
+          ? `we have approved a partial refund of Rs. ${Number(amount || 0).toFixed(2)}`
+          : decision === 'HOLD'
+            ? 'your refund is on hold while we review it further'
+            : 'we are unable to accept this return';
+    const text =
+      `Hi ${order.customerName || 'Customer'}, we inspected the returned parcel for your Youthnic order ${order.shopifyOrderName} and ${outcome}.
+
+` +
+      `Reason: ${reason}
+
+` +
+      `If you have questions, simply reply to this message.`;
+    try {
+      await kwikengageService.sendCriticalTrigger('CUSTOM', order, { customText: text });
+    } catch (err) {
+      logger.warn('KwikEngage send failed for return issue decision', { err });
+    }
+    await this.sendLifecycleEmail(
+      order,
+      'CUSTOM',
+      { customMessage: escapeEmailHtml(text) },
+      { replyTo: 'returns@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
+    );
   }
 
   /**

@@ -1,6 +1,6 @@
 import { useState, useId, useRef, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, apiError } from '../api'
+import { api, apiError, revealReturnRefundDetails } from '../api'
 import { Button, FormField, Icon, useToast } from './UI'
 import { formatMoney } from '../lib'
 
@@ -13,10 +13,12 @@ export interface ManualRefundModalProps {
   returnId?: number
   returnWaybill?: string
   customerName?: string
+  /** Masked bank/UPI details the customer shared on the return portal. */
+  payoutMasked?: string | null
   onSuccess?: () => void
 }
 
-async function encodeFileBase64(file: File): Promise<string> {
+export async function encodeFileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -38,6 +40,7 @@ export function ManualRefundModal({
   returnId,
   returnWaybill,
   customerName,
+  payoutMasked,
   onSuccess,
 }: ManualRefundModalProps) {
   const toast = useToast()
@@ -188,6 +191,8 @@ export function ManualRefundModal({
             <span className="modal-order-amount">{formatMoney(suggestedAmount)}</span>
           </div>
 
+          {returnId && payoutMasked && <CustomerPayoutDetails returnId={returnId} masked={payoutMasked} />}
+
           <div
             style={{
               background: 'var(--tone-info-bg)',
@@ -325,6 +330,32 @@ export function ManualRefundModal({
           </Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Customer's bank/UPI from the return portal: masked until revealed (each reveal is audited). */
+function CustomerPayoutDetails({ returnId, masked }: { returnId: number; masked: string }) {
+  const toast = useToast()
+  const reveal = useMutation({ mutationFn: () => revealReturnRefundDetails(returnId), onError: (err) => toast.toast('error', apiError(err)) })
+  const d = reveal.data
+  return (
+    <div style={{ border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 12px', fontSize: '13px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <span>
+          <strong>Customer payout details:</strong> {d ? d.holder : masked}
+        </span>
+        {!d && (
+          <Button className="button-secondary button-small" loading={reveal.isPending} onClick={() => reveal.mutate()} title="Shows the full details; this is recorded in the audit log">
+            Reveal
+          </Button>
+        )}
+      </div>
+      {d && (
+        <div className="mono" style={{ marginTop: '6px', display: 'grid', gap: '2px' }}>
+          {d.method === 'UPI' ? <span>UPI: {d.upiId}</span> : <><span>A/C: {d.accountNumber}</span><span>IFSC: {d.ifsc}</span></>}
+        </div>
+      )}
     </div>
   )
 }

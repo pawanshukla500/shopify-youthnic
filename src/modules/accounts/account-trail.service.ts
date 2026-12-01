@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, SyncType } from '@prisma/client';
 import prisma from '../../database/prisma';
+import {
+  alreadyRefundedMessage,
+  findExistingDbRefund,
+  findExistingShopifyRefund,
+  logBlockedRefund,
+  withOrderRefundLock,
+  type ExistingRefund,
+} from '../returns/refund-guard';
 import firebaseService from '../firebase/firebase.service';
 import logger from '../../utils/logger';
 import { formatManualRefundSource } from '../returns/refund-details';
@@ -191,7 +199,7 @@ export async function backfillMissingRefundTrailEvents(limit = 50): Promise<numb
   return created;
 }
 
-function decodeEvidence(evidence: NonNullable<ManualRefundInput['evidence']>): {
+export function decodeEvidence(evidence: NonNullable<ManualRefundInput['evidence']>): {
   buffer: Buffer;
   extension: string;
   fileName: string;
@@ -229,8 +237,6 @@ function decodeEvidence(evidence: NonNullable<ManualRefundInput['evidence']>): {
   return { buffer, extension, fileName };
 }
 
-const manualRefundsInFlight = new Set<number>();
-
 export async function recordManualRefund(input: ManualRefundInput) {
   if (!Number.isInteger(input.orderId) || input.orderId <= 0) throw new Error('A valid order is required.');
   if (input.returnId !== undefined && (!Number.isInteger(input.returnId) || input.returnId <= 0)) {
@@ -249,15 +255,8 @@ export async function recordManualRefund(input: ManualRefundInput) {
   if (accountUsed.length > 160) throw new Error('Refund account name must be 160 characters or fewer.');
   if (!input.actor?.uid) throw new Error('An authenticated user is required to record a manual refund.');
 
-  if (manualRefundsInFlight.has(input.orderId)) {
-    throw new Error('A manual refund for this order is already in progress.');
-  }
-  manualRefundsInFlight.add(input.orderId);
-  try {
-    return await recordManualRefundUnlocked(input, accountUsed);
-  } finally {
-    manualRefundsInFlight.delete(input.orderId);
-  }
+  // DB lock on the order row: covers other PM2 workers and two admins at once.
+  return withOrderRefundLock(input.orderId, () => recordManualRefundUnlocked(input, accountUsed));
 }
 
 async function recordManualRefundUnlocked(
@@ -280,7 +279,18 @@ async function recordManualRefundUnlocked(
 
   const order = await prisma.order.findUnique({
     where: { id: input.orderId },
-    select: { id: true, currency: true, financialStatus: true, status: true, shopifyOrderName: true, totalAmount: true },
+    select: {
+      id: true,
+      currency: true,
+      financialStatus: true,
+      status: true,
+      shopifyOrderName: true,
+      shopifyOrderId: true,
+      totalAmount: true,
+      updatedAt: true,
+      refundReferenceUpdatedAt: true,
+      refundRrn: true,
+    },
   });
   if (!order) throw new Error('Order not found.');
 
@@ -321,34 +331,37 @@ async function recordManualRefundUnlocked(
     if (existing) return existing;
   }
 
-  // Single-refund invariant: each order can only be refunded once across all channels
-  if (order.financialStatus === 'refunded' || order.status === 'REFUNDED') {
-    throw new Error(`Order ${order.shopifyOrderName} has already been refunded. An order can only be refunded once.`);
+  // Single-refund invariant: each order (or return) is refunded once across
+  // all channels. Checked against our DB and Shopify; a refusal is logged.
+  const refuse = async (subject: string, existing: ExistingRefund) => {
+    const message = `${subject}: ${alreadyRefundedMessage(existing)}. Only one refund is permitted.`;
+    await logBlockedRefund({ orderId: input.orderId, returnId: input.returnId, actor: input.actor, source: 'MANUAL_PAYOUT', message, amount, existing });
+    return new Error(message);
+  };
+  const priorDbRefund = await findExistingDbRefund(input.orderId, input.returnId);
+  if (priorDbRefund) {
+    throw await refuse(input.returnId ? `Return #${input.returnId} for order ${order.shopifyOrderName}` : `Order ${order.shopifyOrderName}`, priorDbRefund);
   }
   if (input.returnId) {
-    const priorForSameReturn = await prisma.accountTrailEvent.findFirst({
-      where: {
-        orderId: input.orderId,
-        returnId: input.returnId,
-        eventType: { in: ['REFUND_MANUAL', 'REFUND_AUTOMATIC'] },
-        status: 'COMPLETED',
-      },
+    // Covers a Shopify refund whose trail event failed to write.
+    const ret = await prisma.return.findUnique({
+      where: { id: input.returnId },
+      select: { refundStatus: true, refundProcessedAt: true, shopifyRefundId: true, refundRrn: true },
     });
-    if (priorForSameReturn) {
-      throw new Error(`Return #${input.returnId} for order ${order.shopifyOrderName} has already been refunded (Ref: ${priorForSameReturn.externalReference || priorForSameReturn.id}).`);
-    }
-  } else {
-    const priorCompletedRefund = await prisma.accountTrailEvent.findFirst({
-      where: {
-        orderId: input.orderId,
-        eventType: { in: ['REFUND_MANUAL', 'REFUND_AUTOMATIC'] },
-        status: 'COMPLETED',
-      },
-    });
-    if (priorCompletedRefund) {
-      throw new Error(`Order ${order.shopifyOrderName} has already been refunded (Ref: ${priorCompletedRefund.externalReference || priorCompletedRefund.id}). Only one refund per order is permitted.`);
+    if (ret?.refundStatus === 'PROCESSED') {
+      throw await refuse(`Return #${input.returnId} for order ${order.shopifyOrderName}`, {
+        at: ret.refundProcessedAt,
+        ref: ret.shopifyRefundId || ret.refundRrn,
+      });
     }
   }
+  if (order.financialStatus === 'refunded' || order.status === 'REFUNDED') {
+    throw await refuse(`Order ${order.shopifyOrderName}`, { at: order.refundReferenceUpdatedAt || order.updatedAt, ref: order.refundRrn });
+  }
+  // COD orders hold no Shopify money, so any money refund there means the
+  // customer was already paid back through the gateway.
+  const priorShopifyRefund = await findExistingShopifyRefund(order.shopifyOrderId);
+  if (priorShopifyRefund) throw await refuse(`Order ${order.shopifyOrderName}`, priorShopifyRefund);
 
   // Cumulative refund cap: total refunds across all items cannot exceed total order amount
   const priorRefunds = await prisma.accountTrailEvent.findMany({
@@ -404,6 +417,18 @@ async function recordManualRefundUnlocked(
       const orderUnits = (returnRec?.order?.items || []).reduce((s, i) => s + i.quantity, 0);
       const returnedUnits = (returnRec?.items || []).reduce((s, i) => s + i.quantity, 0);
       isPartialReturn = orderUnits > 0 && returnedUnits < orderUnits;
+    }
+  }
+
+  // The customer's bank/UPI details are no longer needed once paid; keep only the masked label.
+  if (input.returnId) {
+    try {
+      await prisma.customerRefundDetails.updateMany({
+        where: { returnId: input.returnId, encrypted: { not: null } },
+        data: { encrypted: null, purgedAt: new Date() },
+      });
+    } catch (err: any) {
+      logger.warn('Customer payout details were not deleted after the payout', { returnId: input.returnId, error: err?.message });
     }
   }
 

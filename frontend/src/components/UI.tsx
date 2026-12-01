@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useMemo, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
 import { labelize, sortRows, statusTone, type SortDir } from '../lib'
 
 export type IconName =
@@ -175,6 +175,7 @@ export function Modal({
   maxWidth?: number
 }) {
   const titleId = useId()
+  const cardRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!isOpen) return
     const onKey = (e: KeyboardEvent) => {
@@ -184,10 +185,50 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey)
   }, [isOpen, onClose])
 
+  // Keyboard users: focus moves into the dialog, Tab stays inside it, and
+  // focus returns to whatever opened it when it closes.
+  useEffect(() => {
+    if (!isOpen) return
+    const opener = document.activeElement as HTMLElement | null
+    const card = cardRef.current
+    const focusables = () =>
+      Array.from(
+        card?.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      )
+    ;(focusables().find((el) => !el.classList.contains('modal-close-btn')) ?? card)?.focus()
+    const trap = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !card) return
+      const items = focusables()
+      if (!items.length) {
+        e.preventDefault()
+        return
+      }
+      const head = items[0]
+      const tail = items[items.length - 1]
+      const outside = !card.contains(document.activeElement)
+      if (e.shiftKey && (document.activeElement === head || outside)) {
+        e.preventDefault()
+        tail.focus()
+      } else if (!e.shiftKey && (document.activeElement === tail || outside)) {
+        e.preventDefault()
+        head.focus()
+      }
+    }
+    document.addEventListener('keydown', trap)
+    return () => {
+      document.removeEventListener('keydown', trap)
+      opener?.focus?.()
+    }
+  }, [isOpen])
+
   if (!isOpen) return null
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         className="modal-card"
         role="dialog"
         aria-modal="true"

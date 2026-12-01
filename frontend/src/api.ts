@@ -312,6 +312,38 @@ export async function sendOrderRefundEmail(
   return response.data
 }
 
+export async function reraiseReturnPickup(returnId: number, reason: string): Promise<{ oldWaybill: string; newWaybill: string; carrier: string }> {
+  return (await api.post(`/api/returns/${returnId}/reraise-pickup`, { reason })).data
+}
+
+export async function rescheduleReturnPickup(returnId: number, reason: string): Promise<{ waybill: string }> {
+  return (await api.post(`/api/returns/${returnId}/reschedule-pickup`, { reason })).data
+}
+
+export async function decideReturnIssue(
+  returnId: number,
+  body: {
+    decision: 'FULL_REFUND' | 'PARTIAL_REFUND' | 'HOLD' | 'REJECT'
+    reason: string
+    note?: string
+    amount?: number
+    photos?: Array<{ fileName: string; contentType: string; contentBase64: string }>
+  }
+): Promise<{ decision: string; codPayoutDue: boolean; refund: { success: boolean; refundAmount: number; error?: string } | null }> {
+  return (await api.post(`/api/returns/${returnId}/issue-decision`, body)).data
+}
+
+export async function revealReturnRefundDetails(returnId: number): Promise<{
+  method: 'UPI' | 'BANK'
+  masked: string
+  holder: string
+  upiId?: string
+  accountNumber?: string
+  ifsc?: string
+}> {
+  return (await api.post(`/api/returns/${returnId}/refund-details/reveal`)).data.details
+}
+
 export async function syncAllRefundDetails(limit = 30): Promise<{
   success: boolean
   backfill: { ordersUpdated: number; returnsUpdated: number }

@@ -8,7 +8,8 @@ const { prismaStub, shopifyStub, orderStub, returnStub, resendStub, whatsappStub
   prismaStub: {
     order: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     shipment: { update: vi.fn() },
-    return: { update: vi.fn(), create: vi.fn() },
+    return: { update: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+    returnItem: { updateMany: vi.fn() },
     accountTrailEvent: { create: vi.fn() },
   },
   shopifyStub: {
@@ -196,7 +197,7 @@ describe('ReturnScanService.syncReturnScans', () => {
     );
   });
 
-  it('skips blocker issues like wrong product without marking delivered or refunding', async () => {
+  it('flags a blocker issue like wrong product for the owner, without marking delivered or refunding', async () => {
     const mockScans = [
       {
         id: 103,
@@ -208,14 +209,49 @@ describe('ReturnScanService.syncReturnScans', () => {
     ];
 
     pgQueryStub.mockResolvedValueOnce({ rows: mockScans });
+    prismaStub.order.findFirst.mockResolvedValueOnce({
+      id: 5999,
+      shopifyOrderName: '#26YOU5999',
+      status: 'RETURN_REQUESTED',
+      returns: [{ id: 41, returnWaybillNumber: '30100810010999', returnStatus: 'IN_TRANSIT', qcStatus: null }],
+    });
+    prismaStub.return.updateMany.mockResolvedValueOnce({ count: 1 });
 
     const result = await returnScanService.syncReturnScans(30);
 
     expect(result.scansChecked).toBe(1);
     expect(result.issuesSkipped).toBe(1);
-    expect(result.matchedOrders).toBe(0);
-    expect(prismaStub.order.findFirst).not.toHaveBeenCalled();
+    expect(prismaStub.return.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 41, qcStatus: null },
+        data: expect.objectContaining({ returnStatus: 'RECEIVED', qcStatus: 'REJECTED', qcRemark: 'Wrong product' }),
+      })
+    );
+    expect(shopifyStub.markReturnReceivedOnShopify).not.toHaveBeenCalled();
+    expect(prismaStub.order.update).not.toHaveBeenCalled();
+    expect(returnStub.processRefund).not.toHaveBeenCalled();
     expect(orderStub.processRtoRefund).not.toHaveBeenCalled();
+  });
+
+  it('a later clear scan does not approve a return already flagged with an issue', async () => {
+    pgQueryStub.mockResolvedValueOnce({
+      rows: [{ id: 110, outcome: 'clear', issue_label: 'No issue', tracking_id_snapshot: '30100810010999', order_number_snapshot: '#26YOU5999', scanned_at: new Date() }],
+    });
+    prismaStub.order.findFirst.mockResolvedValueOnce({
+      id: 5999,
+      shopifyOrderId: '5999',
+      shopifyOrderName: '#26YOU5999',
+      status: 'RETURN_RECEIVED',
+      paymentMethod: 'Prepaid',
+      financialStatus: 'paid',
+      returns: [{ id: 41, returnWaybillNumber: '30100810010999', returnStatus: 'RECEIVED', qcStatus: 'REJECTED', qcRemark: 'Wrong product', items: [] }],
+    });
+    returnStub.processRefund.mockResolvedValue({ success: false, refundAmount: 0, error: 'arrived with an issue' });
+
+    await returnScanService.syncReturnScans(30);
+
+    const approved = prismaStub.return.update.mock.calls.filter((c: any) => c[0].where?.id === 41 && c[0].data?.qcStatus === 'APPROVED');
+    expect(approved).toHaveLength(0);
   });
 
   it('skips automatic refund and does not call processRtoRefund when scanned parcel is an exchange return', async () => {

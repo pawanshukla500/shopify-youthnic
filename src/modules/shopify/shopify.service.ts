@@ -1485,6 +1485,39 @@ class ShopifyService {
     return returnId;
   }
 
+  /**
+   * Point a Shopify return at a new reverse AWB (pickup re-raised). Updates the
+   * existing reverse delivery's tracking, or attaches one if none exists yet.
+   */
+  async updateReverseTracking(returnId: string, trackingNumber: string, carrier: string): Promise<void> {
+    const found = await this.graphql<{
+      return: { reverseFulfillmentOrders: { nodes: Array<{ reverseDeliveries: { nodes: Array<{ id: string }> } }> } } | null;
+    }>(
+      `query ReturnDeliveries($id: ID!) {
+        return(id: $id) { reverseFulfillmentOrders(first: 5) { nodes { reverseDeliveries(first: 5) { nodes { id } } } } }
+      }`,
+      { id: returnId }
+    );
+    const deliveryId = found.return?.reverseFulfillmentOrders?.nodes?.flatMap((n) => n.reverseDeliveries?.nodes || [])?.[0]?.id;
+    if (!deliveryId) {
+      await this.attachReverseTracking(returnId, trackingNumber, carrier);
+      return;
+    }
+    const updated = await this.graphql<{ reverseDeliveryShippingUpdate: { userErrors: Array<{ message: string }> } }>(
+      `mutation ReverseDeliveryUpdate($reverseDeliveryId: ID!, $trackingInput: ReverseDeliveryTrackingInput) {
+        reverseDeliveryShippingUpdate(reverseDeliveryId: $reverseDeliveryId, trackingInput: $trackingInput, notifyCustomer: false) {
+          userErrors { field message }
+        }
+      }`,
+      {
+        reverseDeliveryId: deliveryId,
+        trackingInput: { number: trackingNumber, url: getTrackingUrl(carrier, trackingNumber) || undefined },
+      }
+    );
+    const errors = updated.reverseDeliveryShippingUpdate?.userErrors || [];
+    if (errors.length) throw new Error(errors.map((e) => e.message).join('; '));
+  }
+
   private async attachReverseTracking(returnId: string, trackingNumber: string, carrier: string): Promise<void> {
     const reverseQuery = `query ReturnReverse($id: ID!) {
       return(id: $id) {

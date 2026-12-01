@@ -1,6 +1,7 @@
 import prisma from '../../database/prisma';
 import notificationEngine from '../notifications/notification.service';
 import logger from '../../utils/logger';
+import { isVelocityCourier } from '../../utils/courier';
 
 /**
  * Reverse AWBs are tracked with the same Delhivery scans as forward shipments.
@@ -53,6 +54,9 @@ export function mapCarrierScanToReturnStatus(
     return 'PICKED_UP';
   }
   if (kind === 'PU') return 'PICKED_UP';
+  // Delhivery reverse PP scans are all before pickup: "Dispatched" is out for
+  // pickup and "Pending" is a failed attempt, not a parcel in transit.
+  if (kind === 'PP') return 'PICKUP_SCHEDULED';
 
   if (
     label.includes('IN TRANSIT') ||
@@ -125,6 +129,91 @@ export function orderStatusForReturn(
   return target;
 }
 
+/** A reverse shipment the courier has not picked up yet. */
+export const PRE_PICKUP_STATUSES = ['INITIATED', 'PICKUP_SCHEDULED'];
+
+/**
+ * Courier scan saying the reverse pickup was attempted and failed, or hit an
+ * exception. A plain "rescheduled" is not a failure: our own Reschedule button
+ * produces one.
+ */
+export function isPickupFailureScan(status: string, remarks?: string | null, statusType?: string | null): boolean {
+  // Delhivery reverse: a PP (pre-pickup) scan with status "Pending" follows a failed attempt.
+  if ((statusType || '').toUpperCase() === 'PP' && /^pending$/i.test((status || '').trim())) return true;
+  const text = `${status || ''} ${remarks || ''}`.toLowerCase().replace(/[_-]+/g, ' ');
+  return /pick ?up (failed|failure|exception|attempt(ed)? failed|not (done|completed|possible|attempted)|cancell?ed)|not picked|failed pick ?up|customer (not available|unavailable|refused|not reachable|denied)|address (incorrect|incomplete|not found|issue)|entry restricted|refused to hand ?over/.test(text);
+}
+
+type PickupRecord = {
+  returnStatus: string;
+  returnWaybillNumber?: string | null;
+  carrier?: string | null;
+  createdAt: Date | string;
+  pickupScheduledAt?: Date | string | null;
+  pickupIssue?: string | null;
+  pickupActionAt?: Date | string | null;
+};
+
+/** A re-raise/reschedule claim older than this belongs to a dead process. */
+export const PICKUP_ACTION_STALE_MS = 10 * 60 * 1000;
+
+/** Current pickup issue text, or null. SLA breach counts even before the cron flags it. */
+export function pickupIssueOf(record: PickupRecord, now: Date, slaHours: number): string | null {
+  if (!PRE_PICKUP_STATUSES.includes(record.returnStatus) || !record.returnWaybillNumber) return null;
+  if (record.pickupIssue) return record.pickupIssue;
+  const since = new Date(record.pickupScheduledAt || record.createdAt).getTime();
+  return now.getTime() - since > slaHours * 3600_000 ? `No pickup within ${slaHours}h of scheduling` : null;
+}
+
+export interface PickupActionState {
+  issue: string | null;
+  reraise: { enabled: boolean; reason: string };
+  reschedule: { enabled: boolean; reason: string };
+}
+
+/** Whether Cancel & Re-raise / Reschedule may run, and the tooltip when not. */
+export function pickupActionState(record: PickupRecord, now: Date, slaHours: number): PickupActionState {
+  const issue = pickupIssueOf(record, now, slaHours);
+  let blocked: string | null = null;
+  if (!PRE_PICKUP_STATUSES.includes(record.returnStatus)) {
+    blocked = 'The parcel is already picked up or the return is closed.';
+  } else if (!record.returnWaybillNumber) {
+    blocked = 'This return has no reverse AWB.';
+  } else if (!issue) {
+    blocked = `Enabled after a failed pickup attempt, a courier exception, or ${slaHours}h without pickup.`;
+  } else if (record.pickupActionAt && now.getTime() - new Date(record.pickupActionAt).getTime() < PICKUP_ACTION_STALE_MS) {
+    blocked = 'Another pickup action is already running for this return.';
+  }
+  const ok = { enabled: true, reason: issue || '' };
+  const velocity = isVelocityCourier(record.carrier, null, record.returnWaybillNumber);
+  return {
+    issue,
+    reraise: blocked ? { enabled: false, reason: blocked } : ok,
+    reschedule: blocked
+      ? { enabled: false, reason: blocked }
+      : velocity
+        ? { enabled: false, reason: 'Velocity has no API to reschedule a reverse pickup. Use Cancel & Re-raise.' }
+        : ok,
+  };
+}
+
+/** Tell the customer about a pickup issue once (claimed atomically across workers). */
+export async function notifyPickupIssueOnce(returnId: number): Promise<boolean> {
+  const claimed = await prisma.return.updateMany({
+    where: { id: returnId, pickupIssue: { not: null }, pickupIssueNotifiedAt: null },
+    data: { pickupIssueNotifiedAt: new Date() },
+  });
+  if (!claimed.count) return false;
+  const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
+  if (!record?.order) return false;
+  try {
+    await notificationEngine.notifyReturnPickupIssue(record.order, record);
+  } catch (err: any) {
+    logger.warn('Pickup-issue notification failed', { returnId, error: err.message });
+  }
+  return true;
+}
+
 export interface ReturnCarrierScan {
   statusType?: string;
   status: string;
@@ -146,8 +235,22 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
   if (!record) return 'missing';
 
   const next = mapCarrierScanToReturnStatus(scan.statusType || '', scan.status, scan.remarks);
-  const advance = next ? shouldAdvanceReturnStatus(record.returnStatus, next) : false;
+  // An AWB we cancelled for Cancel & Re-raise reports "Cancelled" until the new
+  // one is booked; that must not cancel the customer's return.
+  const cancelledForReraise =
+    Array.isArray(record.reverseShipmentHistory) && (record.reverseShipmentHistory as any[]).some((h) => h?.waybill === waybill);
+  const advance = next && !(next === 'CANCELLED' && cancelledForReraise) ? shouldAdvanceReturnStatus(record.returnStatus, next) : false;
   const hasActiveReplacement = Boolean(record.isExchange && (record.exchangeForwardAwb || record.exchangeForwardShipmentId));
+  const scannedAt = scan.scannedAt || new Date();
+  const stillPrePickup = PRE_PICKUP_STATUSES.includes(record.returnStatus) && !(advance && next && !PRE_PICKUP_STATUSES.includes(next));
+  // Only a scan newer than the last (re)schedule counts, so an old failure
+  // does not re-flag a pickup that was just rescheduled.
+  const pickupFailed =
+    stillPrePickup &&
+    !record.pickupIssue &&
+    isPickupFailureScan(scan.status, scan.remarks, scan.statusType) &&
+    (!record.pickupScheduledAt || scannedAt > record.pickupScheduledAt);
+  const pickupIssueCleared = Boolean(record.pickupIssue) && !stillPrePickup;
   const orderStatus = advance && next ? orderStatusForReturn(next, record.order.status, hasActiveReplacement) : null;
 
   const previous = Array.isArray(record.trackingHistory) ? (record.trackingHistory as any[]) : [];
@@ -178,6 +281,10 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
       trackingUpdatedAt: new Date(),
       trackingHistory: trackingHistory.slice(-80) as any,
       ...(advance && next === 'PICKED_UP' && !record.pickedUpAt ? { pickedUpAt: new Date() } : {}),
+      ...(pickupFailed
+        ? { pickupIssue: `Courier: ${scan.status}${scan.remarks ? ` (${scan.remarks})` : ''}`.slice(0, 300), pickupIssueAt: new Date() }
+        : {}),
+      ...(pickupIssueCleared ? { pickupIssue: null, pickupIssueAt: null } : {}),
       ...(advance && next === 'QC_PENDING' && !record.receivedAt ? { receivedAt: new Date() } : {}),
       ...(orderStatus ? { order: { update: { status: orderStatus as any } } } : {}),
     },
@@ -199,6 +306,11 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
       to: next,
       orderStatus,
     });
+  }
+
+  if (pickupFailed) {
+    logger.warn('Reverse pickup failed at courier', { waybill, returnId: record.id, status: scan.status, remarks: scan.remarks });
+    await notifyPickupIssueOnce(record.id);
   }
 
   if (advance && next === 'QC_PENDING') {

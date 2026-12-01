@@ -296,6 +296,36 @@ export interface ReturnRecord {
   labelUrl?: string | null
   pickedUpAt?: string | null
   receivedAt?: string | null
+  trackingUpdatedAt?: string | null
+  // Reverse pickup issue (failed attempt, courier exception, or SLA exceeded)
+  pickupScheduledAt?: string | null
+  pickupIssue?: string | null
+  pickupIssueAt?: string | null
+  reverseShipmentHistory?: Array<{ waybill: string; carrier: string; status: string; cancelledAt: string; reason?: string; replacedBy?: string; by?: string }> | null
+  /** Computed by GET /api/returns: whether pickup actions are allowed, and why not. */
+  pickupAction?: {
+    issue: string | null
+    reraise: { enabled: boolean; reason: string }
+    reschedule: { enabled: boolean; reason: string }
+  }
+  // Owner decision for a return received with an issue
+  issueDecision?: 'FULL_REFUND' | 'PARTIAL_REFUND' | 'HOLD' | 'REJECT' | null
+  issueReason?: string | null
+  issueDecisionAt?: string | null
+  // Customer return portal
+  pickupCustomerResponse?: {
+    action: 'CONFIRM_AVAILABLE' | 'UPDATE_CONTACT' | 'RESCHEDULE'
+    phone?: string
+    address?: string
+    pincode?: string
+    preferredDate?: string
+    note?: string
+    at: string
+  } | null
+  /** Masked bank/UPI details the COD customer shared; full details only via reveal. */
+  refundDetails?: { method: 'UPI' | 'BANK'; masked: string; purgedAt: string | null; updatedAt: string } | null
+  /** Signed customer portal link (null when RETURN_PORTAL_SECRET is unset). */
+  portalLink?: string | null
   refundStatus: RefundStatus
   refundAmount: number | null
   shopifyRefundId: string | null

@@ -4,6 +4,7 @@ import axios from 'axios';
 import orderService from '../modules/orders/order.service';
 import { classifyOrderTab, isCodConfirmed, isHighRtoCancel, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
 import returnService from '../modules/returns/return.service';
+import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
 import trackingService from '../modules/tracking/tracking.service';
 import shopifyService from '../modules/shopify/shopify.service';
 import paymentService from '../modules/payments/payment.service';
@@ -2720,6 +2721,79 @@ router.post('/returns/:id/refund', async (req: AuthenticatedRequest, res: Respon
       emailDispatched: result.emailDispatched ?? false,
       emailResult: result.emailResult ?? null,
     });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Reverse pickup issue actions. Allowed only after a failed pickup, a courier
+// exception or the pickup SLA (returnService checks and claims the return).
+router.post('/returns/:id/reraise-pickup', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const returnId = parsePositiveInt(req.params.id);
+  if (!returnId) {
+    res.status(400).json({ error: 'Valid positive integer return ID is required' });
+    return;
+  }
+  try {
+    const result = await returnService.reraisePickup(returnId, String(req.body?.reason || ''), req.user);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(409).json({ error: error.message });
+  }
+});
+
+router.post('/returns/:id/reschedule-pickup', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const returnId = parsePositiveInt(req.params.id);
+  if (!returnId) {
+    res.status(400).json({ error: 'Valid positive integer return ID is required' });
+    return;
+  }
+  try {
+    const result = await returnService.reschedulePickup(returnId, String(req.body?.reason || ''), req.user);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(409).json({ error: error.message });
+  }
+});
+
+// Full bank/UPI details the COD customer shared on the return portal, for the
+// manual payout. Every reveal is written to the account trail.
+router.post('/returns/:id/refund-details/reveal', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const returnId = parsePositiveInt(req.params.id);
+  if (!returnId) {
+    res.status(400).json({ error: 'Valid positive integer return ID is required' });
+    return;
+  }
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, details: await revealRefundDetails(returnId, req.user) });
+  } catch (error: any) {
+    res.status(error instanceof PortalError ? error.status : 500).json({ error: error.message });
+  }
+});
+
+// Owner decision for a return received with an issue:
+// { decision: FULL_REFUND|PARTIAL_REFUND|HOLD|REJECT, reason, note?, amount?, photos?: [{fileName, contentType, contentBase64}] }
+router.post('/returns/:id/issue-decision', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const returnId = parsePositiveInt(req.params.id);
+  if (!returnId) {
+    res.status(400).json({ error: 'Valid positive integer return ID is required' });
+    return;
+  }
+  try {
+    const { decision, reason, note, amount, photos } = req.body || {};
+    const result = await returnService.decideReturnIssue(
+      returnId,
+      {
+        decision: String(decision || ''),
+        reason: String(reason || ''),
+        note: note ? String(note) : undefined,
+        amount: amount === undefined || amount === null || amount === '' ? undefined : Number(amount),
+        photos: Array.isArray(photos) ? photos : undefined,
+      },
+      req.user
+    );
+    res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }

@@ -9,6 +9,7 @@ import resendService from '../email/resend.service';
 import whatsappGatewayService from '../whatsapp/whatsapp-gateway.service';
 import { recordAccountTrailEvent } from '../accounts/account-trail.service';
 import { isPrepaidOrder } from '../orders/order-tabs';
+import { requestCodRefundDetails } from './return-portal';
 
 export interface ReturnScanRow {
   id: number;
@@ -268,11 +269,9 @@ class ReturnScanService {
 
       for (const scan of scans) {
         try {
-          // Check if scan is clear (no issue or iron issue)
-          if (!isReturnScanClear(scan)) {
-            result.issuesSkipped++;
-            continue;
-          }
+          // Issue scans (wrong item, damaged, missing parts) are not refunded;
+          // the matched return is flagged for the owner below.
+          const scanClear = isReturnScanClear(scan);
 
           // Resolve order by tracking or order number or shopify order id
           const tracking = (
@@ -322,6 +321,12 @@ class ReturnScanService {
           }
 
           result.matchedOrders++;
+
+          if (!scanClear) {
+            await this.flagIssueReturns(order, scan, tracking);
+            result.issuesSkipped++;
+            continue;
+          }
 
           // Always ensure Shopify marks the return received and closes open returns
           try {
@@ -399,7 +404,10 @@ class ReturnScanService {
                 (order.tags || '').includes('EXCHANGE') ||
                 order.paymentMethod === 'EXCHANGE';
 
-              if (ret.returnStatus !== 'REFUNDED') {
+              // An issue found earlier (QC PARTIAL/REJECTED) or an owner decision
+              // stays with the owner; a later clear scan must not approve it.
+              const ownerDecides = ret.qcStatus === 'PARTIAL' || ret.qcStatus === 'REJECTED' || Boolean(ret.issueDecision);
+              if (ret.returnStatus !== 'REFUNDED' && !ownerDecides) {
                 await prisma.return.update({
                   where: { id: ret.id },
                   data: {
@@ -563,6 +571,12 @@ class ReturnScanService {
           } else {
             // 3. COD Manual Refund Queue
             result.codQueued++;
+            for (const ret of order.returns || []) {
+              if (ret.isExchange || ret.refundStatus === 'PROCESSED' || ret.returnStatus === 'CANCELLED') continue;
+              await requestCodRefundDetails(ret.id).catch((err) =>
+                logger.warn('COD refund details request failed', { returnId: ret.id, error: err.message })
+              );
+            }
             // Tag order as requiring manual refund
             const hadTag = (order.tags || '').includes('COD_MANUAL_REFUND_DUE');
             try {
@@ -625,6 +639,37 @@ class ReturnScanService {
    * Sends the daily digest email to listings@vbexports.co.in listing all COD orders
    * that were returned and delivered to warehouse without issue and require manual refund.
    */
+  /**
+   * Mark the order's open return "received with issue" (qcStatus REJECTED,
+   * issue label as remark) so it lands in the Returns tab's Received with
+   * Issue segment for the owner. Runs on every sync, so it only touches a
+   * return nobody has inspected yet.
+   */
+  private async flagIssueReturns(order: any, scan: ReturnScanRow, tracking: string): Promise<void> {
+    const open = (order.returns || []).filter(
+      (ret: any) =>
+        (ret.returnWaybillNumber === tracking || order.returns.length === 1) &&
+        !ret.qcStatus &&
+        !['REFUNDED', 'CANCELLED'].includes(ret.returnStatus)
+    );
+    for (const ret of open) {
+      const remark = [scan.issue_label, scan.notes].filter(Boolean).join(' · ').slice(0, 300) || 'Issue found at warehouse scan';
+      const claimed = await prisma.return.updateMany({
+        where: { id: ret.id, qcStatus: null },
+        data: {
+          returnStatus: 'RECEIVED',
+          qcStatus: 'REJECTED',
+          qcRemark: remark,
+          qcCheckedAt: scan.scanned_at || new Date(),
+          receivedAt: ret.receivedAt || scan.scanned_at || new Date(),
+        },
+      });
+      if (!claimed.count) continue;
+      await prisma.returnItem.updateMany({ where: { returnId: ret.id }, data: { qcStatus: 'REJECTED', qcRemark: remark } });
+      logger.info('Return scanned with an issue, waiting for owner decision', { orderId: order.id, returnId: ret.id, issue: remark });
+    }
+  }
+
   async sendDailyCodManualRefundDigest(): Promise<{
     sent: boolean;
     ordersCount: number;

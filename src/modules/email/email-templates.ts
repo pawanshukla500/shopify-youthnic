@@ -66,7 +66,7 @@ export interface EmailTemplateData {
   badgeText?: string;
 }
 
-function escapeEmailHtml(value: unknown): string {
+export function escapeEmailHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

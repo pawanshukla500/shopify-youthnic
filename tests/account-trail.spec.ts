@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { prismaStub, firebaseStub } = vi.hoisted(() => ({
   prismaStub: {
-    order: { findUnique: vi.fn(), update: vi.fn() },
+    order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     syncLog: { create: vi.fn() },
@@ -12,6 +12,9 @@ const { prismaStub, firebaseStub } = vi.hoisted(() => ({
 
 vi.mock('../src/database/prisma', () => ({ default: prismaStub }));
 vi.mock('../src/modules/firebase/firebase.service', () => ({ default: firebaseStub }));
+vi.mock('../src/modules/shopify/shopify.service', () => ({
+  default: { fetchOrderRefundData: vi.fn().mockResolvedValue({ order: null, refunds: [], transactions: [] }) },
+}));
 
 import { backfillMissingRefundTrailEvents, getOrderAccountTrail, recordAccountTrailEvent, recordManualRefund } from '../src/modules/accounts/account-trail.service';
 import { SyncType } from '@prisma/client';
@@ -30,6 +33,7 @@ beforeEach(() => {
   firebaseStub.uploadPrivateBuffer.mockReset();
   firebaseStub.createPrivateDownloadUrl.mockReset();
   prismaStub.order.findUnique.mockResolvedValue({ id: 1, currency: 'INR' });
+  prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
   prismaStub.return.findUnique.mockResolvedValue({ id: 7, orderId: 1 });
   prismaStub.accountTrailEvent.create.mockResolvedValue({ id: 90 });
 });
@@ -273,7 +277,7 @@ describe('recordManualRefund', () => {
       accountUsed: 'HDFC Current Account',
       externalReference: 'UTR-ALREADY-REFUNDED',
       actor,
-    })).rejects.toThrow(/already been refunded/i);
+    })).rejects.toThrow(/Already refunded on .* — Ref ID/);
   });
 
   it('allows second partial manual refund for a different returnId if cumulative amount <= totalAmount', async () => {
@@ -341,7 +345,7 @@ describe('recordManualRefund', () => {
       accountUsed: 'HDFC Current Account',
       externalReference: 'UTR-ATTEMPT-2',
       actor,
-    })).rejects.toThrow(/already been refunded/i);
+    })).rejects.toThrow(/Already refunded on .* — Ref ID UTR-ALREADY-REFUNDED-RET7/);
   });
 
   it('rejects manual refund if cumulative amount exceeds order totalAmount', async () => {

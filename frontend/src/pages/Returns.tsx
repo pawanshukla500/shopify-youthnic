@@ -1,43 +1,70 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, apiError, getReturns, syncAllRefundDetails } from '../api'
-import { RETURN_STATUSES, formatDate, formatMoney, labelize } from '../lib'
-import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, PanelHeading, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
-import { ManualRefundModal } from '../components/ManualRefundModal'
+import { api, apiError, decideReturnIssue, getReturns, reraiseReturnPickup, rescheduleReturnPickup, syncAllRefundDetails } from '../api'
+import { formatDate, formatMoney } from '../lib'
+import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
+import { ManualRefundModal, encodeFileBase64 } from '../components/ManualRefundModal'
+import { isCodRefundPending, isCodReturn, isReturnRefundSettled, returnSegment, type ReturnSegment } from '../return-segments'
+import type { ReturnRecord } from '../types'
 import './Returns.css'
 
-type FilterTab = 'ALL' | 'QC_PASSED_UNREFUNDED' | 'COD_DUE' | 'EXCHANGES' | 'PENDING_QC' | 'REFUNDED'
+const SEGMENTS: Array<{ key: ReturnSegment; label: string; hint: string; icon: 'package' | 'check' | 'alert' }> = [
+  { key: 'IN_TRANSIT', label: 'Return in Transit', hint: 'Pickup booked or moving, not at the warehouse yet', icon: 'package' },
+  { key: 'RECEIVED', label: 'Return Received', hint: 'Scanned at the warehouse with no issue', icon: 'check' },
+  { key: 'ISSUE', label: 'Received with Issue', hint: 'Wrong item, damaged or missing parts: owner decides', icon: 'alert' },
+]
+
+const DECISION_LABEL = {
+  FULL_REFUND: 'Full refund',
+  PARTIAL_REFUND: 'Partial refund',
+  HOLD: 'Refund on hold',
+  REJECT: 'Return rejected',
+} as const
+
+function customerReplyText(r: NonNullable<ReturnRecord['pickupCustomerResponse']>): string {
+  const what =
+    r.action === 'CONFIRM_AVAILABLE' ? 'available' : r.action === 'RESCHEDULE' ? 'new date' : 'new contact'
+  return [
+    what,
+    r.preferredDate,
+    r.phone ? `phone ${r.phone}` : null,
+    r.address ? `${r.address} ${r.pincode || ''}`.trim() : null,
+    r.note,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** Refund owed for a return: stored amount, else its pro-rated share of the order total. */
+function suggestedRefundAmount(item: ReturnRecord): number {
+  if (Number(item.refundAmount) > 0) return Number(item.refundAmount)
+  const orderItems = (item.order as any)?.items || []
+  if (item.items?.length && orderItems.length) {
+    const totalItemsSum = orderItems.reduce((s: number, i: any) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0)
+    const returnedSum = item.items.reduce((s: number, ri: any) => s + (Number(ri.orderItem?.price || ri.price) || 0) * (Number(ri.quantity) || 1), 0)
+    if (totalItemsSum > 0 && Number(item.order?.totalAmount) > 0) {
+      return Math.round(Number(item.order?.totalAmount) * (returnedSum / totalItemsSum) * 100) / 100
+    }
+  }
+  return Number(item.order?.totalAmount) || 0
+}
 
 export function Returns() {
   useDocumentTitle('Returns & Refunds')
   const toast = useToast()
   const queryClient = useQueryClient()
-  const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialParamTab = searchParams.get('tab') as FilterTab | null
-  const validFilterTabs: FilterTab[] = ['ALL', 'QC_PASSED_UNREFUNDED', 'COD_DUE', 'EXCHANGES', 'PENDING_QC', 'REFUNDED']
-  const [filterTab, setFilterTab] = useState<FilterTab>(
-    initialParamTab && validFilterTabs.includes(initialParamTab) ? initialParamTab : 'ALL'
-  )
+  const tabParam = searchParams.get('tab') as ReturnSegment | null
+  const segment: ReturnSegment = tabParam && SEGMENTS.some((x) => x.key === tabParam) ? tabParam : 'IN_TRANSIT'
+  const [codOnly, setCodOnly] = useState(false)
 
-  useEffect(() => {
-    const tabParam = searchParams.get('tab') as FilterTab | null
-    if (tabParam && validFilterTabs.includes(tabParam)) {
-      setFilterTab(tabParam)
-    }
-  }, [searchParams])
-
-  const selectFilterTab = (tab: FilterTab) => {
-    setFilterTab(tab)
+  const selectSegment = (key: ReturnSegment) => {
     const next = new URLSearchParams(searchParams)
-    if (tab === 'ALL') {
-      next.delete('tab')
-    } else {
-      next.set('tab', tab)
-    }
+    next.set('tab', key)
     setSearchParams(next, { replace: true })
+    setCodOnly(false)
   }
   const [waybill, setWaybill] = useState('')
   const [qcStatus, setQcStatus] = useState<'APPROVED' | 'REJECTED' | 'PARTIAL'>('APPROVED')
@@ -49,9 +76,28 @@ export function Returns() {
     returnId?: number
     returnWaybill?: string
     customerName?: string
+    payoutMasked?: string | null
   } | null>(null)
+  const [pickupTarget, setPickupTarget] = useState<{ item: ReturnRecord; mode: 'reraise' | 'reschedule' } | null>(null)
+  const [issueTarget, setIssueTarget] = useState<ReturnRecord | null>(null)
 
-  const query = useQuery({ queryKey: ['returns', status || 'all'], queryFn: () => getReturns(status), retry: false })
+  const query = useQuery({ queryKey: ['returns', 'all'], queryFn: () => getReturns(), retry: false })
+
+  const invalidate = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['returns'] })
+    await queryClient.invalidateQueries({ queryKey: ['orders'] })
+  }
+
+  const openCodRefund = (item: ReturnRecord) =>
+    setManualRefundTarget({
+      orderId: item.orderId,
+      shopifyOrderName: item.order?.shopifyOrderName || `Order #${item.orderId}`,
+      suggestedAmount: suggestedRefundAmount(item),
+      returnId: item.id,
+      returnWaybill: item.returnWaybillNumber || undefined,
+      customerName: item.order?.customerName,
+      payoutMasked: item.refundDetails && !item.refundDetails.purgedAt ? item.refundDetails.masked : null,
+    })
 
   const syncRrn = useMutation({
     mutationFn: () => syncAllRefundDetails(30),
@@ -77,8 +123,7 @@ export function Returns() {
       )
       setWaybill('')
       setRemark('')
-      await queryClient.invalidateQueries({ queryKey: ['returns'] })
-      await queryClient.invalidateQueries({ queryKey: ['orders'] })
+      await invalidate()
     },
     onError: (error) => toast.toast('error', apiError(error)),
   })
@@ -99,14 +144,22 @@ export function Returns() {
       } else {
         toast.toast('success', `Shopify refund processed${typeof data.refundAmount === 'number' ? ` · ${formatMoney(data.refundAmount)}` : ''}.`)
       }
-      await queryClient.invalidateQueries({ queryKey: ['returns'] })
-      await queryClient.invalidateQueries({ queryKey: ['orders'] })
+      await invalidate()
     },
     onError: (error) => {
       if (error instanceof Error && error.message === 'USER_CANCELLED_REFUND') return
       toast.toast('error', apiError(error))
     },
   })
+
+  const copyLink = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link)
+      toast.toast('success', 'Customer link copied. Send it on WhatsApp.')
+    } catch {
+      window.prompt('Copy customer link:', link)
+    }
+  }
 
   const copyWaybill = async (awb: string) => {
     try {
@@ -119,72 +172,39 @@ export function Returns() {
 
   const returnsList = query.data ?? []
 
-  const isUnrefundedQcPassed = (r: (typeof returnsList)[number]) => {
-    if (r.isExchange) return false
-    const isSettled = r.order?.financialStatus === 'refunded' || r.order?.status === 'REFUNDED' || r.refundStatus === 'PROCESSED'
-    if (isSettled) return false
-    const qcPassed = r.qcStatus === 'APPROVED' || r.qcStatus === 'PARTIAL'
-    const packageReceived = Boolean(r.receivedAt || r.returnStatus === 'RECEIVED' || r.returnStatus === 'QC_PENDING' || r.trackingStatus === 'DTO')
-    return qcPassed || packageReceived
-  }
-
-  // Metrics summary
-  const metrics = useMemo(() => {
-    const total = returnsList.length
-    const qcPassedUnrefunded = returnsList.filter(isUnrefundedQcPassed).length
-    const pendingQc = returnsList.filter((r) => !r.qcStatus).length
-    const approved = returnsList.filter((r) => r.qcStatus === 'APPROVED').length
-    const exchanges = returnsList.filter((r) => r.isExchange).length
-    const codDue = returnsList.filter((r) => {
-      const isCod = r.order?.paymentMethod === 'COD' || /cash/i.test(r.order?.paymentGateway || '')
-      const isSettled = r.order?.financialStatus === 'refunded' || r.order?.status === 'REFUNDED' || r.refundStatus === 'PROCESSED'
-      const qcPassed = r.qcStatus === 'APPROVED' || r.qcStatus === 'PARTIAL'
-      return isCod && qcPassed && !isSettled && !r.isExchange
-    }).length
-    const settled = returnsList.filter((r) => {
-      return r.order?.financialStatus === 'refunded' || r.order?.status === 'REFUNDED' || r.refundStatus === 'PROCESSED'
-    }).length
-    const refundedAmt = returnsList
-      .filter((r) => r.refundStatus === 'PROCESSED' || r.order?.financialStatus === 'refunded')
-      .reduce((sum, r) => sum + (Number(r.refundAmount) || 0), 0)
-    return { total, qcPassedUnrefunded, pendingQc, approved, exchanges, codDue, settled, refundedAmt }
+  const counts = useMemo(() => {
+    const c = { IN_TRANSIT: 0, RECEIVED: 0, ISSUE: 0, codPending: 0, pickupIssues: 0 }
+    for (const r of returnsList) {
+      const seg = returnSegment(r)
+      if (seg) c[seg] += 1
+      if (isCodRefundPending(r)) c.codPending += 1
+      if (seg === 'IN_TRANSIT' && r.pickupAction?.issue) c.pickupIssues += 1
+    }
+    return c
   }, [returnsList])
 
-  // Filtered by tab and search
   const filtered = useMemo(() => {
-    let items = returnsList
-
-    if (filterTab === 'QC_PASSED_UNREFUNDED') {
-      items = items.filter(isUnrefundedQcPassed)
-    } else if (filterTab === 'COD_DUE') {
-      items = items.filter((r) => {
-        const isCod = r.order?.paymentMethod === 'COD' || /cash/i.test(r.order?.paymentGateway || '')
-        const isSettled = r.order?.financialStatus === 'refunded' || r.order?.status === 'REFUNDED' || r.refundStatus === 'PROCESSED'
-        const qcPassed = r.qcStatus === 'APPROVED' || r.qcStatus === 'PARTIAL'
-        return isCod && qcPassed && !isSettled && !r.isExchange
-      })
-    } else if (filterTab === 'EXCHANGES') {
-      items = items.filter((r) => r.isExchange)
-    } else if (filterTab === 'PENDING_QC') {
-      items = items.filter((r) => !r.qcStatus)
-    } else if (filterTab === 'REFUNDED') {
-      items = items.filter((r) => r.order?.financialStatus === 'refunded' || r.order?.status === 'REFUNDED' || r.refundStatus === 'PROCESSED')
-    }
+    let items = returnsList.filter((r) => returnSegment(r) === segment)
+    if (segment === 'RECEIVED' && codOnly) items = items.filter(isCodRefundPending)
+    // Pickup issues first, so they are not missed in a long in-transit list.
+    if (segment === 'IN_TRANSIT') items = [...items].sort((a, b) => Number(Boolean(b.pickupAction?.issue)) - Number(Boolean(a.pickupAction?.issue)))
 
     if (!search.trim()) return items
     const q = search.trim().toLowerCase()
-    return items.filter((item) => {
-      const orderMatch = (item.order?.shopifyOrderName || '').toLowerCase().includes(q)
-      const awbMatch = (item.returnWaybillNumber || '').toLowerCase().includes(q)
-      const reasonMatch = (item.returnReason || '').toLowerCase().includes(q)
-      const customerMatch = (item.order?.customerName || '').toLowerCase().includes(q)
-      const rrnMatch = (item.refundRrn || '').toLowerCase().includes(q)
-      const arnMatch = (item.refundArn || '').toLowerCase().includes(q)
-      const refundIdMatch = (item.shopifyRefundId || '').toLowerCase().includes(q)
-      const sourceMatch = (item.refundSource || '').toLowerCase().includes(q)
-      return orderMatch || awbMatch || reasonMatch || customerMatch || rrnMatch || arnMatch || refundIdMatch || sourceMatch
-    })
-  }, [returnsList, filterTab, search])
+    return items.filter((item) =>
+      [
+        item.order?.shopifyOrderName,
+        item.returnWaybillNumber,
+        item.returnReason,
+        item.order?.customerName,
+        item.refundRrn,
+        item.refundArn,
+        item.shopifyRefundId,
+        item.refundSource,
+        ...(item.reverseShipmentHistory || []).map((h) => h.waybill),
+      ].some((v) => (v || '').toLowerCase().includes(q))
+    )
+  }, [returnsList, segment, codOnly, search])
 
   return (
     <div className="returns-workspace">
@@ -194,80 +214,31 @@ export function Returns() {
         description="Warehouse barcode intake, QC inspection, courier tracking, COD manual payout verification, and single-refund settlements."
       />
 
-      {/* ─── Metrics Ribbon ────────────────────────────────────── */}
-      <div className="returns-metrics-grid">
-        <div
-          className={`returns-metric-card ${filterTab === 'ALL' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('ALL')}
-          title="Click to view all returns"
-        >
-          <div className="returns-metric-label">
-            <span>Total Returns</span>
-            <Icon name="package" size={14} />
-          </div>
-          <strong className="returns-metric-value">{metrics.total}</strong>
-        </div>
-
-        <div
-          className={`returns-metric-card highlight-amber ${filterTab === 'QC_PASSED_UNREFUNDED' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('QC_PASSED_UNREFUNDED')}
-          title="Click to view returns with QC passed or received at warehouse but not yet refunded (COD & Prepaid)"
-          style={{ cursor: 'pointer' }}
-        >
-          <div className="returns-metric-label" style={{ color: 'var(--tone-warning-fg)' }}>
-            <span>QC Passed (Unrefunded)</span>
-            <Icon name="alert" size={14} />
-          </div>
-          <strong className="returns-metric-value" style={{ color: 'var(--tone-warning-fg)' }}>{metrics.qcPassedUnrefunded}</strong>
-        </div>
-
-        <div
-          className={`returns-metric-card ${filterTab === 'PENDING_QC' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('PENDING_QC')}
-          title="Click to view returns pending QC"
-        >
-          <div className="returns-metric-label" style={{ color: 'var(--tone-warning-fg)' }}>
-            <span>Pending QC</span>
-            <Icon name="clock" size={14} />
-          </div>
-          <strong className="returns-metric-value" style={{ color: 'var(--tone-warning-fg)' }}>{metrics.pendingQc}</strong>
-        </div>
-
-        <div
-          className={`returns-metric-card highlight-amber ${filterTab === 'COD_DUE' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('COD_DUE')}
-          title="Click to view COD returns waiting for manual payout"
-        >
-          <div className="returns-metric-label" style={{ color: 'var(--tone-warning-fg)' }}>
-            <span>COD Refund Due</span>
-            <Icon name="dollar" size={14} />
-          </div>
-          <strong className="returns-metric-value" style={{ color: 'var(--tone-warning-fg)' }}>{metrics.codDue}</strong>
-        </div>
-
-        <div
-          className={`returns-metric-card ${filterTab === 'EXCHANGES' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('EXCHANGES')}
-          title="Click to view size exchange returns"
-        >
-          <div className="returns-metric-label" style={{ color: 'var(--tone-purple-fg)' }}>
-            <span>Size Exchanges</span>
-            <Icon name="refresh" size={14} />
-          </div>
-          <strong className="returns-metric-value" style={{ color: 'var(--tone-purple-fg)' }}>{metrics.exchanges}</strong>
-        </div>
-
-        <div
-          className={`returns-metric-card ${filterTab === 'REFUNDED' ? 'active' : ''}`}
-          onClick={() => selectFilterTab('REFUNDED')}
-          title="Click to view settled / refunded returns"
-        >
-          <div className="returns-metric-label" style={{ color: 'var(--tone-success-fg)' }}>
-            <span>Settled / Refunded</span>
-            <Icon name="check" size={14} />
-          </div>
-          <strong className="returns-metric-value" style={{ color: 'var(--tone-success-fg)' }}>{metrics.settled}</strong>
-        </div>
+      {/* ─── Three segments ──────────────────────────────────── */}
+      <div className="returns-metrics-grid returns-segments">
+        {SEGMENTS.map((seg) => (
+          <button
+            type="button"
+            key={seg.key}
+            className={`returns-metric-card ${seg.key === 'ISSUE' ? 'highlight-amber' : ''} ${segment === seg.key ? 'active' : ''}`}
+            onClick={() => selectSegment(seg.key)}
+            aria-pressed={segment === seg.key}
+            title={seg.hint}
+          >
+            <div className="returns-metric-label">
+              <span>{seg.label}</span>
+              <Icon name={seg.icon} size={14} />
+            </div>
+            <strong className="returns-metric-value">{counts[seg.key]}</strong>
+            <span className="returns-segment-hint">
+              {seg.key === 'IN_TRANSIT' && counts.pickupIssues > 0
+                ? `${counts.pickupIssues} with pickup issue`
+                : seg.key === 'RECEIVED' && counts.codPending > 0
+                  ? `${counts.codPending} COD refund pending`
+                  : seg.hint}
+            </span>
+          </button>
+        ))}
       </div>
 
       {/* ─── Warehouse Scan Box ──────────────────────────────── */}
@@ -381,86 +352,24 @@ export function Returns() {
                 <Icon name="refresh" size={13} />
                 Sync RRN Details
               </Button>
-
-              <FormField label="Status">
-                <select
-                  value={status}
-                  onChange={(event) => setStatus(event.target.value)}
-                  style={{ height: '36px', fontSize: '12px' }}
-                >
-                  <option value="">All statuses</option>
-                  {RETURN_STATUSES.map((item) => (
-                    <option value={item} key={item}>
-                      {labelize(item)}
-                    </option>
-                  ))}
-                </select>
-              </FormField>
             </div>
           }
         />
 
-        {/* Quick Filter Navigation Tabs */}
-        <div className="returns-filter-nav">
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'ALL' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('ALL')}
-          >
-            All Returns
-            <span className="returns-tab-count">{metrics.total}</span>
-          </button>
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'QC_PASSED_UNREFUNDED' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('QC_PASSED_UNREFUNDED')}
-          >
-            QC Passed (Unrefunded)
-            <span className="returns-tab-count" style={{ background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)', fontWeight: 700 }}>
-              {metrics.qcPassedUnrefunded}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'COD_DUE' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('COD_DUE')}
-          >
-            COD Refund Due
-            <span className="returns-tab-count" style={{ background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>
-              {metrics.codDue}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'EXCHANGES' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('EXCHANGES')}
-          >
-            Size Exchanges
-            <span className="returns-tab-count" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)' }}>
-              {metrics.exchanges}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'PENDING_QC' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('PENDING_QC')}
-          >
-            Pending QC
-            <span className="returns-tab-count" style={{ background: 'var(--tone-danger-bg)', color: 'var(--tone-danger-fg)' }}>
-              {metrics.pendingQc}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`returns-tab-btn ${filterTab === 'REFUNDED' ? 'active' : ''}`}
-            onClick={() => selectFilterTab('REFUNDED')}
-          >
-            Settled / Refunded
-            <span className="returns-tab-count" style={{ background: 'var(--tone-success-bg)', color: 'var(--tone-success-fg)' }}>
-              {metrics.settled}
-            </span>
-          </button>
-        </div>
+        {segment === 'RECEIVED' && (
+          <div className="returns-filter-nav">
+            <button type="button" className={`returns-tab-btn ${!codOnly ? 'active' : ''}`} onClick={() => setCodOnly(false)}>
+              All received
+              <span className="returns-tab-count">{counts.RECEIVED}</span>
+            </button>
+            <button type="button" className={`returns-tab-btn ${codOnly ? 'active' : ''}`} onClick={() => setCodOnly(true)}>
+              COD refund pending
+              <span className="returns-tab-count" style={{ background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>
+                {counts.codPending}
+              </span>
+            </button>
+          </div>
+        )}
 
         {query.isError && <ErrorBox message={apiError(query.error)} />}
         {query.isLoading ? (
@@ -483,11 +392,10 @@ export function Returns() {
               </thead>
               <tbody>
                 {filtered.map((item) => {
-                  const isCod = item.order?.paymentMethod === 'COD' || /cash/i.test(item.order?.paymentGateway || '')
-                  const isRefunded =
-                    item.order?.financialStatus === 'refunded' ||
-                    item.order?.status === 'REFUNDED' ||
-                    item.refundStatus === 'PROCESSED'
+                  const isCod = isCodReturn(item)
+                  const isRefunded = isReturnRefundSettled(item)
+                  const seg = returnSegment(item)
+                  const ownerRefund = item.issueDecision === 'FULL_REFUND' || item.issueDecision === 'PARTIAL_REFUND'
                   return (
                     <tr key={item.id}>
                       <td>
@@ -507,6 +415,11 @@ export function Returns() {
                         <span className="cell-muted" style={{ display: 'block', marginTop: '3px' }}>
                           {item.order?.customerName ?? 'Customer'}
                         </span>
+                        {item.portalLink && (seg === 'IN_TRANSIT' || isCod) && !isRefunded && (
+                          <button type="button" className="link-button" style={{ fontSize: '12px', marginTop: '2px' }} onClick={() => copyLink(item.portalLink!)}>
+                            Copy customer link
+                          </button>
+                        )}
                       </td>
                       <td>
                         {item.returnWaybillNumber ? (
@@ -521,15 +434,25 @@ export function Returns() {
                         ) : (
                           <span className="cell-muted">Waybill pending</span>
                         )}
-                        {item.pickupAutomatic ? (
-                          <span className="cell-muted" style={{ display: 'block', fontSize: '12px', marginTop: '2px' }}>
-                            Auto carrier pickup
+                        <span className="cell-muted" style={{ display: 'block', fontSize: '12px', marginTop: '2px' }}>
+                          {item.carrier || 'Courier'}
+                          {item.pickupAutomatic ? ' · Auto carrier pickup' : ''}
+                        </span>
+                        {seg === 'IN_TRANSIT' && item.pickupAction?.issue ? (
+                          <span className="badge-pill badge-pickup-issue" title={item.pickupAction.issue} style={{ marginTop: '4px' }}>
+                            <Icon name="alert" size={11} />
+                            Pickup Issue
                           </span>
                         ) : null}
                         {item.trackingStatus ? (
                           <span className="cell-muted" style={{ display: 'block', fontSize: '12px' }}>
                             {item.trackingStatus}
                             {item.trackingLocation ? ` · ${item.trackingLocation}` : ''}
+                          </span>
+                        ) : null}
+                        {item.trackingUpdatedAt ? (
+                          <span className="cell-muted" style={{ display: 'block', fontSize: '11.5px' }}>
+                            Updated {formatDate(item.trackingUpdatedAt)}
                           </span>
                         ) : null}
                         {item.forwardWaybill ? (
@@ -546,6 +469,22 @@ export function Returns() {
                         {item.qcRemark && (
                           <span className="cell-muted" style={{ display: 'block', color: 'var(--muted)', marginTop: '2px', fontSize: '12px' }}>
                             QC Note: {item.qcRemark}
+                          </span>
+                        )}
+                        {item.pickupAction?.issue && seg === 'IN_TRANSIT' && (
+                          <span className="cell-muted" style={{ display: 'block', color: 'var(--tone-danger-fg)', marginTop: '2px', fontSize: '12px' }}>
+                            {item.pickupAction.issue}
+                          </span>
+                        )}
+                        {item.pickupCustomerResponse && seg === 'IN_TRANSIT' && (
+                          <span className="badge-pill badge-customer-reply" style={{ marginTop: '4px', whiteSpace: 'normal' }} title={customerReplyText(item.pickupCustomerResponse)}>
+                            Customer: {customerReplyText(item.pickupCustomerResponse)}
+                          </span>
+                        )}
+                        {item.issueDecision && (
+                          <span className="cell-muted" style={{ display: 'block', marginTop: '2px', fontSize: '12px' }}>
+                            Owner: <strong>{DECISION_LABEL[item.issueDecision]}</strong>
+                            {item.issueReason ? ` · ${item.issueReason}` : ''}
                           </span>
                         )}
                       </td>
@@ -616,6 +555,14 @@ export function Returns() {
                               </span>
                             )}
                           </div>
+                        ) : seg === 'ISSUE' ? (
+                          <span className="badge-pill badge-refund-due">
+                            {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
+                          </span>
+                        ) : isCod && item.refundDetails && !item.refundDetails.purgedAt ? (
+                          <span className="badge-pill badge-refund-due" title={item.refundDetails.masked}>
+                            {item.refundDetails.method === 'UPI' ? 'UPI' : 'Bank'} details shared
+                          </span>
                         ) : isCod && (item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO' || Boolean(item.receivedAt)) ? (
                           <span className="badge-pill badge-refund-due">Manual Refund Due</span>
                         ) : !isCod && (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') && Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
@@ -631,7 +578,59 @@ export function Returns() {
                         {formatDate(item.createdAt)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        {item.isExchange ? (
+                        {seg === 'IN_TRANSIT' && !isRefunded ? (
+                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                            <span title={item.pickupAction?.reraise.enabled ? 'Cancel this pickup and book a new one' : item.pickupAction?.reraise.reason}>
+                              <Button
+                                className="button-small button-secondary"
+                                disabled={!item.pickupAction?.reraise.enabled}
+                                onClick={() => setPickupTarget({ item, mode: 'reraise' })}
+                              >
+                                <Icon name="refresh" size={12} />
+                                Cancel & Re-raise
+                              </Button>
+                            </span>
+                            <span title={item.pickupAction?.reschedule.enabled ? 'Ask the courier to attempt the pickup again' : item.pickupAction?.reschedule.reason}>
+                              <Button
+                                className="button-small button-secondary"
+                                disabled={!item.pickupAction?.reschedule.enabled}
+                                onClick={() => setPickupTarget({ item, mode: 'reschedule' })}
+                              >
+                                <Icon name="clock" size={12} />
+                                Reschedule
+                              </Button>
+                            </span>
+                          </div>
+                        ) : seg === 'ISSUE' && !isRefunded ? (
+                          item.issueDecision === 'REJECT' ? (
+                            <span style={{ fontSize: '12px', color: 'var(--tone-danger-fg)', fontWeight: 650 }}>Return rejected</span>
+                          ) : ownerRefund && isCod ? (
+                            <Button
+                              className="button-small button-primary"
+                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
+                              onClick={() => openCodRefund(item)}
+                            >
+                              <Icon name="dollar" size={12} />
+                              Record COD Refund
+                            </Button>
+                          ) : ownerRefund ? (
+                            <Button
+                              className="button-small button-secondary"
+                              loading={refund.isPending && refund.variables?.id === item.id}
+                              disabled={refund.isPending}
+                              onClick={() => refund.mutate({ id: item.id, orderName: item.order?.shopifyOrderName })}
+                              title={item.errorMessage || 'Retry the owner-approved refund'}
+                            >
+                              <Icon name="dollar" size={12} />
+                              Retry Refund
+                            </Button>
+                          ) : (
+                            <Button className="button-small button-primary" onClick={() => setIssueTarget(item)}>
+                              <Icon name="alert" size={12} />
+                              {item.issueDecision === 'HOLD' ? 'On hold · Decide' : 'Decide'}
+                            </Button>
+                          )
+                        ) : item.isExchange ? (
                           <span style={{ fontSize: '12px', color: 'var(--tone-purple-fg)', fontWeight: 650 }}>
                             Size Replacement
                           </span>
@@ -643,26 +642,8 @@ export function Returns() {
                           item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL' || Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
                             <Button
                               className="button-small button-primary"
-                              style={{ background: '#b45309', borderColor: '#b45309', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
-                              onClick={() =>
-                                setManualRefundTarget({
-                                  orderId: item.orderId,
-                                  shopifyOrderName: item.order?.shopifyOrderName || `Order #${item.orderId}`,
-                                  suggestedAmount: Number(item.refundAmount) || (() => {
-                                    if (item.items && item.items.length > 0 && (item.order as any)?.items && (item.order as any).items.length > 0) {
-                                      const totalItemsSum = (item.order as any).items.reduce((s: number, i: any) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0);
-                                      const returnedSum = item.items.reduce((s: number, ri: any) => s + (Number(ri.orderItem?.price || ri.price) || 0) * (Number(ri.quantity) || 1), 0);
-                                      if (totalItemsSum > 0 && Number(item.order?.totalAmount) > 0) {
-                                        return Math.round((Number(item.order?.totalAmount) * (returnedSum / totalItemsSum)) * 100) / 100;
-                                      }
-                                    }
-                                    return Number(item.order?.totalAmount) || 0;
-                                  })(),
-                                  returnId: item.id,
-                                  returnWaybill: item.returnWaybillNumber || undefined,
-                                  customerName: item.order?.customerName,
-                                })
-                              }
+                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
+                              onClick={() => openCodRefund(item)}
                             >
                               <Icon name="dollar" size={12} />
                               Record COD Refund
@@ -718,12 +699,43 @@ export function Returns() {
           </div>
         ) : (
           <EmptyState
-            title="No returns found"
-            description="Scanned return packages and customer requests matching your filters will appear here."
+            title={`No returns in ${SEGMENTS.find((x) => x.key === segment)?.label}`}
+            description="Returns matching this segment and your search will appear here."
             icon="return"
           />
         )}
       </Panel>
+
+      {pickupTarget && (
+        <PickupActionModal
+          target={pickupTarget}
+          onClose={() => setPickupTarget(null)}
+          onDone={async () => {
+            setPickupTarget(null)
+            await invalidate()
+          }}
+        />
+      )}
+
+      {issueTarget && (
+        <IssueDecisionModal
+          item={issueTarget}
+          onClose={() => setIssueTarget(null)}
+          onDone={async (res, amount) => {
+            const item = issueTarget
+            setIssueTarget(null)
+            if (res.refund && !res.refund.success) {
+              toast.toast('error', res.refund.error || 'Decision saved, but the refund did not go through.')
+            } else if (res.codPayoutDue) {
+              toast.toast('success', 'Decision saved. Record the COD payout with proof.')
+              openCodRefund({ ...item, refundAmount: amount ?? item.refundAmount })
+            } else {
+              toast.toast('success', `Decision saved: ${DECISION_LABEL[res.decision as keyof typeof DECISION_LABEL] || res.decision}. Customer notified.`)
+            }
+            await invalidate()
+          }}
+        />
+      )}
 
       {manualRefundTarget && (
         <ManualRefundModal
@@ -735,8 +747,175 @@ export function Returns() {
           returnId={manualRefundTarget.returnId}
           returnWaybill={manualRefundTarget.returnWaybill}
           customerName={manualRefundTarget.customerName}
+          payoutMasked={manualRefundTarget.payoutMasked}
         />
       )}
     </div>
+  )
+}
+
+/** Confirmation for Cancel & Re-raise / Reschedule. The button locks while the request runs. */
+function PickupActionModal({
+  target,
+  onClose,
+  onDone,
+}: {
+  target: { item: ReturnRecord; mode: 'reraise' | 'reschedule' }
+  onClose: () => void
+  onDone: () => void
+}) {
+  const toast = useToast()
+  const [reason, setReason] = useState('')
+  const reraise = target.mode === 'reraise'
+  const item = target.item
+  const mutation = useMutation({
+    mutationFn: () => (reraise ? reraiseReturnPickup(item.id, reason.trim()) : rescheduleReturnPickup(item.id, reason.trim())),
+    onSuccess: (res: any) => {
+      toast.toast(
+        'success',
+        reraise ? `Pickup re-raised: new AWB ${res.newWaybill} (${res.oldWaybill} cancelled).` : `Pickup rescheduled for AWB ${res.waybill}.`
+      )
+      onDone()
+    },
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+  const busy = mutation.isPending
+
+  return (
+    <Modal
+      isOpen
+      onClose={busy ? () => undefined : onClose}
+      title={reraise ? 'Cancel and re-raise this pickup?' : 'Reschedule this pickup?'}
+      description={`${item.order?.shopifyOrderName || `Return #${item.id}`} · ${item.carrier || 'Courier'} AWB ${item.returnWaybillNumber}`}
+      footer={
+        <>
+          <Button className="button-secondary" onClick={onClose} disabled={busy}>
+            Keep as is
+          </Button>
+          <Button className="button-primary" loading={busy} disabled={busy || !reason.trim()} onClick={() => mutation.mutate()}>
+            {reraise ? 'Cancel & Re-raise' : 'Reschedule'}
+          </Button>
+        </>
+      }
+    >
+      <p style={{ margin: '0 0 10px', fontSize: '13px' }}>
+        <strong>Pickup issue:</strong> {item.pickupAction?.issue || 'Not recorded'}
+      </p>
+      {reraise ? (
+        <ol style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px', lineHeight: 1.6 }}>
+          <li>Cancel AWB {item.returnWaybillNumber} with {item.carrier || 'the courier'}.</li>
+          <li>Book a new reverse pickup and get the new AWB.</li>
+          <li>Save the new AWB in Shopify and here; the old one stays in history as "Cancelled (Re-raised)".</li>
+          <li>Write who did it, when and why to the audit log, and message the customer the new AWB.</li>
+        </ol>
+      ) : (
+        <p style={{ margin: '0 0 12px', fontSize: '13px' }}>Delhivery will attempt the pickup again on the same AWB.</p>
+      )}
+      <FormField label="Reason (saved in the audit log)" required>
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} placeholder="e.g. Customer confirmed availability on call" />
+      </FormField>
+    </Modal>
+  )
+}
+
+type Decision = 'FULL_REFUND' | 'PARTIAL_REFUND' | 'HOLD' | 'REJECT'
+
+/** Owner decision for a return received with an issue. */
+function IssueDecisionModal({
+  item,
+  onClose,
+  onDone,
+}: {
+  item: ReturnRecord
+  onClose: () => void
+  onDone: (res: Awaited<ReturnType<typeof decideReturnIssue>>, amount: number | null) => void
+}) {
+  const toast = useToast()
+  const options = (Object.keys(DECISION_LABEL) as Decision[]).filter((d) => !item.isExchange || d === 'HOLD' || d === 'REJECT')
+  const [decision, setDecision] = useState<Decision>(options[0])
+  const [amount, setAmount] = useState('')
+  const [reason, setReason] = useState('')
+  const [note, setNote] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const cap = suggestedRefundAmount(item)
+  const partialAmount = decision === 'PARTIAL_REFUND' ? Number(amount) : null
+  const amountInvalid = decision === 'PARTIAL_REFUND' && !(Number(amount) > 0 && Number(amount) <= cap)
+  // Photos go as base64 JSON; the server takes 10 MB per request and 5 MB per file.
+  const photoError = files.some((f) => f.size > 5 * 1024 * 1024)
+    ? 'Each photo must be 5 MB or smaller.'
+    : files.reduce((sum, f) => sum + f.size, 0) > 6 * 1024 * 1024
+      ? 'Photos together must be 6 MB or smaller. Attach fewer or smaller photos.'
+      : undefined
+
+  const mutation = useMutation({
+    mutationFn: async () => {
+      const photos = await Promise.all(
+        files.map(async (f) => ({ fileName: f.name, contentType: f.type, contentBase64: await encodeFileBase64(f) }))
+      )
+      return decideReturnIssue(item.id, {
+        decision,
+        reason: reason.trim(),
+        note: note.trim() || undefined,
+        amount: partialAmount ?? undefined,
+        photos,
+      })
+    },
+    onSuccess: (res) => onDone(res, partialAmount),
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+  const busy = mutation.isPending
+
+  return (
+    <Modal
+      isOpen
+      onClose={busy ? () => undefined : onClose}
+      maxWidth={560}
+      title="Decide return with issue"
+      description={`${item.order?.shopifyOrderName || `Return #${item.id}`} · QC ${item.qcStatus}${item.qcRemark ? ` · ${item.qcRemark}` : ''}`}
+      footer={
+        <>
+          <Button className="button-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button className="button-primary" loading={busy} disabled={busy || !reason.trim() || amountInvalid || Boolean(photoError)} onClick={() => mutation.mutate()}>
+            Save decision
+          </Button>
+        </>
+      }
+    >
+      <FormField label="Decision" required>
+        <select value={decision} onChange={(e) => setDecision(e.target.value as Decision)}>
+          {options.map((d) => (
+            <option key={d} value={d}>
+              {DECISION_LABEL[d]}
+            </option>
+          ))}
+        </select>
+      </FormField>
+      {decision === 'PARTIAL_REFUND' && (
+        <FormField label={`Refund amount (up to ${formatMoney(cap)})`} required error={amount && amountInvalid ? `Enter an amount between 1 and ${cap}` : undefined}>
+          <input type="number" min={1} max={cap} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </FormField>
+      )}
+      <FormField label="Reason (sent to the customer)" required>
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} placeholder="e.g. One kurta came back with a torn sleeve" />
+      </FormField>
+      <FormField label="Internal notes (not sent)">
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={500} />
+      </FormField>
+      <FormField label="Photos (up to 3, JPG/PNG/WebP/PDF, 5 MB each, 6 MB total)" error={photoError}>
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp,application/pdf"
+          multiple
+          onChange={(e) => setFiles(Array.from(e.target.files || []).slice(0, 3))}
+        />
+      </FormField>
+      {isCodReturn(item) && (decision === 'FULL_REFUND' || decision === 'PARTIAL_REFUND') && (
+        <p style={{ margin: '8px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
+          COD order: after saving, record the bank/UPI payout with proof.
+        </p>
+      )}
+    </Modal>
   )
 }

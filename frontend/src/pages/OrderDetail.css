@@ -358,7 +358,8 @@
 .shopify-order-page.order-workspace .active-return-card .order-return-awb-strong { display: block; font-size: 15px; }
 .shopify-order-page.order-workspace .order-return-reason-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .shopify-order-page.order-workspace .order-exchange-legs { gap: 16px; margin-top: 12px; padding: 16px; background: var(--surface-elevated); border: 1px solid var(--line); border-radius: var(--radius-md); }
-.shopify-order-page.order-workspace .order-exchange-legs .button { min-height: 32px; padding: 0 12px; font-size: 12px; gap: 4px; }
+.shopify-order-page.order-workspace .order-exchange-legs .button { padding: 0 12px; font-size: 12px; gap: 4px; }
+@media (min-width: 769px) { .shopify-order-page.order-workspace .order-exchange-legs .button { min-height: 32px; } }
 .shopify-order-page.order-workspace .order-return-new.has-records { border-top: 1px solid var(--line); padding-top: 20px; }
 .shopify-order-page.order-workspace .order-return-new-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .shopify-order-page.order-workspace .order-return-new-head h4 { margin: 0; font-size: 15px; font-weight: 650; color: var(--ink); }
@@ -371,7 +372,7 @@
 .shopify-order-page.order-workspace .order-exchange-callout strong { font-size: 14px; font-weight: 650; color: var(--ink); }
 .shopify-order-page.order-workspace .order-exchange-callout p { margin: 2px 0 0; font-size: 13px; color: var(--ink-secondary); }
 .shopify-order-page.order-workspace .reverse-partner-select { margin: 12px 0 16px; }
-.shopify-order-page.order-workspace .reason-chips button { border-radius: 999px; }
+.shopify-order-page.order-workspace .reason-chips button { border-radius: 999px; background: var(--panel); border-color: var(--line); color: var(--ink-secondary); }
 .shopify-order-page.order-workspace .reason-chips button.is-selected { background: var(--tone-info-bg); border-color: var(--tone-info-border); color: var(--tone-info-fg); }
 .shopify-order-page.order-workspace .order-return-done {
   padding: 12px 16px; background: var(--surface-elevated); border: 1px solid var(--line);
@@ -650,7 +651,7 @@
 }
 /* A phone: every control outside running text is 44px tall */
 @media (max-width: 768px) {
-  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .button, .btn-pack, .quick-action-btn, .refund-action-btn, .order-text-action, .order-section-nav button),
+  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .button, .btn-pack, .quick-action-btn, .refund-action-btn, .order-text-action, .order-section-nav button, button.shopify-pill, .reason-chips button, a.tone-chip),
   .shopify-order-page.order-workspace .order-copy-chip {
     min-height: 44px;
   }

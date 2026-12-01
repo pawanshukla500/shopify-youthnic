@@ -184,8 +184,11 @@ describe('COD refund details', () => {
   it('is refused for prepaid, exchange or refunded returns, and when no key is set', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record({ order: { ...record().order, paymentMethod: 'Prepaid' } }));
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 409 });
+    prismaStub.return.findUnique.mockResolvedValue(record({ isExchange: true }));
+    await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 409 });
     prismaStub.return.findUnique.mockResolvedValue(record({ refundStatus: 'PROCESSED' }));
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 409 });
+    expect(prismaStub.customerRefundDetails.upsert).not.toHaveBeenCalled();
     config.returnPortal.refundDetailsKey = '';
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 503 });
   });

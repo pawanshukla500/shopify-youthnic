@@ -321,6 +321,35 @@ describe('returnService.processRefund', () => {
     const [, amount, , refundShipping] = (shopifyService.createRefund as any).mock.calls[0];
     expect(amount).toBe(300);
     expect(refundShipping).toBe(false);
+
+    // The hourly retry calls processRefund(id) with no amount; the cap must still hold.
+    (shopifyService.createRefund as any).mockClear();
+    prismaStub.return.findMany.mockResolvedValue([{ id: 7 }]);
+    prismaStub.return.updateMany.mockResolvedValue({ count: 1 });
+    await returnService.retryFailedRefunds();
+    expect((shopifyService.createRefund as any).mock.calls[0][1]).toBe(300);
+  });
+
+  it('does not refund a return that already has a manual payout recorded', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(returnOf([returnedM]));
+    prismaStub.accountTrailEvent.findFirst.mockResolvedValue({ id: 55, createdAt: new Date('2026-11-28T10:00:00Z'), externalReference: 'UTR-998' });
+
+    const result = await returnService.processRefund(7);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/Already refunded on 28 Nov 2026 — Ref ID UTR-998/);
+    expect(prismaStub.return.updateMany).not.toHaveBeenCalled();
+    expect(shopifyService.createRefund).not.toHaveBeenCalled();
+  });
+
+  it('waits its turn when another refund holds the order lock (e.g. a manual payout)', async () => {
+    prismaStub.return.findUnique.mockResolvedValue(returnOf([returnedM]));
+    prismaStub.order.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await returnService.processRefund(7);
+
+    expect(result).toEqual({ success: false, refundAmount: 0, error: 'A refund for this order is already in progress.' });
+    expect(shopifyService.createRefund).not.toHaveBeenCalled();
   });
 
   it('blocks a return whose items Shopify already refunded, without counting a failed attempt', async () => {

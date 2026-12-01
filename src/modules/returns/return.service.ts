@@ -28,6 +28,7 @@ import {
   findExistingShopifyRefund,
   logBlockedRefund,
   RefundBlockedError,
+  RefundLockBusyError,
   withOrderRefundLock,
   type ExistingRefund,
 } from './refund-guard';
@@ -69,6 +70,13 @@ export function withCustomerContact<T extends { customerPhone: string; customerA
     ...(contact.address ? { customerAddress: contact.address, customerPincode: contact.pincode || order.customerPincode } : {}),
   };
 }
+
+/** Shape processRefund loads; the claim and payout checks inside the lock use fresh data. */
+const loadReturnForRefund = (id: number) =>
+  prisma.return.findUnique({
+    where: { id },
+    include: { order: { include: { items: true } }, items: { include: { orderItem: true } } },
+  });
 
 class ReturnService {
   /**
@@ -1745,6 +1753,26 @@ class ReturnService {
     partial?: boolean,
     actor?: AccountTrailActor | null,
     approveQc?: boolean
+  ): Promise<Awaited<ReturnType<ReturnService['processRefundUnlocked']>>> {
+    // Same order lock as direct and manual COD refunds, so a QC refund and a
+    // manual payout for this return can never both pass their checks at once.
+    const returnRecord = await loadReturnForRefund(returnId);
+    if (!returnRecord) throw new Error(`Return not found: ${returnId}`);
+    try {
+      return await withOrderRefundLock(returnRecord.orderId, () =>
+        this.processRefundUnlocked(returnRecord, partial, actor, approveQc)
+      );
+    } catch (err) {
+      if (err instanceof RefundLockBusyError) return { success: false, refundAmount: 0, error: err.message };
+      throw err;
+    }
+  }
+
+  private async processRefundUnlocked(
+    returnRecord: NonNullable<Awaited<ReturnType<typeof loadReturnForRefund>>>,
+    partial?: boolean,
+    actor?: AccountTrailActor | null,
+    approveQc?: boolean
   ): Promise<{
     success: boolean;
     refundAmount: number;
@@ -1757,17 +1785,7 @@ class ReturnService {
     emailResult?: any;
     error?: string;
   }> {
-    const returnRecord = await prisma.return.findUnique({
-      where: { id: returnId },
-      include: {
-        order: { include: { items: true } },
-        items: { include: { orderItem: true } },
-      },
-    });
-
-    if (!returnRecord) {
-      throw new Error(`Return not found: ${returnId}`);
-    }
+    const returnId = returnRecord.id;
 
     // Exchange guard
     const isExchange = returnRecord.isExchange ||
@@ -1858,6 +1876,14 @@ class ReturnService {
     const partialQc = partial ?? returnRecord.qcStatus !== 'APPROVED';
     // Owner-approved partial refund: money capped at the approved amount (also on cron retries).
     const ownerAmount = returnRecord.issueDecision === 'PARTIAL_REFUND' ? returnRecord.refundAmount : null;
+
+    // A manual payout already recorded for this return (COD, or paid by hand).
+    const priorPayout = await findExistingDbRefund(returnRecord.orderId, returnId);
+    if (priorPayout) {
+      const error = `Return ${returnRecord.returnWaybillNumber || returnId}: ${alreadyRefundedMessage(priorPayout)}.`;
+      await logBlockedRefund({ orderId: returnRecord.orderId, returnId, actor, source: 'RETURN_QC', message: error, existing: priorPayout });
+      return { success: false, refundAmount: 0, error };
+    }
 
     // Claim the refund. Only one caller (scan, retry cron, Returns page button)
     // can move it out of NONE/FAILED; everyone else stops here.

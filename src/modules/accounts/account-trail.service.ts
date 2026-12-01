@@ -342,6 +342,19 @@ async function recordManualRefundUnlocked(
   if (priorDbRefund) {
     throw await refuse(input.returnId ? `Return #${input.returnId} for order ${order.shopifyOrderName}` : `Order ${order.shopifyOrderName}`, priorDbRefund);
   }
+  if (input.returnId) {
+    // Covers a Shopify refund whose trail event failed to write.
+    const ret = await prisma.return.findUnique({
+      where: { id: input.returnId },
+      select: { refundStatus: true, refundProcessedAt: true, shopifyRefundId: true, refundRrn: true },
+    });
+    if (ret?.refundStatus === 'PROCESSED') {
+      throw await refuse(`Return #${input.returnId} for order ${order.shopifyOrderName}`, {
+        at: ret.refundProcessedAt,
+        ref: ret.shopifyRefundId || ret.refundRrn,
+      });
+    }
+  }
   if (order.financialStatus === 'refunded' || order.status === 'REFUNDED') {
     throw await refuse(`Order ${order.shopifyOrderName}`, { at: order.refundReferenceUpdatedAt || order.updatedAt, ref: order.refundRrn });
   }

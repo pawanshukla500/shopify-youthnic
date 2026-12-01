@@ -27,6 +27,14 @@ export class RefundBlockedError extends Error {
   }
 }
 
+/** Another refund for the same order holds the lock. */
+export class RefundLockBusyError extends Error {
+  constructor() {
+    super('A refund for this order is already in progress.');
+    this.name = 'RefundLockBusyError';
+  }
+}
+
 export function alreadyRefundedMessage(existing: ExistingRefund): string {
   const at = existing.at ? new Date(existing.at) : null;
   const date =
@@ -124,7 +132,7 @@ export async function withOrderRefundLock<T>(orderId: number, fn: () => Promise<
     },
     data: { refundLockedAt: new Date() },
   });
-  if (!claimed.count) throw new Error('A refund for this order is already in progress.');
+  if (!claimed.count) throw new RefundLockBusyError();
   try {
     return await fn();
   } finally {

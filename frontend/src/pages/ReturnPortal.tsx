@@ -57,12 +57,20 @@ export function ReturnPortal() {
   const [issueOpen, setIssueOpen] = useState(false)
 
   useEffect(() => {
+    // A slower response for an earlier token must not overwrite this one.
+    let current = true
+    setView(null)
+    setLoadError('')
     portalCall(encodeURIComponent(token))
       .then((v) => {
+        if (!current) return
         setView(v)
         setIssueOpen(Boolean(v.pickup.issue && !v.pickup.response))
       })
-      .catch((err) => setLoadError(err.message))
+      .catch((err) => current && setLoadError(err.message))
+    return () => {
+      current = false
+    }
   }, [token])
 
   if (loadError) {
@@ -137,7 +145,8 @@ export function ReturnPortal() {
             className="button-primary"
             onClick={() => {
               setIssueOpen(false)
-              document.getElementById('pickup-section')?.scrollIntoView({ behavior: 'smooth' })
+              const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+              document.getElementById('pickup-section')?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' })
             }}
           >
             Fix my pickup

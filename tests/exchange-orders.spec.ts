@@ -11,6 +11,7 @@ const { prismaStub, delhiveryStub, notificationStub, whatsappStub } = vi.hoisted
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     shipment: {
       findUnique: vi.fn(),

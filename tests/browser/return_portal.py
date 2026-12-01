@@ -100,6 +100,10 @@ def run():
                 # Pop-up on open when the pickup failed
                 dialog = page.get_by_role("dialog")
                 expect(dialog.get_by_role("heading", name="Your pickup was not completed")).to_be_visible()
+                # Focus moves into the dialog and Tab stays inside it
+                expect(dialog.get_by_role("button", name="Fix my pickup")).to_be_focused()
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.querySelector('[role=dialog]').contains(document.activeElement)"), "focus left the dialog"
                 dialog.get_by_role("button", name="Fix my pickup").click()
                 expect(page.get_by_role("heading", name="Hi Riya")).to_be_visible()
                 expect(page.get_by_text("30100810012345 · Delhivery")).to_be_visible()

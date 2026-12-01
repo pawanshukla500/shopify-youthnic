@@ -607,7 +607,7 @@ export function Returns() {
                           ) : ownerRefund && isCod ? (
                             <Button
                               className="button-small button-primary"
-                              style={{ background: '#b45309', borderColor: '#b45309', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
+                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
                               onClick={() => openCodRefund(item)}
                             >
                               <Icon name="dollar" size={12} />
@@ -642,7 +642,7 @@ export function Returns() {
                           item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL' || Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
                             <Button
                               className="button-small button-primary"
-                              style={{ background: '#b45309', borderColor: '#b45309', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
+                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
                               onClick={() => openCodRefund(item)}
                             >
                               <Icon name="dollar" size={12} />
@@ -840,6 +840,12 @@ function IssueDecisionModal({
   const cap = suggestedRefundAmount(item)
   const partialAmount = decision === 'PARTIAL_REFUND' ? Number(amount) : null
   const amountInvalid = decision === 'PARTIAL_REFUND' && !(Number(amount) > 0 && Number(amount) <= cap)
+  // Photos go as base64 JSON; the server takes 10 MB per request and 5 MB per file.
+  const photoError = files.some((f) => f.size > 5 * 1024 * 1024)
+    ? 'Each photo must be 5 MB or smaller.'
+    : files.reduce((sum, f) => sum + f.size, 0) > 6 * 1024 * 1024
+      ? 'Photos together must be 6 MB or smaller. Attach fewer or smaller photos.'
+      : undefined
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -871,7 +877,7 @@ function IssueDecisionModal({
           <Button className="button-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button className="button-primary" loading={busy} disabled={busy || !reason.trim() || amountInvalid} onClick={() => mutation.mutate()}>
+          <Button className="button-primary" loading={busy} disabled={busy || !reason.trim() || amountInvalid || Boolean(photoError)} onClick={() => mutation.mutate()}>
             Save decision
           </Button>
         </>
@@ -897,7 +903,7 @@ function IssueDecisionModal({
       <FormField label="Internal notes (not sent)">
         <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={500} />
       </FormField>
-      <FormField label="Photos (up to 3, JPG/PNG/WebP/PDF, 5 MB each)">
+      <FormField label="Photos (up to 3, JPG/PNG/WebP/PDF, 5 MB each, 6 MB total)" error={photoError}>
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp,application/pdf"

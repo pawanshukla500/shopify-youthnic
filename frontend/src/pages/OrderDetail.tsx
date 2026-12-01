@@ -986,9 +986,9 @@ export function OrderDetail() {
                 {(order.paymentAggregator === 'GoKwik' ||
                   (order.paymentGateway || '').toLowerCase().includes('kwik') ||
                   order.paymentProvider) && (
-                  <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', marginBottom: '14px' }}>
+                  <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-lg)', padding: '14px', marginBottom: '14px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '6px' }}>
-                      <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--ink)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 650, color: 'var(--ink)' }}>
                         Payment Routing & Partner Settlement
                       </span>
                       <span className={`verified-badge ${order.paymentVerified ? 'verified' : 'unverified'}`}>
@@ -997,7 +997,7 @@ export function OrderDetail() {
                     </div>
 
                     {/* Flow Banner */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 14px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginBottom: '12px', flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <img src="/logos/gokwik-mark.png" alt="GoKwik" style={{ height: '20px', objectFit: 'contain' }} />
                         <div>
@@ -1020,7 +1020,7 @@ export function OrderDetail() {
                     {/* IDs Grid */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
                       {order.paymentProviderPaymentId && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '7px 9px' }}>
+                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
                           <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Easebuzz Payment ID</span>
                           <div
                             className="waybill-chip"
@@ -1039,7 +1039,7 @@ export function OrderDetail() {
                         </div>
                       )}
                       {order.gokwikPaymentId && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '7px 9px' }}>
+                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
                           <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>GoKwik Payment ID</span>
                           <div
                             className="waybill-chip"
@@ -1058,7 +1058,7 @@ export function OrderDetail() {
                         </div>
                       )}
                       {order.paymentReference && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '7px 9px' }}>
+                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
                           <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Customer checkout reference</span>
                           <div
                             className="waybill-chip"
@@ -1077,7 +1077,7 @@ export function OrderDetail() {
                         </div>
                       )}
                       {order.paymentAuthorizationKey && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '7px 9px' }}>
+                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
                           <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Authorization Key</span>
                           <div
                             className="waybill-chip"
@@ -1204,7 +1204,7 @@ export function OrderDetail() {
                 )}
                 {isCodOrder && !isRefundedOrder && (
                   <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px dashed var(--line)', display: 'flex', flexDirection: 'column', gap: '7px' }}>
-                    <div style={{ background: 'var(--tone-warning-bg)', border: '1px solid var(--tone-warning-border)', borderRadius: '6px', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-warning-fg)' }}>
+                    <div style={{ background: 'var(--tone-warning-bg)', border: '1px solid var(--tone-warning-border)', borderRadius: 'var(--radius-sm)', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-warning-fg)' }}>
                       <strong>COD Order:</strong> Refunds cannot be processed via Shopify online gateway. Send money manually via UPI/Bank transfer and log it in the Financial Audit panel below with payment proof (UTR / screenshot).
                     </div>
                   </div>
@@ -1233,7 +1233,7 @@ export function OrderDetail() {
             title={
               isVelocityCourier(order.shipment?.courier, order.shipment?.waybillNumber) ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '22px', height: '22px', borderRadius: '5px', background: '#7c3aed', color: '#fff', fontSize: '12px', fontWeight: 900 }}>⚡</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '22px', height: '22px', borderRadius: 'var(--radius-sm)', background: 'var(--purple)', color: '#ffffff', fontSize: '12px', fontWeight: 900 }}>⚡</span>
                   <span style={{ fontWeight: 700 }}>Velocity Aggregator Logistics</span>
                 </span>
               ) : order.shipment?.courier?.toLowerCase() === 'delhivery' ? (
@@ -1266,7 +1266,7 @@ export function OrderDetail() {
                     disabled={isFetchingExternalAwb}
                     loading={isFetchingExternalAwb}
                     title="Check if order was manifested in Delhivery ONE panel or fulfilled in OMS Guru and retrieve AWB"
-                    style={{ height: '28px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--tone-purple-fg)', borderColor: 'var(--tone-purple-border)' }}
+                    style={{ height: '28px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                   >
                     <Icon name="zap" size={12} />
                     <span>{isFetchingExternalAwb ? 'Checking…' : 'Get External AWB'}</span>
@@ -1481,7 +1481,7 @@ export function OrderDetail() {
               </div>
 
               {(order.shipment.epodStoragePath || order.shipment.epodReceivedBy) && (
-                <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: '8px', padding: '10px 14px', marginTop: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginTop: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--tone-success-fg)' }}>
                     <Icon name="check" size={16} />
                     <div>
@@ -1502,7 +1502,7 @@ export function OrderDetail() {
               )}
 
               {showEditDetails && order.shipment?.waybillNumber && (
-                <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: '8px', padding: '12px', marginTop: '10px', display: 'grid', gap: '8px' }}>
+                <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px', marginTop: '10px', display: 'grid', gap: '8px' }}>
                   <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
                     {isVelocityCourier(order.shipment?.courier, order.shipment?.waybillNumber)
                       ? 'Pushes corrected details to Velocity Shipping Network (Edit Order API).'
@@ -1604,7 +1604,7 @@ export function OrderDetail() {
               }
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: '7px', padding: '10px 12px' }}>
+              <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                   <span className="detail-label">Delivery track record</span>
                   <span style={{ fontSize: '12px', fontWeight: 800, color: (order.deliverOrderCount || 0) >= 2 ? 'var(--tone-success-fg)' : 'var(--tone-warning-fg)' }}>
@@ -1622,11 +1622,11 @@ export function OrderDetail() {
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '8px 10px' }}>
+                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '8px 10px' }}>
                   <span className="detail-label">Payment Mode</span>
                   <strong style={{ fontSize: '12px', color: 'var(--ink)' }}>{order.paymentMethod || 'Prepaid'}</strong>
                 </div>
-                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '6px', padding: '8px 10px' }}>
+                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '8px 10px' }}>
                   <span className="detail-label">COD Confirmation</span>
                   <strong style={{ fontSize: '12px', color: isCodConf ? 'var(--tone-success-fg)' : 'var(--muted)' }}>
                     {isCodConf ? '✓ Confirmed' : order.paymentMethod === 'COD' ? 'Pending' : 'N/A (Prepaid)'}
@@ -1733,7 +1733,7 @@ export function OrderDetail() {
             </button>
             <Icon name="pin" size={16} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <strong style={{ fontSize: '12.5px', color: 'var(--ink)' }}>{order.customerAddress}</strong>
+              <strong style={{ fontSize: '13px', color: 'var(--ink)' }}>{order.customerAddress}</strong>
               <span style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '3px', display: 'block' }}>
                 {order.customerCity}, {order.customerState} — <strong className="mono">{order.customerPincode}</strong>
               </span>
@@ -1830,7 +1830,7 @@ export function OrderDetail() {
               </div>
             )}
 
-            <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: '8px', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-success-fg)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: 'var(--radius-md)', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-success-fg)', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Icon name="check" size={16} />
               <span>Shopify order will be marked cancelled and tagged with CANCELLED.</span>
             </div>
@@ -1978,7 +1978,7 @@ export function OrderDetail() {
             </div>
 
             {order.shipment && (
-              <div style={{ background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', color: 'var(--tone-danger-fg)', borderRadius: '8px', padding: '12px', fontSize: '12px' }}>
+              <div style={{ background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', color: 'var(--tone-danger-fg)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
                   <span style={{ fontWeight: 700 }}>
                     Courier Status: {order.shipment.courier || 'Delhivery'} (AWB: {order.shipment.waybillNumber})
@@ -1999,9 +1999,9 @@ export function OrderDetail() {
                 <label
                   style={{
                     flex: 1,
-                    border: ndrActionType === 'RE-ATTEMPT' ? '2px solid #2563eb' : '1px solid var(--border-strong)',
+                    border: ndrActionType === 'RE-ATTEMPT' ? '2px solid var(--blue)' : '1px solid var(--border-strong)',
                     background: ndrActionType === 'RE-ATTEMPT' ? 'var(--tone-info-bg)' : 'var(--panel)',
-                    borderRadius: '8px',
+                    borderRadius: 'var(--radius-md)',
                     padding: '12px',
                     cursor: 'pointer',
                   }}
@@ -2024,9 +2024,9 @@ export function OrderDetail() {
                 <label
                   style={{
                     flex: 1,
-                    border: ndrActionType === 'RTO' ? '2px solid #dc2626' : '1px solid var(--border-strong)',
+                    border: ndrActionType === 'RTO' ? '2px solid var(--red)' : '1px solid var(--border-strong)',
                     background: ndrActionType === 'RTO' ? 'var(--tone-danger-bg)' : 'var(--panel)',
-                    borderRadius: '8px',
+                    borderRadius: 'var(--radius-md)',
                     padding: '12px',
                     cursor: 'pointer',
                   }}
@@ -2073,10 +2073,10 @@ export function OrderDetail() {
               type="button"
               className="modal-btn-primary"
               style={{
-                background: ndrActionType === 'RE-ATTEMPT' ? '#2563eb' : '#dc2626',
+                background: ndrActionType === 'RE-ATTEMPT' ? 'var(--blue)' : 'var(--red)',
                 color: 'var(--panel)',
                 border: 'none',
-                borderRadius: '6px',
+                borderRadius: 'var(--radius-sm)',
                 padding: '8px 16px',
                 fontWeight: 700,
                 cursor: 'pointer',
@@ -2158,7 +2158,7 @@ export function OrderDetail() {
                 />
               </FormField>
             ) : (
-              <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: '8px', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary)' }}>
+              <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary)' }}>
                 <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: '4px' }}>
                   ℹ️ Template Preview
                 </strong>
@@ -2190,7 +2190,7 @@ export function OrderDetail() {
               </div>
             )}
 
-            <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: '8px', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-success-fg)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: 'var(--radius-md)', padding: '10px 12px', fontSize: '12px', color: 'var(--tone-success-fg)', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Icon name="check" size={16} />
               <span>Sent via KwikEngage Official WhatsApp Cloud & synced with OMS Notification history.</span>
             </div>
@@ -2407,7 +2407,7 @@ export function OrderDetail() {
               />
             </FormField>
 
-            <div style={{ background: 'var(--line-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', borderRadius: '8px', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary, #64748b)' }}>
+            <div style={{ background: 'var(--line-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary, #64748b)' }}>
               {switchCourierName.toLowerCase().includes('velocity') ? (
                 <span>⚡ Switching to <strong>Velocity</strong> automatically links tracking at <code>velocityshipping.in</code>, clears any Delhivery manifest errors, and connects live financial reconciliation.</span>
               ) : (
@@ -2628,7 +2628,7 @@ function AccountTrailPanel({
       <PanelHeading eyebrow="Financial audit" title="COD approval & refund trail" />
       <p className="panel-description">A permanent, user-attributed trail of COD approval, return creation, and refunds. Manual entries record a payout already sent; they never initiate a transfer.</p>
       {isRefunded ? (
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: '6px', color: 'var(--tone-success-fg)', fontSize: '12px', fontWeight: 600 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: 'var(--tone-success-bg)', border: '1px solid var(--tone-success-border)', borderRadius: 'var(--radius-sm)', color: 'var(--tone-success-fg)', fontSize: '12px', fontWeight: 600 }}>
           <Icon name="check" size={15} />
           Order is fully refunded (Single-refund invariant satisfied)
         </div>
@@ -2785,231 +2785,146 @@ function OrderReturnRefundOverviewCard({
   }
 
   return (
-    <div
-      className="order-return-refund-overview"
-      style={{
-        marginBottom: '18px',
-        borderRadius: '12px',
-        border: '1px solid var(--tone-info-border)',
-        background: 'var(--panel)',
-        boxShadow: 'var(--shadow-sm)',
-        overflow: 'hidden',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '14px 18px',
-          background: 'var(--tone-info-bg)',
-          borderBottom: '1px solid var(--tone-info-border)',
-          flexWrap: 'wrap',
-          gap: '8px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <div
-            style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '8px',
-              background: '#4f46e5',
-              color: '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
+    <div className="order-return-refund-overview order-return-overview">
+      <div className="order-return-overview-head">
+        <div className="order-return-overview-title">
+          <div className="order-return-overview-icon" aria-hidden="true">
             <Icon name="return" size={18} />
           </div>
           <div>
-            <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--ink)' }}>
-              Reverse Logistics & Refund Details
-            </h3>
-            <span style={{ fontSize: '12px', color: 'var(--tone-info-fg)' }}>
+            <h3>Reverse Logistics & Refund Details</h3>
+            <span>
               {returns.length === 1 ? '1 Return Record linked to this order' : `${returns.length} Return Records linked`}
             </span>
           </div>
         </div>
-        <button
-          type="button"
-          className="button button-secondary button-small"
-          onClick={onOpenReturns}
-          style={{ fontSize: '12px', fontWeight: 600 }}
-        >
+        <button type="button" className="button button-secondary button-small" onClick={onOpenReturns}>
           View in Returns Tab →
         </button>
       </div>
 
-      <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {returns.map((ret) => {
-          const isReceived = ret.returnStatus === 'RECEIVED' || ret.returnStatus === 'QC_APPROVED' || Boolean(ret.receivedAt)
-          const isRefunded = ret.refundStatus === 'PROCESSED' || ret.returnStatus === 'REFUNDED'
-          const returnedItems = ret.items || []
-          const carrier = ret.carrier || (ret.isExchange ? 'Velocity' : 'Delhivery')
+      {returns.map((ret) => {
+        const isReceived = ret.returnStatus === 'RECEIVED' || ret.returnStatus === 'QC_APPROVED' || Boolean(ret.receivedAt)
+        const isRefunded = ret.refundStatus === 'PROCESSED' || ret.returnStatus === 'REFUNDED'
+        const returnedItems = ret.items || []
+        const carrier = ret.carrier || (ret.isExchange ? 'Velocity' : 'Delhivery')
 
-          return (
-            <div
-              key={ret.id}
-              style={{
-                border: '1px solid var(--line)',
-                borderRadius: '9px',
-                padding: '14px',
-                background: 'var(--surface-elevated)',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--muted)' }}>
-                      Reverse AWB ({carrier}):
-                    </span>
-                    {ret.returnWaybillNumber ? (
-                      <a
-                        href={carrierTrackingUrl(carrier, ret.returnWaybillNumber)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mono"
-                        style={{ fontSize: '13px', fontWeight: 700, color: 'var(--tone-info-fg)', textDecoration: 'underline' }}
-                        title="Track reverse shipment with carrier"
-                      >
-                        {ret.returnWaybillNumber}
-                      </a>
-                    ) : (
-                      <span className="mono" style={{ fontSize: '12px', color: 'var(--muted)' }}>Waybill pending</span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                    Reason: <strong>{ret.returnReason || 'Customer return'}</strong>
-                    {ret.receivedAt && ` · Arrived at Surat warehouse: ${formatDate(ret.receivedAt)}`}
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span
-                    className={`tone-chip ${isCod ? 'tone-chip-warning' : 'tone-chip-success'}`}
-                  >
-                    {isCod ? 'Cash on Delivery (COD)' : `Prepaid (${order.paymentProvider || order.paymentGateway || 'Easebuzz'})`}
-                  </span>
-                  {ret.pickupIssue && ['INITIATED', 'PICKUP_SCHEDULED'].includes(ret.returnStatus) && (
-                    <Link to="/returns?tab=IN_TRANSIT" className="tone-chip tone-chip-danger" title={`${ret.pickupIssue}. Fix it on the Returns page.`}>
-                      Pickup Issue
-                    </Link>
+        return (
+          <div key={ret.id} className="order-return-record">
+            <div className="order-return-record-top">
+              <div className="order-return-record-id">
+                <div className="order-return-awb-row">
+                  <span className="order-return-label">Reverse AWB ({carrier}):</span>
+                  {ret.returnWaybillNumber ? (
+                    <a
+                      href={carrierTrackingUrl(carrier, ret.returnWaybillNumber)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mono order-return-awb"
+                      title="Track reverse shipment with carrier"
+                    >
+                      {ret.returnWaybillNumber}
+                    </a>
+                  ) : (
+                    <span className="mono order-return-meta">Waybill pending</span>
                   )}
-                  <StatusBadge status={ret.returnStatus} />
+                </div>
+                <div className="order-return-meta">
+                  Reason: <strong>{ret.returnReason || 'Customer return'}</strong>
+                  {ret.receivedAt && ` · Arrived at Surat warehouse: ${formatDate(ret.receivedAt)}`}
                 </div>
               </div>
 
-              {returnedItems.length > 0 && (
-                <div style={{ marginBottom: '12px', background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: '7px', padding: '10px 12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '8px' }}>
-                    Returned Item(s)
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {returnedItems.map((item) => {
-                      const orderItem = item.orderItem || (order.items || []).find((i) => i.id === item.orderItemId)
-                      return (
-                        <div key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            {orderItem?.imageUrl && (
-                              <img
-                                src={orderItem.imageUrl}
-                                alt={orderItem.title}
-                                style={{ width: '36px', height: '36px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--line)' }}
-                              />
-                            )}
-                            <div>
-                              <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink)' }}>
-                                {orderItem?.title || 'Returned Item'}
-                              </div>
-                              <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                                SKU: <span className="mono">{orderItem?.sku || 'N/A'}</span>
-                                {orderItem?.variantTitle && ` · Size: ${orderItem.variantTitle}`}
-                              </div>
-                            </div>
+              <div className="order-return-chips">
+                <span
+                  className={`tone-chip ${isCod ? 'tone-chip-warning' : 'tone-chip-success'}`}
+                >
+                  {isCod ? 'Cash on Delivery (COD)' : `Prepaid (${order.paymentProvider || order.paymentGateway || 'Easebuzz'})`}
+                </span>
+                {ret.pickupIssue && ['INITIATED', 'PICKUP_SCHEDULED'].includes(ret.returnStatus) && (
+                  <Link to="/returns?tab=IN_TRANSIT" className="tone-chip tone-chip-danger" title={`${ret.pickupIssue}. Fix it on the Returns page.`}>
+                    Pickup Issue
+                  </Link>
+                )}
+                <StatusBadge status={ret.returnStatus} />
+              </div>
+            </div>
+
+            {returnedItems.length > 0 && (
+              <div className="order-return-items">
+                <div className="order-return-label">Returned Item(s)</div>
+                {returnedItems.map((item) => {
+                  const orderItem = item.orderItem || (order.items || []).find((i) => i.id === item.orderItemId)
+                  return (
+                    <div key={item.id} className="order-return-item">
+                      <div className="order-return-item-main">
+                        {orderItem?.imageUrl && (
+                          <img src={orderItem.imageUrl} alt={orderItem.title} />
+                        )}
+                        <div>
+                          <div className="order-return-item-title">
+                            {orderItem?.title || 'Returned Item'}
                           </div>
-                          <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink)' }}>
-                              {item.quantity} pc{item.quantity > 1 ? 's' : ''}
-                            </div>
-                            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                              {orderItem?.price ? formatMoney(orderItem.price, order.currency) : ''}
-                            </div>
+                          <div className="order-return-meta">
+                            SKU: <span className="mono">{orderItem?.sku || 'N/A'}</span>
+                            {orderItem?.variantTitle && ` · Size: ${orderItem.variantTitle}`}
                           </div>
                         </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {isRefunded ? (
-                <RefundDetailsCard order={order} returnRecord={ret} />
-              ) : (
-                <div
-                  style={{
-                    background: isReceived ? 'var(--tone-warning-bg)' : 'var(--panel)',
-                    border: `1px solid ${isReceived ? 'var(--tone-warning-border)' : 'var(--line)'}`,
-                    borderRadius: '8px',
-                    padding: '12px 14px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-                    <div>
-                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: isReceived ? 'var(--tone-warning-fg)' : 'var(--ink-secondary)' }}>
-                        {isReceived ? 'Return Received at Warehouse · Refund Pending' : 'Return in Transit'}
                       </div>
-                      <div style={{ fontSize: '12px', color: isReceived ? 'var(--tone-warning-fg)' : 'var(--muted)', marginTop: '2px' }}>
-                        {isCod
-                          ? 'Cash on Delivery order: Collect customer bank/UPI details and transfer refund manually.'
-                          : 'Prepaid order: When QC passes, refund is processed automatically via Shopify to customer’s original payment method.'}
+                      <div className="order-return-item-qty">
+                        <strong>
+                          {item.quantity} pc{item.quantity > 1 ? 's' : ''}
+                        </strong>
+                        <span className="order-return-meta">
+                          {orderItem?.price ? formatMoney(orderItem.price, order.currency) : ''}
+                        </span>
                       </div>
                     </div>
+                  )
+                })}
+              </div>
+            )}
 
-                    {!isReceived && <PickupActionButtons item={ret} orderName={order.shopifyOrderName} />}
-
-                    {isReceived && (
-                      <div>
-                        {isCod ? (
-                          <button
-                            type="button"
-                            className="button button-secondary"
-                            onClick={onOpenPayments}
-                            style={{ fontSize: '12px', padding: '6px 12px' }}
-                          >
-                            Record Manual Bank Transfer
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            disabled={processingId === ret.id}
-                            onClick={() => handleProcessRefund(ret)}
-                            style={{
-                              fontSize: '12px',
-                              padding: '6px 14px',
-                              background: 'var(--emerald-solid)',
-                              borderColor: 'var(--emerald-solid)',
-                              color: '#ffffff',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {processingId === ret.id ? 'Processing Refund…' : 'Approve QC & Issue Shopify Refund'}
-                          </button>
-                        )}
-                      </div>
-                    )}
+            {isRefunded ? (
+              <RefundDetailsCard order={order} returnRecord={ret} />
+            ) : (
+              <div className={`order-return-status ${isReceived ? 'is-received' : ''}`}>
+                <div>
+                  <div className="order-return-status-title">
+                    {isReceived ? 'Return Received at Warehouse · Refund Pending' : 'Return in Transit'}
+                  </div>
+                  <div className="order-return-status-desc">
+                    {isCod
+                      ? 'Cash on Delivery order: Collect customer bank/UPI details and transfer refund manually.'
+                      : 'Prepaid order: When QC passes, refund is processed automatically via Shopify to customer’s original payment method.'}
                   </div>
                 </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
+
+                {!isReceived && <PickupActionButtons item={ret} orderName={order.shopifyOrderName} />}
+
+                {isReceived && (
+                  <div>
+                    {isCod ? (
+                      <button type="button" className="button button-secondary button-small" onClick={onOpenPayments}>
+                        Record Manual Bank Transfer
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button button-primary button-small"
+                        disabled={processingId === ret.id}
+                        onClick={() => handleProcessRefund(ret)}
+                      >
+                        {processingId === ret.id ? 'Processing Refund…' : 'Approve QC & Issue Shopify Refund'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -3082,7 +2997,7 @@ function ReturnForm({
       />
 
       {allReturns.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: !active && availableItems.length ? '20px' : 0 }}>
+        <div className={`order-return-records ${!active && availableItems.length ? 'has-form' : ''}`}>
           {allReturns.map((ret) =>
             ret.isExchange ? (
               <ActiveExchangeCard key={ret.id} record={ret} orderName={order.shopifyOrderName} />
@@ -3094,13 +3009,13 @@ function ReturnForm({
       )}
 
       {active ? null : availableItems.length > 0 ? (
-        <div style={{ borderTop: allReturns.length ? '1px solid var(--line)' : 'none', paddingTop: allReturns.length ? '18px' : 0 }}>
+        <div className={allReturns.length ? 'order-return-new has-records' : 'order-return-new'}>
           {allReturns.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-              <h4 style={{ margin: 0, fontSize: '13.5px', fontWeight: 700, color: 'var(--ink)' }}>
+            <div className="order-return-new-head">
+              <h4>
                 Initiate Return for Remaining Item(s)
               </h4>
-              <span style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
+              <span>
                 {availableItems.length} item{availableItems.length > 1 ? 's' : ''} available to return
               </span>
             </div>
@@ -3110,15 +3025,14 @@ function ReturnForm({
             This opens a Shopify return on the order and books the reverse pickup the way Delhivery ONE “Initiate Return” does: same sale order id, the delivered forward AWB as the reference, and the return location set to the Surat warehouse. Delhivery assigns the reverse waybill. Pickup and transit update from carrier scans.
           </p>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', padding: '12px 14px', background: 'var(--tone-purple-bg)', borderRadius: '8px', border: '1px solid var(--tone-purple-border)' }}>
+          <div className="order-exchange-callout">
             <div>
-              <strong style={{ color: 'var(--tone-purple-fg)', fontSize: '13px' }}>Customer wants to change size?</strong>
-              <p style={{ margin: 0, fontSize: '12px', color: 'var(--tone-purple-fg)' }}>Schedule reverse pickup of old size & dispatch replacement size via Velocity.</p>
+              <strong>Customer wants to change size?</strong>
+              <p>Schedule reverse pickup of old size & dispatch replacement size via Velocity.</p>
             </div>
             <button
               type="button"
-              className="button button-primary"
-              style={{ background: '#7c3aed', borderColor: '#6d28d9', fontSize: '12px', padding: '6px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              className="button button-secondary button-small"
               onClick={() => onOpenExchange?.()}
             >
               <Icon name="refresh" size={14} />
@@ -3230,7 +3144,7 @@ function ReturnForm({
           </button>
 
           {!linkExisting ? (
-            <div className="reverse-partner-select" style={{ marginTop: '12px', marginBottom: '14px' }}>
+            <div className="reverse-partner-select">
               <FormField label="Reverse Logistics Partner">
                 <select value={carrier} onChange={(event) => setCarrier(event.target.value)}>
                   <option value="Velocity">Velocity (Primary Aggregator · Recommended)</option>
@@ -3265,7 +3179,7 @@ function ReturnForm({
           {!delivered ? <p className="field-hint">Available once the forward shipment is delivered.</p> : null}
         </div>
       ) : allReturns.length > 0 ? (
-        <div style={{ padding: '12px 14px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: '8px', fontSize: '12.5px', color: 'var(--ink-secondary)' }}>
+        <div className="order-return-done">
           ✓ All eligible items from this order have been returned and processed.
         </div>
       ) : null}
@@ -3332,24 +3246,24 @@ function ActiveReturnCard({ record, order }: { record: ReturnRecord; order?: Ord
   }
 
   return (
-    <div className="active-return-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
-        <div>
+    <div className="active-return-card">
+      <div className="order-return-record-top">
+        <div className="order-return-record-id">
           <span className="eyebrow">{isRefunded ? "Return Settled & Refunded" : "Reverse in progress"}</span>
-          <strong className="mono" style={{ fontSize: '14px' }}>{record.returnWaybillNumber || 'Waybill pending'}</strong>
-          <p style={{ margin: '4px 0', fontSize: '12px' }}>
+          <strong className="mono order-return-awb-strong">{record.returnWaybillNumber || 'Waybill pending'}</strong>
+          <p className="order-return-meta">
             {record.pickupAutomatic
               ? `Customer pickup was scheduled by ${record.carrier || 'the carrier'}. Status follows carrier scans.`
               : 'This return is linked to an existing waybill.'}
             {record.forwardWaybill ? ` Forward AWB ${record.forwardWaybill}.` : ''}
             {record.shopifyReturnId ? ` Shopify return ${record.shopifyReturnId.split('/').pop()}.` : ''}
           </p>
-          <p className="cell-muted" style={{ margin: 0, fontSize: '12px' }}>
+          <p className="order-return-meta">
             Reason: <strong>{record.returnReason}</strong>
             {record.receivedAt && ` · Received at warehouse: ${formatDate(record.receivedAt)}`}
           </p>
           {editable ? (
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' }}>
+            <div className="order-return-reason-edit">
               <select value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Update return reason">
                 {(RETURN_REASONS.includes(record.returnReason) ? RETURN_REASONS : [record.returnReason, ...RETURN_REASONS]).map((preset) => (
                   <option key={preset} value={preset}>{preset}</option>
@@ -3361,57 +3275,45 @@ function ActiveReturnCard({ record, order }: { record: ReturnRecord; order?: Ord
             </div>
           ) : null}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+        <div className="order-return-chips is-stacked">
           <StatusBadge status={record.returnStatus} />
-          {record.trackingStatus ? <span className="cell-muted" style={{ fontSize: '12px' }}>{record.trackingStatus}{record.trackingLocation ? ` · ${record.trackingLocation}` : ''}</span> : null}
+          {record.trackingStatus ? <span className="order-return-meta">{record.trackingStatus}{record.trackingLocation ? ` · ${record.trackingLocation}` : ''}</span> : null}
         </div>
       </div>
 
       {returnedItems.length > 0 && (
-        <div style={{ background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: '6px', padding: '10px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: '6px' }}>
+        <div className="order-return-items">
+          <div className="order-return-label">
             Returned Items ({returnedItems.length})
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {returnedItems.map((item) => {
-              const orderItem = item.orderItem || (order?.items || []).find((i) => i.id === item.orderItemId)
-              return (
-                <div key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {orderItem?.imageUrl && (
-                      <img src={orderItem.imageUrl} alt="" style={{ width: '28px', height: '28px', objectFit: 'cover', borderRadius: '4px' }} />
-                    )}
-                    <span>{orderItem?.title || 'Returned Item'} {orderItem?.variantTitle && `(${orderItem.variantTitle})`}</span>
-                  </div>
-                  <span className="mono" style={{ fontWeight: 600 }}>{item.quantity} pc{item.quantity > 1 ? 's' : ''}</span>
+          {returnedItems.map((item) => {
+            const orderItem = item.orderItem || (order?.items || []).find((i) => i.id === item.orderItemId)
+            return (
+              <div key={item.id} className="order-return-item">
+                <div className="order-return-item-main">
+                  {orderItem?.imageUrl && (
+                    <img src={orderItem.imageUrl} alt="" />
+                  )}
+                  <span className="order-return-item-title">{orderItem?.title || 'Returned Item'} {orderItem?.variantTitle && `(${orderItem.variantTitle})`}</span>
                 </div>
-              )
-            })}
-          </div>
+                <strong className="mono order-return-item-qty">{item.quantity} pc{item.quantity > 1 ? 's' : ''}</strong>
+              </div>
+            )
+          })}
         </div>
       )}
 
       {isRefunded && order ? (
         <RefundDetailsCard order={order} returnRecord={record} compact />
       ) : (
-        <div style={{
-          background: isRefunded ? 'var(--tone-success-bg)' : isReceived ? 'var(--tone-warning-bg)' : 'var(--surface-elevated)',
-          border: `1px solid ${isRefunded ? 'var(--tone-success-border)' : isReceived ? 'var(--tone-warning-border)' : 'var(--line)'}`,
-          borderRadius: '6px',
-          padding: '10px 12px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '8px',
-        }}>
+        <div className={`order-return-status ${isRefunded ? 'is-refunded' : isReceived ? 'is-received' : ''}`}>
           {isRefunded ? (
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--tone-success-fg)', fontWeight: 700, fontSize: '12.5px' }}>
+              <div className="order-return-status-title">
                 <Icon name="check" size={15} />
                 <span>Refund Processed: {formatMoney(record.refundAmount || 0)}</span>
               </div>
-              <div style={{ fontSize: '12px', color: 'var(--tone-success-fg)', marginTop: '2px' }}>
+              <div className="order-return-status-desc">
                 {record.refundRrn && <span>RRN: <strong className="mono">{record.refundRrn}</strong> · </span>}
                 {record.refundArn && <span>ARN: <strong className="mono">{record.refundArn}</strong> · </span>}
                 {record.shopifyRefundId && <span>Shopify Refund ID: <strong className="mono">{record.shopifyRefundId}</strong> · </span>}
@@ -3421,10 +3323,10 @@ function ActiveReturnCard({ record, order }: { record: ReturnRecord; order?: Ord
           ) : (
             <>
               <div>
-                <div style={{ fontSize: '12px', fontWeight: 700, color: isReceived ? 'var(--tone-warning-fg)' : 'var(--ink-secondary)' }}>
+                <div className="order-return-status-title">
                   {isReceived ? 'Return Received at Warehouse · Refund Pending' : 'Return in Transit'}
                 </div>
-                <div style={{ fontSize: '12px', color: isReceived ? 'var(--tone-warning-fg)' : 'var(--muted)' }}>
+                <div className="order-return-status-desc">
                   {isCod
                     ? 'COD Order: Transfer refund manually to customer UPI/Bank.'
                     : 'Prepaid Order: Automatic refund will credit customer payment source.'}
@@ -3434,10 +3336,9 @@ function ActiveReturnCard({ record, order }: { record: ReturnRecord; order?: Ord
               {isReceived && !isCod && (
                 <button
                   type="button"
-                  className="button button-primary"
+                  className="button button-primary button-small"
                   disabled={refunding}
                   onClick={handleProcessRefund}
-                  style={{ fontSize: '12px', padding: '5px 12px', background: 'var(--emerald-solid)', borderColor: 'var(--emerald-solid)', color: '#ffffff', cursor: 'pointer' }}
                 >
                   {refunding ? 'Refunding…' : 'Approve QC & Issue Refund'}
                 </button>
@@ -3625,14 +3526,14 @@ function ExchangeModal({
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Exchange Mode Switcher */}
-          <div style={{ display: 'flex', gap: '6px', padding: '4px', background: 'var(--surface-elevated)', borderRadius: '8px', border: '1px solid var(--line)' }}>
+          <div style={{ display: 'flex', gap: '6px', padding: '4px', background: 'var(--surface-elevated)', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)' }}>
             <button
               type="button"
               onClick={() => setExchangeType('SIZE')}
               style={{
                 flex: 1,
                 padding: '8px 12px',
-                borderRadius: '6px',
+                borderRadius: 'var(--radius-sm)',
                 border: 'none',
                 fontSize: '13px',
                 fontWeight: 600,
@@ -3651,7 +3552,7 @@ function ExchangeModal({
               style={{
                 flex: 1,
                 padding: '8px 12px',
-                borderRadius: '6px',
+                borderRadius: 'var(--radius-sm)',
                 border: 'none',
                 fontSize: '13px',
                 fontWeight: 600,
@@ -3667,7 +3568,7 @@ function ExchangeModal({
           </div>
 
           {!isDelivered && (
-            <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'var(--tone-warning-bg)', border: '1px solid var(--tone-warning-border)', color: 'var(--tone-warning-fg)', fontSize: '12.5px', lineHeight: 1.4 }}>
+            <div style={{ padding: '10px 14px', borderRadius: 'var(--radius-md)', background: 'var(--tone-warning-bg)', border: '1px solid var(--tone-warning-border)', color: 'var(--tone-warning-fg)', fontSize: '13px', lineHeight: 1.4 }}>
               <strong>Notice:</strong> Order status is currently <strong>{order.status}</strong>. Logistics courier exchange requires the parcel to be delivered to the customer first.
             </div>
           )}
@@ -3713,7 +3614,7 @@ function ExchangeModal({
                           padding: '6px 14px',
                           fontSize: '13px',
                           fontWeight: 600,
-                          ...(isSelected ? { background: '#7c3aed', borderColor: '#7c3aed' } : {}),
+                          ...(isSelected ? { background: 'var(--purple)', borderColor: 'var(--purple)' } : {}),
                           ...(isCurrent ? { opacity: 0.6 } : {})
                         }}
                         title={isCurrent ? 'Current size on order' : `Switch to size ${v.title}`}
@@ -3738,16 +3639,16 @@ function ExchangeModal({
                   padding: '10px 14px',
                   background: 'var(--tone-purple-bg)',
                   border: '1px solid var(--tone-purple-border)',
-                  borderRadius: '8px',
+                  borderRadius: 'var(--radius-md)',
                   gap: '12px'
                 }}>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span className="mono" style={{ background: '#7c3aed', color: '#fff', padding: '2px 8px', borderRadius: '4px', fontSize: '12px', fontWeight: 700 }}>
+                      <span className="mono" style={{ background: 'var(--purple)', color: '#ffffff', padding: '2px 8px', borderRadius: 'var(--radius-sm)', fontSize: '12px', fontWeight: 700 }}>
                         {selectedSkuOption.sku}
                       </span>
                       {selectedSkuOption.price ? (
-                        <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--tone-success-fg)' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--tone-success-fg)' }}>
                           ₹{selectedSkuOption.price}
                         </span>
                       ) : null}
@@ -3755,7 +3656,7 @@ function ExchangeModal({
                         <span style={{
                           fontSize: '12px',
                           padding: '1px 6px',
-                          borderRadius: '4px',
+                          borderRadius: 'var(--radius-sm)',
                           background: selectedSkuOption.inventoryQuantity > 0 ? 'var(--tone-success-bg)' : 'var(--tone-danger-bg)',
                           color: selectedSkuOption.inventoryQuantity > 0 ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)',
                           fontWeight: 600
@@ -3816,7 +3717,7 @@ function ExchangeModal({
                       right: 0,
                       zIndex: 50,
                       background: 'var(--panel)',
-                      borderRadius: '8px',
+                      borderRadius: 'var(--radius-md)',
                       border: '1px solid var(--border-strong)',
                       boxShadow: 'var(--shadow-lg)',
                       maxHeight: '260px',
@@ -3824,7 +3725,7 @@ function ExchangeModal({
                       marginTop: '4px',
                     }}>
                       {skuResults.length === 0 ? (
-                        <div style={{ padding: '12px 14px', fontSize: '12.5px', color: 'var(--muted)', textAlign: 'center' }}>
+                        <div style={{ padding: '12px 14px', fontSize: '13px', color: 'var(--muted)', textAlign: 'center' }}>
                           {loadingSkus ? 'Searching product listings…' : skuQuery.trim().length < 2 ? 'Type at least 2 characters…' : 'No matching SKUs found in listings.'}
                         </div>
                       ) : (
@@ -3858,7 +3759,7 @@ function ExchangeModal({
                           >
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span className="mono" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)', padding: '1px 6px', borderRadius: '4px', fontSize: '12px', fontWeight: 700 }}>
+                                <span className="mono" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)', padding: '1px 6px', borderRadius: 'var(--radius-sm)', fontSize: '12px', fontWeight: 700 }}>
                                   {item.sku}
                                 </span>
                                 {item.variantTitle && item.variantTitle !== 'Default Title' && (
@@ -3867,7 +3768,7 @@ function ExchangeModal({
                                   </span>
                                 )}
                               </div>
-                              <div style={{ fontSize: '12.5px', color: 'var(--ink)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <div style={{ fontSize: '13px', color: 'var(--ink)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {item.title}
                               </div>
                             </div>
@@ -3940,7 +3841,7 @@ function ExchangeModal({
             </FormField>
           </div>
 
-          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', fontSize: '12px', color: 'var(--muted)', lineHeight: 1.5 }}>
+          <div style={{ padding: '10px 14px', borderRadius: 'var(--radius-md)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', fontSize: '12px', color: 'var(--muted)', lineHeight: 1.5 }}>
             <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: '2px' }}>How this exchange works:</strong>
             1. <strong>Reverse Leg:</strong> {carrier} books a doorstep pickup from the customer to Surat Warehouse.<br />
             2. <strong>Forward Leg:</strong> {dispatchMode === 'IMMEDIATE' ? (isSkuExchange ? 'Replacement SKU parcel will be manifested immediately with a fresh shipping label.' : 'Replacement size will be manifested immediately with a fresh shipping label.') : 'Replacement will be dispatched once courier scans the return parcel.'}<br />
@@ -3972,22 +3873,22 @@ function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; order
   const exchangeOrderName = `${(orderName || '').replace('#', '')}-EX-FWD`
   const isSkuExchange = record.exchangeType === 'SKU'
   return (
-    <div className="active-return-card" style={{ borderLeft: '4px solid var(--tone-purple-fg)' }}>
+    <div className="active-return-card is-exchange">
       <div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+        <div className="order-return-chips">
           <span className="tone-chip tone-chip-purple">
             {isSkuExchange ? 'SKU Exchange in Progress' : 'Size Exchange in Progress'}
           </span>
           {record.exchangeTitle && (
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink-secondary)' }}>
+            <span className="order-return-meta">
               Replacement: <strong>{record.exchangeTitle}</strong> {record.exchangeSku ? `(${record.exchangeSku})` : ''}
             </span>
           )}
         </div>
 
-        <div className="split-layout-2" style={{ gap: '16px', marginTop: '10px', padding: '10px 14px', background: 'var(--surface-elevated)', borderRadius: '8px', border: '1px solid var(--line)' }}>
+        <div className="split-layout-2 order-exchange-legs">
           <div>
-            <div style={{ fontSize: '12px', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 600 }}>1. Reverse Pickup (Old Item)</div>
+            <div className="order-return-label">1. Reverse Pickup (Old Item)</div>
             <div style={{ marginTop: '4px' }}>
               <strong className="mono" style={{ fontSize: '13px', color: 'var(--ink)' }}>{record.returnWaybillNumber || 'Pending AWB'}</strong>
               <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '2px' }}>
@@ -4009,7 +3910,7 @@ function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; order
           </div>
 
           <div>
-            <div style={{ fontSize: '12px', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 600 }}>2. Forward Dispatch (Replacement)</div>
+            <div className="order-return-label">2. Forward Dispatch (Replacement)</div>
             <div style={{ marginTop: '4px' }}>
               <strong className="mono" style={{ fontSize: '13px', color: 'var(--ink)' }}>{record.exchangeForwardAwb || (record.exchangeDispatchMode === 'ON_PICKUP' ? 'Dispatches on Pickup' : 'Pending')}</strong>
               <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '2px' }}>

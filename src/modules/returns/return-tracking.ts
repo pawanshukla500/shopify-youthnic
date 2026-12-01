@@ -137,7 +137,9 @@ export const PRE_PICKUP_STATUSES = ['INITIATED', 'PICKUP_SCHEDULED'];
  * exception. A plain "rescheduled" is not a failure: our own Reschedule button
  * produces one.
  */
-export function isPickupFailureScan(status: string, remarks?: string | null): boolean {
+export function isPickupFailureScan(status: string, remarks?: string | null, statusType?: string | null): boolean {
+  // Delhivery reverse: a PP (pre-pickup) scan with status "Pending" follows a failed attempt.
+  if ((statusType || '').toUpperCase() === 'PP' && /^pending$/i.test((status || '').trim())) return true;
   const text = `${status || ''} ${remarks || ''}`.toLowerCase().replace(/[_-]+/g, ' ');
   return /pick ?up (failed|failure|exception|attempt(ed)? failed|not (done|completed|possible|attempted)|cancell?ed)|not picked|failed pick ?up|customer (not available|unavailable|refused|not reachable|denied)|address (incorrect|incomplete|not found|issue)|entry restricted|refused to hand ?over/.test(text);
 }
@@ -246,7 +248,7 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
   const pickupFailed =
     stillPrePickup &&
     !record.pickupIssue &&
-    isPickupFailureScan(scan.status, scan.remarks) &&
+    isPickupFailureScan(scan.status, scan.remarks, scan.statusType) &&
     (!record.pickupScheduledAt || scannedAt > record.pickupScheduledAt);
   const pickupIssueCleared = Boolean(record.pickupIssue) && !stillPrePickup;
   const orderStatus = advance && next ? orderStatusForReturn(next, record.order.status, hasActiveReplacement) : null;

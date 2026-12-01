@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import firebaseService from '../modules/firebase/firebase.service';
 import logger from '../utils/logger';
+import { redactLoggedUrl } from '../modules/returns/portal-link';
 
 export interface AuthenticatedUser {
   uid: string;
@@ -79,7 +80,7 @@ export async function requireAuth(
   } catch (error: any) {
     logger.warn('Firebase token authentication rejected', {
       error: error.message,
-      path: req.originalUrl,
+      path: redactLoggedUrl(req.originalUrl),
       ip: req.ip,
     });
 

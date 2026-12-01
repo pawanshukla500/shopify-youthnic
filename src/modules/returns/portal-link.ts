@@ -30,6 +30,13 @@ export function verifyPortalToken(token: string, now = Date.now(), secret = conf
   return Number(match[1]);
 }
 
+/** Mask ?secret=/?token=/?auth= values and portal link tokens before a URL is logged. */
+export function redactLoggedUrl(value: unknown): string {
+  return String(value || '')
+    .replace(/([?&](?:secret|token|auth)=)[^&]*/gi, '$1[REDACTED]')
+    .replace(/(\/r\/|\/api\/portal\/returns\/)[^/?#\s"]+/g, '$1[REDACTED]');
+}
+
 /** Portal URL for a return, or null when RETURN_PORTAL_SECRET is not set. */
 export function returnPortalLink(returnId: number): string | null {
   const token = signPortalToken(returnId);

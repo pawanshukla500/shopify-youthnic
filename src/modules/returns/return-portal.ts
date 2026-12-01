@@ -167,16 +167,21 @@ async function loadByToken(token: string): Promise<PortalRecord> {
 
 /** Last 4 digits of the order phone. Wrong tries count towards a lock. */
 async function checkPhoneDigits(r: PortalRecord, digits: unknown): Promise<void> {
-  if (r.portalFailedAttempts >= PORTAL_MAX_FAILED_ATTEMPTS) {
+  // Count the attempt before comparing, atomically, so parallel requests
+  // cannot all read "under the limit" and guess more than 5 times.
+  const reserved = await prisma.return.updateMany({
+    where: { id: r.id, portalFailedAttempts: { lt: PORTAL_MAX_FAILED_ATTEMPTS } },
+    data: { portalFailedAttempts: { increment: 1 } },
+  });
+  if (!reserved.count) {
     throw new PortalError('Too many wrong attempts. Please reply to our WhatsApp message and we will help you.', 429);
   }
   const want = (r.order.customerPhone || '').replace(/\D/g, '').slice(-4);
   const given = String(digits ?? '').replace(/\D/g, '');
   if (want.length !== 4 || given.length !== 4 || !timingSafeEqual(Buffer.from(given), Buffer.from(want))) {
-    await prisma.return.update({ where: { id: r.id }, data: { portalFailedAttempts: { increment: 1 } } });
     throw new PortalError('The last 4 digits do not match the phone number on this order.', 403);
   }
-  if (r.portalFailedAttempts) await prisma.return.update({ where: { id: r.id }, data: { portalFailedAttempts: 0 } });
+  await prisma.return.update({ where: { id: r.id }, data: { portalFailedAttempts: 0 } });
 }
 
 export async function getPortalView(token: string) {

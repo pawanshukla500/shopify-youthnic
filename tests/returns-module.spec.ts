@@ -71,6 +71,9 @@ describe('pickup issue detection', () => {
     expect(isPickupFailureScan('Out for Pickup')).toBe(false);
     // Our own Reschedule button produces this; it must not re-flag the issue.
     expect(isPickupFailureScan('Pickup Rescheduled')).toBe(false);
+    // Delhivery reverse PP "Pending" follows a failed attempt; other "Pending" scans are not failures.
+    expect(isPickupFailureScan('Pending', null, 'PP')).toBe(true);
+    expect(isPickupFailureScan('Pending', null, 'UD')).toBe(false);
   });
 
   const base = { returnStatus: 'PICKUP_SCHEDULED', returnWaybillNumber: '3010', carrier: 'Delhivery', createdAt: hoursAgo(10) };
@@ -258,7 +261,9 @@ describe('refund guardrail', () => {
     await expect(withOrderRefundLock(1, async () => 'second')).rejects.toThrow(/already in progress/);
     release();
     await first;
-    expect(prismaStub.order.updateMany).toHaveBeenLastCalledWith({ where: { id: 1 }, data: { refundLockedAt: null } });
+    // Releases only its own claim, never a newer one taken after it went stale.
+    const claimedAt = prismaStub.order.updateMany.mock.calls[0][0].data.refundLockedAt;
+    expect(prismaStub.order.updateMany).toHaveBeenLastCalledWith({ where: { id: 1, refundLockedAt: claimedAt }, data: { refundLockedAt: null } });
   });
 });
 
@@ -318,7 +323,9 @@ describe('Returns tab segments and issue returns', () => {
     const result = await returnService.decideReturnIssue(7, { decision: 'REJECT', reason: 'Wrong item returned' }, actor);
 
     expect(result.refund).toBeNull();
-    expect(prismaStub.return.update.mock.calls[0][0].data).toMatchObject({ issueDecision: 'REJECT', returnStatus: 'QC_REJECTED', issueReason: 'Wrong item returned' });
+    const cas = prismaStub.return.updateMany.mock.calls[0][0];
+    expect(cas.where).toMatchObject({ id: 7, issueDecision: null });
+    expect(cas.data).toMatchObject({ issueDecision: 'REJECT', returnStatus: 'QC_REJECTED', issueReason: 'Wrong item returned' });
     expect(prismaStub.accountTrailEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: 'RETURN_ISSUE_DECISION' }) }));
     expect(notifyStub.notifyReturnIssueDecision).toHaveBeenCalledWith(expect.anything(), 'REJECT', 'Wrong item returned', null);
   });
@@ -334,7 +341,17 @@ describe('Returns tab segments and issue returns', () => {
     const result = await returnService.decideReturnIssue(7, { decision: 'PARTIAL_REFUND', reason: 'Torn sleeve', amount: 400 }, actor);
     expect(result.codPayoutDue).toBe(true);
     expect(processRefund).not.toHaveBeenCalled();
-    expect(prismaStub.return.update.mock.calls[0][0].data).toMatchObject({ refundAmount: 400, returnStatus: 'REFUND_PENDING' });
+    expect(prismaStub.return.updateMany.mock.calls[0][0].data).toMatchObject({ refundAmount: 400, returnStatus: 'REFUND_PENDING' });
+    processRefund.mockRestore();
+  });
+
+  it('a decision made by someone else in the meantime is not overwritten', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...scanned('REJECTED'), returnStatus: 'RECEIVED', issueDecision: 'HOLD' });
+    prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
+    const processRefund = vi.spyOn(returnService, 'processRefund');
+    await expect(returnService.decideReturnIssue(7, { decision: 'FULL_REFUND', reason: 'ok' }, actor)).rejects.toThrow(/just decided/);
+    expect(prismaStub.return.updateMany.mock.calls[0][0].where).toMatchObject({ issueDecision: 'HOLD' });
+    expect(processRefund).not.toHaveBeenCalled();
     processRefund.mockRestore();
   });
 

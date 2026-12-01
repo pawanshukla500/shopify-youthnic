@@ -25,7 +25,7 @@ vi.mock('../src/modules/notifications/notification.service', () => ({ default: n
 vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiveryStub }));
 
 import { config } from '../src/config';
-import { returnPortalLink, signPortalToken, verifyPortalToken } from '../src/modules/returns/portal-link';
+import { redactLoggedUrl, returnPortalLink, signPortalToken, verifyPortalToken } from '../src/modules/returns/portal-link';
 import {
   decryptRefundDetails,
   encryptRefundDetails,
@@ -92,6 +92,14 @@ describe('signed portal links', () => {
     expect(verifyPortalToken('7.9999999999.short', NOW)).toBeNull();
   });
 
+  it('masks link tokens and secrets before a URL is logged', () => {
+    expect(redactLoggedUrl('/r/7.1893456000.abcDEF_-123')).toBe('/r/[REDACTED]');
+    expect(redactLoggedUrl('/api/portal/returns/7.1893456000.abc/pickup')).toBe('/api/portal/returns/[REDACTED]/pickup');
+    expect(redactLoggedUrl('https://oms.example/r/7.1.abc')).toBe('https://oms.example/r/[REDACTED]');
+    expect(redactLoggedUrl('/webhooks/x?secret=abc&a=1')).toBe('/webhooks/x?secret=[REDACTED]&a=1');
+    expect(redactLoggedUrl('/returns?tab=ISSUE')).toBe('/returns?tab=ISSUE');
+  });
+
   it('sends no link when the portal secret is not configured', () => {
     config.returnPortal.secret = '';
     expect(returnPortalLink(7)).toBeNull();
@@ -131,13 +139,19 @@ describe('pickup response', () => {
   it('a wrong phone digit counts an attempt and changes nothing', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record());
     await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE', phoneLast4: '1111' })).rejects.toMatchObject({ status: 403 });
-    expect(prismaStub.return.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { portalFailedAttempts: { increment: 1 } } });
-    expect(prismaStub.return.update).toHaveBeenCalledTimes(1);
+    // The attempt is reserved atomically before comparing, so parallel guesses cannot exceed the limit.
+    expect(prismaStub.return.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, portalFailedAttempts: { lt: 5 } },
+      data: { portalFailedAttempts: { increment: 1 } },
+    });
+    expect(prismaStub.return.update).not.toHaveBeenCalled();
   });
 
   it('locks after 5 wrong attempts', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record({ portalFailedAttempts: 5 }));
+    prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
     await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE', phoneLast4: '3210' })).rejects.toMatchObject({ status: 429 });
+    expect(prismaStub.return.update).not.toHaveBeenCalled();
   });
 
   it('stores a new address and audits it without the address text', async () => {

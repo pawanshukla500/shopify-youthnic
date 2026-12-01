@@ -10,6 +10,7 @@ import webhookRoutes from './routes/webhooks';
 import delhiveryWebhookRoutes from './routes/delhivery-webhooks';
 import velocityWebhookRoutes from './routes/velocity-webhooks';
 import portalRoutes from './routes/portal';
+import { redactLoggedUrl } from './modules/returns/portal-link';
 import scheduler from './jobs/scheduler';
 import prisma from './database/prisma';
 import { normalizeLegacyShipmentCouriers } from './utils/courier';
@@ -73,13 +74,13 @@ app.use((_req, res, next) => {
 app.use(cors({ origin(origin, cb) { const allowed = new Set([config.appBaseUrl, 'http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'].map((o) => o.replace(/\/$/, ''))); return cb(null, !origin || allowed.has(origin.replace(/\/$/, ''))); } })); // first-party only: SPA is same-origin (Vite proxies in dev); no-Origin callers (webhooks/curl) pass
 
 // Logging. Same as morgan's "combined" format, but a webhook secret passed as
-// ?secret= is masked so it never lands in the log files.
-morgan.token('safe-url', (req: any) =>
-  String(req.originalUrl || req.url || '').replace(/([?&](?:secret|token|auth)=)[^&]*/gi, '$1[REDACTED]')
-);
+// ?secret= and customer return-portal link tokens (/r/<token>,
+// /api/portal/returns/<token>) are masked so they never land in the log files.
+morgan.token('safe-url', (req: any) => redactLoggedUrl(req.originalUrl || req.url));
+morgan.token('safe-referrer', (req: any) => redactLoggedUrl(req.headers?.referer || req.headers?.referrer));
 app.use(
   morgan(
-    ':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"',
+    ':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":safe-referrer" ":user-agent"',
     { stream: { write: (msg) => logger.info(msg.trim()) } }
   )
 );

@@ -125,17 +125,20 @@ export async function logBlockedRefund(input: {
  * worker, is refused instead of refunding the order a second time.
  */
 export async function withOrderRefundLock<T>(orderId: number, fn: () => Promise<T>): Promise<T> {
+  const claimedAt = new Date();
   const claimed = await prisma.order.updateMany({
     where: {
       id: orderId,
-      OR: [{ refundLockedAt: null }, { refundLockedAt: { lt: new Date(Date.now() - REFUND_LOCK_STALE_MS) } }],
+      OR: [{ refundLockedAt: null }, { refundLockedAt: { lt: new Date(claimedAt.getTime() - REFUND_LOCK_STALE_MS) } }],
     },
-    data: { refundLockedAt: new Date() },
+    data: { refundLockedAt: claimedAt },
   });
   if (!claimed.count) throw new RefundLockBusyError();
   try {
     return await fn();
   } finally {
-    await prisma.order.updateMany({ where: { id: orderId }, data: { refundLockedAt: null } }).catch(() => undefined);
+    // Release only our own claim: if it went stale and another refund took
+    // the lock, clearing it would let a third caller in.
+    await prisma.order.updateMany({ where: { id: orderId, refundLockedAt: claimedAt }, data: { refundLockedAt: null } }).catch(() => undefined);
   }
 }

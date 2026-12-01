@@ -2250,8 +2250,10 @@ class ReturnService {
 
     const isCod = record.order.paymentMethod === 'COD' || /cash/i.test(record.order.paymentGateway || '');
     const priorPhotos = Array.isArray(record.issuePhotoPaths) ? (record.issuePhotoPaths as string[]) : [];
-    await prisma.return.update({
-      where: { id: returnId },
+    // Compare-and-set on the decision we read: a second owner submitting at
+    // the same time gets an error instead of silently replacing this one.
+    const saved = await prisma.return.updateMany({
+      where: { id: returnId, issueDecision: record.issueDecision, refundStatus: { notIn: ['PROCESSED', 'PENDING'] } },
       data: {
         issueDecision: decision,
         issueReason: reason,
@@ -2264,6 +2266,7 @@ class ReturnService {
           : {}),
       },
     });
+    if (!saved.count) throw new Error('This return was just decided or refunded by someone else. Reload the page.');
 
     await recordAccountTrailEvent({
       orderId: record.orderId,

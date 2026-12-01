@@ -404,7 +404,10 @@ class ReturnScanService {
                 (order.tags || '').includes('EXCHANGE') ||
                 order.paymentMethod === 'EXCHANGE';
 
-              if (ret.returnStatus !== 'REFUNDED') {
+              // An issue found earlier (QC PARTIAL/REJECTED) or an owner decision
+              // stays with the owner; a later clear scan must not approve it.
+              const ownerDecides = ret.qcStatus === 'PARTIAL' || ret.qcStatus === 'REJECTED' || Boolean(ret.issueDecision);
+              if (ret.returnStatus !== 'REFUNDED' && !ownerDecides) {
                 await prisma.return.update({
                   where: { id: ret.id },
                   data: {

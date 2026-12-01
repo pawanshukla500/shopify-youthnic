@@ -36,6 +36,7 @@ import { OrderTrackingHistory } from '../components/OrderTrackingHistory'
 import { OrderActivityFeed } from '../components/OrderActivityFeed'
 import { OrderPaymentEvidence } from '../components/OrderPaymentEvidence'
 import { OrderPickupStatus } from '../components/OrderPickupStatus'
+import { PickupActionButtons } from '../components/PickupActionModal'
 import { RefundDetailsCard } from '../components/RefundDetailsCard'
 import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../order-workspace'
 import type { AccountTrailEvent, Order, OrderItem, ReturnRecord } from '../types'
@@ -2966,6 +2967,8 @@ function OrderReturnRefundOverviewCard({
                       </div>
                     </div>
 
+                    {!isReceived && <PickupActionButtons item={ret} orderName={order.shopifyOrderName} />}
+
                     {isReceived && (
                       <div>
                         {isCod ? (
@@ -3427,6 +3430,7 @@ function ActiveReturnCard({ record, order }: { record: ReturnRecord; order?: Ord
                     : 'Prepaid Order: Automatic refund will credit customer payment source.'}
                 </div>
               </div>
+              {!isReceived && <PickupActionButtons item={record} orderName={order?.shopifyOrderName} />}
               {isReceived && !isCod && (
                 <button
                   type="button"

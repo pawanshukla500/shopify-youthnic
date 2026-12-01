@@ -3732,3 +3732,10 @@ button.tone-chip:hover { opacity: 0.92; }
   border-color: var(--line);
   color: var(--ink-secondary);
 }
+
+/* Pickup issue actions (components/PickupActionModal.tsx) on the order page and Returns tab */
+.pickup-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.pickup-actions-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+.pickup-actions-hint { font-size: 11.5px; color: var(--muted); max-width: 320px; }
+.pickup-actions .badge-pickup-issue { white-space: normal; }
+.badge-pickup-issue { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 5px; font-size: 12px; font-weight: 650; background: var(--tone-danger-bg); color: var(--tone-danger-fg); border: 1px solid var(--tone-danger-border); }

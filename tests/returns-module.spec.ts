@@ -10,7 +10,7 @@ vi.mock('../src/utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const { prismaStub, delhiveryStub, velocityStub, notifyStub, firebaseStub } = vi.hoisted(() => ({
+const { prismaStub, delhiveryStub, velocityStub, notifyStub, firebaseStub, opsStub } = vi.hoisted(() => ({
   prismaStub: {
     order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -18,8 +18,14 @@ const { prismaStub, delhiveryStub, velocityStub, notifyStub, firebaseStub } = vi
     accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
     syncLog: { create: vi.fn() },
   },
-  delhiveryStub: { cancelShipment: vi.fn(), createReturnShipment: vi.fn(), generateLabel: vi.fn(), ndrAction: vi.fn() },
-  velocityStub: { cancelShipment: vi.fn(), createReverseShipment: vi.fn() },
+  delhiveryStub: { cancelShipment: vi.fn(), createReturnShipment: vi.fn(), generateLabel: vi.fn(), ndrAction: vi.fn(), trackShipment: vi.fn() },
+  velocityStub: {
+    cancelShipment: vi.fn(),
+    createReverseShipment: vi.fn(),
+    trackShipment: vi.fn(),
+    mapTrackingToShipmentStatus: vi.fn((s: string) => ({ description: s })),
+  },
+  opsStub: { notifyOpsPickupProblem: vi.fn() },
   notifyStub: {
     notifyReturnPickupIssue: vi.fn(),
     notifyReturnInitiated: vi.fn(),
@@ -34,11 +40,13 @@ vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiver
 vi.mock('../src/modules/velocity/velocity.service', () => ({ default: velocityStub }));
 vi.mock('../src/modules/notifications/notification.service', () => ({ default: notifyStub }));
 vi.mock('../src/modules/firebase/firebase.service', () => ({ default: firebaseStub }));
+vi.mock('../src/modules/whatsapp/whatsapp-gateway.service', () => ({ default: opsStub }));
 
 import shopifyService from '../src/modules/shopify/shopify.service';
 import returnService from '../src/modules/returns/return.service';
 import {
   applyReturnCarrierScan,
+  classifyCancelledAwbScan,
   isPickupFailureScan,
   pickupActionState,
 } from '../src/modules/returns/return-tracking';
@@ -49,9 +57,11 @@ const NOW = new Date('2026-12-01T12:00:00Z');
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3600_000);
 
 beforeEach(() => {
-  for (const group of [...Object.values(prismaStub), delhiveryStub, velocityStub, notifyStub, firebaseStub]) {
+  for (const group of [...Object.values(prismaStub), delhiveryStub, velocityStub, notifyStub, firebaseStub, opsStub]) {
     for (const fn of Object.values(group)) (fn as any).mockReset();
   }
+  velocityStub.mapTrackingToShipmentStatus.mockImplementation((s: string) => ({ description: s }));
+  opsStub.notifyOpsPickupProblem.mockResolvedValue({ success: true });
   prismaStub.return.update.mockImplementation(async ({ data }: any) => ({ id: 7, ...data }));
   prismaStub.return.updateMany.mockResolvedValue({ count: 1 });
   prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
@@ -196,6 +206,10 @@ describe('Cancel & Re-raise', () => {
 
     await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/did not cancel reverse AWB OLD-AWB-1/);
     expect(delhiveryStub.createReturnShipment).not.toHaveBeenCalled();
+    // Fallback: ops are told on WhatsApp that nothing changed and what to do.
+    const alert = opsStub.notifyOpsPickupProblem.mock.calls[0][0];
+    expect(alert.title).toBe('RETURN PICKUP RE-RAISE FAILED');
+    expect(alert.lines.join(' ')).toMatch(/OLD-AWB-1 \(Delhivery\) — still active/);
     expect(prismaStub.return.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ pickupActionAt: null }) }));
   });
 
@@ -227,6 +241,30 @@ describe('Cancel & Re-raise', () => {
     });
     await applyReturnCarrierScan('OLD-AWB-1', { statusType: 'CN', status: 'Cancelled' });
     expect(prismaStub.return.update.mock.calls[0][0].data.returnStatus).toBeUndefined();
+  });
+
+  it('Velocity: cancels via Velocity, books a new Velocity reverse pickup with a unique order id, and leaves the cancel unconfirmed', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...stuck(), carrier: 'Velocity', returnWaybillNumber: 'VELR1388568849' });
+    velocityStub.cancelShipment.mockResolvedValue({ success: true, cancelled: true, message: 'Bulk Shipment cancellation is in progress.' });
+    velocityStub.createReverseShipment.mockResolvedValue({ awbCode: 'VELR2000000001', labelUrl: '' });
+
+    const result = await returnService.reraisePickup(7, 'Customer asked again', actor);
+
+    expect(result).toEqual({ oldWaybill: 'VELR1388568849', newWaybill: 'VELR2000000001', carrier: 'Velocity' });
+    expect(velocityStub.cancelShipment).toHaveBeenCalledWith('VELR1388568849', 'Customer asked again');
+    expect(delhiveryStub.cancelShipment).not.toHaveBeenCalled();
+    expect(velocityStub.createReverseShipment.mock.calls[0][0]).toMatchObject({ orderId: '26YOU6301-RET-RR1', forwardAwb: 'FWD-1' });
+    const history = prismaStub.return.update.mock.calls.at(-1)![0].data.reverseShipmentHistory;
+    expect(history[0]).toMatchObject({ waybill: 'VELR1388568849', carrier: 'Velocity', cancelConfirmed: false, replacedBy: 'VELR2000000001' });
+  });
+
+  it('a failed booking after the cancel tells ops the customer has no pickup', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...stuck(), carrier: 'Velocity', returnWaybillNumber: 'VELR1' });
+    velocityStub.cancelShipment.mockResolvedValue({ success: true, cancelled: true, message: 'ok' });
+    velocityStub.createReverseShipment.mockRejectedValue(new Error('Velocity reverse shipment error: pincode not serviceable'));
+
+    await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/not serviceable/);
+    expect(opsStub.notifyOpsPickupProblem.mock.calls[0][0].lines.join(' ')).toMatch(/cancelled, no new pickup booked yet.*NO active pickup/);
   });
 
   it('refuses when there is no pickup issue', async () => {
@@ -358,5 +396,64 @@ describe('Returns tab segments and issue returns', () => {
   it('a final decision cannot be made twice', async () => {
     prismaStub.return.findUnique.mockResolvedValue({ ...scanned('PARTIAL'), returnStatus: 'QC_REJECTED', issueDecision: 'REJECT' });
     await expect(returnService.decideReturnIssue(7, { decision: 'FULL_REFUND', reason: 'x' }, actor)).rejects.toThrow(/already decided/);
+  });
+});
+
+describe('confirming the old AWB was really cancelled after a re-raise', () => {
+  it('reads the courier status of a cancelled AWB', () => {
+    expect(classifyCancelledAwbScan('CN', 'Cancelled')).toBe('CANCELLED');
+    expect(classifyCancelledAwbScan('cancelled', 'Cancelled')).toBe('CANCELLED');
+    expect(classifyCancelledAwbScan('PU', 'Picked Up')).toBe('PICKED_UP');
+    expect(classifyCancelledAwbScan('in_transit', 'In Transit')).toBe('PICKED_UP');
+    expect(classifyCancelledAwbScan('PP', 'Scheduled')).toBe('PENDING');
+    // Velocity raw statuses with their descriptions
+    expect(classifyCancelledAwbScan('cancelled', 'Shipment Cancelled')).toBe('CANCELLED');
+    expect(classifyCancelledAwbScan('return_in_transit', 'Return In Transit')).toBe('PICKED_UP');
+    expect(classifyCancelledAwbScan('not_picked', 'Pickup Delayed')).toBe('PENDING');
+    expect(classifyCancelledAwbScan('pickup_scheduled', 'Ready for Pickup / Manifested')).toBe('PENDING');
+  });
+
+  const reraised = (entry: Record<string, unknown>) => ({
+    id: 7,
+    returnWaybillNumber: 'VELR2',
+    order: { id: 1, shopifyOrderName: '#26YOU6301', customerName: 'Riya', customerPhone: '9876543210' },
+    reverseShipmentHistory: [{ waybill: 'VELR1', carrier: 'Velocity', replacedBy: 'VELR2', cancelConfirmed: false, ...entry }],
+  });
+
+  it('marks the cancel confirmed once Velocity shows it cancelled, without alerting', async () => {
+    prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(2).toISOString() })]);
+    velocityStub.trackShipment.mockResolvedValue({ shipmentStatus: 'cancelled', currentStatus: 'Cancelled' });
+
+    await returnService.verifyReraisedCancellations(NOW);
+
+    expect(prismaStub.return.update.mock.calls[0][0].data.reverseShipmentHistory[0]).toMatchObject({ cancelConfirmed: true });
+    expect(opsStub.notifyOpsPickupProblem).not.toHaveBeenCalled();
+  });
+
+  it('alerts ops once if the old AWB was picked up anyway (two pickups)', async () => {
+    prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(2).toISOString() })]);
+    velocityStub.trackShipment.mockResolvedValue({ shipmentStatus: 'picked_up', currentStatus: 'Picked Up' });
+
+    await returnService.verifyReraisedCancellations(NOW);
+
+    const alert = opsStub.notifyOpsPickupProblem.mock.calls[0][0];
+    expect(alert.title).toBe('OLD RETURN PICKUP WAS PICKED UP AFTER RE-RAISE');
+    expect(alert.lines.join(' ')).toMatch(/Cancel the NEW pickup/);
+    expect(prismaStub.return.update.mock.calls[0][0].data.reverseShipmentHistory[0]).toMatchObject({ cancelAlert: 'PICKED_UP' });
+  });
+
+  it('waits up to 24h for confirmation, then alerts ops; never alerts twice', async () => {
+    velocityStub.trackShipment.mockResolvedValue({ shipmentStatus: 'pickup_scheduled', currentStatus: 'Pickup Scheduled' });
+    prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(5).toISOString() })]);
+    await returnService.verifyReraisedCancellations(NOW);
+    expect(opsStub.notifyOpsPickupProblem).not.toHaveBeenCalled();
+
+    prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(30).toISOString() })]);
+    await returnService.verifyReraisedCancellations(NOW);
+    expect(opsStub.notifyOpsPickupProblem.mock.calls[0][0].title).toBe('OLD RETURN PICKUP NOT CANCELLED BY COURIER');
+
+    prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(30).toISOString(), cancelAlertedAt: NOW.toISOString() })]);
+    await returnService.verifyReraisedCancellations(NOW);
+    expect(opsStub.notifyOpsPickupProblem).toHaveBeenCalledTimes(1);
   });
 });

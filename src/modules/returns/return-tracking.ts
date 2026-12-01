@@ -154,6 +154,23 @@ type PickupRecord = {
   pickupActionAt?: Date | string | null;
 };
 
+/**
+ * What the courier says about an AWB we asked it to cancel for a re-raise.
+ * Velocity cancels asynchronously, so "cancel accepted" is not proof; this is.
+ */
+export function classifyCancelledAwbScan(statusType: string, status: string, remarks?: string | null): 'CANCELLED' | 'PICKED_UP' | 'PENDING' {
+  // Velocity reports raw values like "in_transit" / "not_picked"; read them with the description.
+  const type = (statusType || '').replace(/_/g, ' ');
+  const text = `${status || ''} ${type}`.trim();
+  const next = mapCarrierScanToReturnStatus(type, text, remarks || undefined);
+  if (next === 'CANCELLED' || /cancel/i.test(`${text} ${remarks || ''}`)) return 'CANCELLED';
+  if (next === 'PICKED_UP' || next === 'IN_TRANSIT' || next === 'QC_PENDING') return 'PICKED_UP';
+  return 'PENDING';
+}
+
+/** Ops are alerted when the courier has not confirmed cancelling the old AWB within this time. */
+export const CANCEL_CONFIRM_ALERT_MS = 24 * 3600_000;
+
 /** A re-raise/reschedule claim older than this belongs to a dead process. */
 export const PICKUP_ACTION_STALE_MS = 10 * 60 * 1000;
 

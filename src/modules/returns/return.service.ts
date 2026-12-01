@@ -15,6 +15,8 @@ import whatsappGatewayService from '../whatsapp/whatsapp-gateway.service';
 import logger from '../../utils/logger';
 import {
   applyReturnCarrierScan,
+  CANCEL_CONFIRM_ALERT_MS,
+  classifyCancelledAwbScan,
   notifyPickupIssueOnce,
   pickupActionState,
   PICKUP_ACTION_STALE_MS,
@@ -935,6 +937,7 @@ class ReturnService {
       }
     }
     await this.flagPickupSlaBreaches().catch((err) => logger.warn('Pickup SLA check failed', { error: err.message }));
+    await this.verifyReraisedCancellations().catch((err) => logger.warn('Re-raise cancellation check failed', { error: err.message }));
     return updated;
   }
 
@@ -1034,6 +1037,9 @@ class ReturnService {
           carrier: oldCarrier,
           status: 'Cancelled (Re-raised)',
           cancelledAt: new Date().toISOString(),
+          // The courier accepted the cancel request; tracking confirms it later
+          // (Velocity cancels asynchronously). See verifyReraisedCancellations.
+          cancelConfirmed: false,
           pickupIssue: issue,
           reason: cleanReason,
           by,
@@ -1113,6 +1119,23 @@ class ReturnService {
       await prisma.return
         .update({ where: { id: returnId }, data: { pickupActionAt: null, errorMessage: `Re-raise failed: ${err.message}` } })
         .catch(() => undefined);
+      const oldCancelled = history.some((h) => h?.waybill === oldWaybill);
+      await Promise.resolve(
+        whatsappGatewayService.notifyOpsPickupProblem({
+          order: record.order,
+          returnId,
+          title: 'RETURN PICKUP RE-RAISE FAILED',
+          lines: [
+            `*Old AWB:* ${oldWaybill} (${oldCarrier}) — ${oldCancelled ? 'cancelled, no new pickup booked yet' : 'still active'}`,
+            `*Error:* ${err.message}`,
+            `*By:* ${by}`,
+            oldCancelled
+              ? 'The customer has NO active pickup. Retry Cancel & Re-raise, or book the pickup on the courier panel.'
+              : 'Nothing changed. Retry, or cancel the old pickup on the courier panel first.',
+          ],
+          dedupKey: `${returnId}:RERAISE_FAILED:${oldWaybill}:${new Date().toISOString().slice(0, 13)}`,
+        })
+      ).catch((alertErr: any) => logger.warn('Ops alert for failed re-raise not sent', { returnId, error: alertErr.message }));
       await recordAccountTrailEvent({
         orderId: record.orderId,
         returnId,
@@ -1125,6 +1148,76 @@ class ReturnService {
       }).catch(() => undefined);
       throw err;
     }
+  }
+
+  /**
+   * Follow up every AWB cancelled for a re-raise until the courier confirms it.
+   * Velocity's cancel is asynchronous ("cancellation is in progress"), so a
+   * cancel that silently fails would leave two live pickups. Ops are alerted
+   * once if the old AWB gets picked up anyway, or is not confirmed in 24h.
+   */
+  async verifyReraisedCancellations(now = new Date()): Promise<number> {
+    const rows = await prisma.return.findMany({
+      where: {
+        reverseShipmentHistory: { not: Prisma.DbNull },
+        updatedAt: { gte: new Date(now.getTime() - 14 * 24 * 3600_000) },
+      },
+      include: { order: true },
+      take: 50,
+    });
+    let changed = 0;
+    for (const row of rows) {
+      const history: any[] = Array.isArray(row.reverseShipmentHistory) ? [...(row.reverseShipmentHistory as any[])] : [];
+      let dirty = false;
+      for (const entry of history) {
+        if (!entry?.waybill || entry.cancelConfirmed !== false || entry.cancelAlertedAt) continue;
+        let verdict: 'CANCELLED' | 'PICKED_UP' | 'PENDING' = 'PENDING';
+        let seen = '';
+        try {
+          if (isVelocityCourier(entry.carrier, null, entry.waybill)) {
+            const t = await velocityService.trackShipment(entry.waybill);
+            seen = `${t.shipmentStatus || ''} ${t.currentStatus || ''}`.trim();
+            verdict = classifyCancelledAwbScan(t.shipmentStatus || '', velocityService.mapTrackingToShipmentStatus(t.shipmentStatus).description, t.currentStatus);
+          } else {
+            const t = await delhiveryService.trackShipment(entry.waybill);
+            seen = `${t.status || ''} ${t.remarks || ''}`.trim();
+            verdict = classifyCancelledAwbScan(t.statusType, t.status, t.remarks);
+          }
+        } catch (err: any) {
+          logger.warn('Could not track an AWB cancelled for re-raise', { returnId: row.id, waybill: entry.waybill, error: err.message });
+        }
+        const overdue = now.getTime() - new Date(entry.cancelledAt).getTime() > CANCEL_CONFIRM_ALERT_MS;
+        if (verdict === 'CANCELLED') {
+          Object.assign(entry, { cancelConfirmed: true, cancelConfirmedAt: now.toISOString() });
+          dirty = true;
+          continue;
+        }
+        if (verdict === 'PENDING' && !overdue) continue;
+        const pickedUp = verdict === 'PICKED_UP';
+        await Promise.resolve(
+          whatsappGatewayService.notifyOpsPickupProblem({
+            order: row.order,
+            returnId: row.id,
+            title: pickedUp ? 'OLD RETURN PICKUP WAS PICKED UP AFTER RE-RAISE' : 'OLD RETURN PICKUP NOT CANCELLED BY COURIER',
+            lines: [
+              `*Old AWB:* ${entry.waybill} (${entry.carrier}) — courier says: ${seen || 'no update'}`,
+              `*New AWB:* ${entry.replacedBy || row.returnWaybillNumber || 'not booked'}`,
+              pickedUp
+                ? 'The parcel went with the OLD AWB. Cancel the NEW pickup on the courier panel so the customer is not visited twice, and track the old AWB.'
+                : `Cancellation was requested ${Math.round((now.getTime() - new Date(entry.cancelledAt).getTime()) / 3600_000)}h ago and is still not confirmed. Cancel it on the ${entry.carrier} panel so there is only one pickup.`,
+            ],
+            dedupKey: `${row.id}:${pickedUp ? 'OLD_PICKED_UP' : 'CANCEL_UNCONFIRMED'}:${entry.waybill}`,
+          })
+        ).catch((err: any) => logger.warn('Ops alert for unconfirmed cancellation not sent', { returnId: row.id, error: err.message }));
+        Object.assign(entry, { cancelAlertedAt: now.toISOString(), cancelAlert: pickedUp ? 'PICKED_UP' : 'NOT_CONFIRMED' });
+        dirty = true;
+      }
+      if (dirty) {
+        await prisma.return.update({ where: { id: row.id }, data: { reverseShipmentHistory: history } });
+        changed += 1;
+      }
+    }
+    return changed;
   }
 
   /** Ask Delhivery to attempt the reverse pickup again (Velocity has no such API). */

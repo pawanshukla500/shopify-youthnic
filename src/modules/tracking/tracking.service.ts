@@ -497,14 +497,23 @@ class TrackingService {
         }
         break;
 
-      case 'PICKED_UP':
+case 'PICKED_UP':
         await prisma.order.update({
           where: { id: order.id },
           data: { status: 'SHIPPED' },
         });
+        try {
+          const { default: omsGuruSyncService } = await import('../omsguru/omsguru-sync.service');
+          omsGuruSyncService.enqueue(order.id, 'tracking_in_transit', {
+            awb: shipment.waybillNumber || undefined,
+            courier: shipment.courier || undefined,
+          });
+        } catch {
+          /* non-blocking */
+        }
         break;
 
-      case 'IN_TRANSIT':
+case 'IN_TRANSIT':
         await prisma.order.update({
           where: { id: order.id },
           data: { status: 'IN_TRANSIT' },
@@ -515,6 +524,15 @@ class TrackingService {
           location,
           shipment.courier || order.courierPartner
         );
+        try {
+          const { default: omsGuruSyncService } = await import('../omsguru/omsguru-sync.service');
+          omsGuruSyncService.enqueue(order.id, 'tracking_in_transit', {
+            awb: shipment.waybillNumber || undefined,
+            courier: shipment.courier || undefined,
+          });
+        } catch {
+          /* non-blocking */
+        }
         break;
 
       case 'OUT_FOR_DELIVERY':

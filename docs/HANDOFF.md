@@ -1,8 +1,10 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-01  
+> **Last Verified**: 2026-12-11  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
+>
+> **OMS Guru**: match + stage audit for the native Shopify channel (`docs/OMSGURU_SYNC.md`). Packed/Ready-To-Ship API writes are blocked until OMS Guru exposes them; Youthnic still matches New (16), retries import delays, and verifies AWB/stage on read-back.  
 
 ---
 
@@ -184,4 +186,9 @@ cmd.exe /c "npm run build"
 # Build frontend (Vite)
 cmd.exe /c "cd frontend && npm run build"
 ```
+
+### 2026-12-11 — OMS Guru Shopify-channel stage sync
+- Added `src/modules/omsguru/*` (rate-limited client, match by `channel_order_id`, warehouse/channel checks, AWB conflict detection, masked history in `Order.additionalDetails.omsGuru` + `OMSGURU_SYNC` trail).
+- Hooks: Shopify import/webhook, post-dispatch AWB, tracking PICKED_UP/IN_TRANSIT, cron `CRON_OMSGURU_SYNC`, API `GET/POST /api/orders/:id/omsguru`.
+- Live baseline `#26YOU6825`: OMS Guru **New** on VB EXPORT - Shopify / DEFAULT 33299. Public API has no pack/RTS/external-AWB write for existing Shopify orders — marked `BLOCKED_WRITE`. Spec: `docs/OMSGURU_SYNC.md`.
 

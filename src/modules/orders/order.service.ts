@@ -18,6 +18,7 @@ import {
   resolveOrderRefundSummary,
 } from '../returns/refund-details';
 import { queueManifestForPickup } from '../delhivery/pickup-batch.service';
+import omsGuruSyncService from '../omsguru/omsguru-sync.service';
 import logger from '../../utils/logger';
 import { Order } from '@prisma/client';
 import { ShopifyOrderWebhook } from '../../types';
@@ -231,7 +232,7 @@ class OrderService {
             where: { shopifyOrderId: order.id.toString() },
           });
 
-          if (newOrder) {
+if (newOrder) {
             // Send order confirmation WhatsApp message only for recent orders (under 24h old)
             // to avoid spamming customers for historical backfilled orders
             const orderAgeHours = (Date.now() - new Date(order.created_at).getTime()) / (1000 * 60 * 60);
@@ -242,6 +243,12 @@ class OrderService {
             // Verify payment (detects gateway, checks if prepaid payment is captured)
             // COD orders pass automatically; prepaid orders must have captured payment
             await paymentService.verifyPayment(newOrder);
+
+            // Match the native OMS Guru Shopify-channel import (non-blocking).
+            omsGuruSyncService.enqueue(
+              newOrder.id,
+              isApprovedForDispatch(newOrder) ? 'ready_to_dispatch' : 'shopify_import'
+            );
 
             // Record sync log
             await prisma.syncLog.create({
@@ -324,7 +331,28 @@ class OrderService {
       return false;
     }
 
-    await shopifyService.syncOrderToDb(order);
+await shopifyService.syncOrderToDb(order);
+    const local = await prisma.order.findUnique({
+      where: { shopifyOrderId: order.id.toString() },
+      select: {
+        id: true,
+        paymentMethod: true,
+        tags: true,
+        financialStatus: true,
+        paymentGateway: true,
+        shipment: { select: { waybillNumber: true } },
+      },
+    });
+    if (local) {
+      const trigger = local.shipment?.waybillNumber
+        ? 'dispatch_awb'
+        : isApprovedForDispatch(local)
+          ? 'ready_to_dispatch'
+          : 'shopify_import';
+      omsGuruSyncService.enqueue(local.id, trigger, {
+        awb: local.shipment?.waybillNumber || undefined,
+      });
+    }
     return true;
   }
 
@@ -1238,13 +1266,19 @@ class OrderService {
     );
 
     // Record sync log
-    await prisma.syncLog.create({
+await prisma.syncLog.create({
       data: {
         orderId: order.id,
         syncType: 'SHIPMENT_CREATE',
         status: 'SUCCESS',
         message: `Shipment created with waybill ${waybillNumber} via ${chosenCourier}`,
       },
+    });
+
+    // Mirror Ready To Ship + AWB into OMS Guru (read-back / blocked-write audit).
+    omsGuruSyncService.enqueue(order.id, 'dispatch_awb', {
+      awb: waybillNumber,
+      courier: courierToSave,
     });
 
     return {

@@ -15,6 +15,7 @@ import logger from '../utils/logger';
 import { processPickupBatches } from '../modules/delhivery/pickup-batch.service';
 import returnScanService from '../modules/returns/return-scan.service';
 import { syncPendingRefundDetails } from '../modules/returns/refund-details';
+import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
 
 /**
  * Scheduler
@@ -42,7 +43,7 @@ class Scheduler {
       })
     );
 
-    // 2. Tracking sync — pull tracking updates from Delhivery
+// 2. Tracking sync — pull tracking updates from Delhivery
     this.jobs.push(
       cron.schedule(config.cron.trackingSync, async () => {
         logger.info('[CRON] Running tracking sync...');
@@ -50,6 +51,19 @@ class Scheduler {
           await trackingService.syncAllTracking();
         } catch (error: any) {
           logger.error('[CRON] Tracking sync failed', { error: error.message });
+        }
+      })
+    );
+
+    // 2b. OMS Guru match / stage reconciliation (import delays + blocked writes)
+    this.jobs.push(
+      cron.schedule(config.omsguru.retryCron, async () => {
+        if (!omsGuruSyncService.isEnabled()) return;
+        try {
+          const res = await omsGuruSyncService.retryPending();
+          if (res.attempted > 0) logger.info('[CRON] OMS Guru sync retry', res);
+        } catch (error: any) {
+          logger.error('[CRON] OMS Guru sync retry failed', { error: error.message });
         }
       })
     );

@@ -48,6 +48,7 @@ import {
 } from '../modules/returns/refund-details';
 import shippingRouterService, { CarrierPriority, CourierChoice } from '../modules/shipping/shipping-router.service';
 import velocityService from '../modules/velocity/velocity.service';
+import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
 import { isVelocityCourier, getTrackingUrl } from '../utils/courier';
 import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../utils/pdf-merger';
 import { analyticsService } from '../modules/analytics/analytics.service';
@@ -1142,6 +1143,103 @@ router.post('/orders/:id/update-courier', async (req: Request, res: Response): P
   }
 });
 
+// OMS Guru stage match / history for one order (read + optional retry)
+router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid positive integer order ID is required' });
+      return;
+    }
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        shopifyOrderName: true,
+        shopifyOrderId: true,
+        status: true,
+        additionalDetails: true,
+        shipment: { select: { waybillNumber: true, courier: true, status: true } },
+      },
+    });
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const link = omsGuruSyncService.getLinkFromOrder(order);
+    res.json({
+      success: true,
+      enabled: omsGuruSyncService.isEnabled(),
+      orderId: order.id,
+      shopifyOrderName: order.shopifyOrderName,
+      shopifyOrderId: order.shopifyOrderId,
+      appStatus: order.status,
+      shipment: order.shipment
+        ? {
+            courier: order.shipment.courier,
+            status: order.shipment.status,
+            // Mask AWB in API responses used for evidence.
+            waybillMasked: order.shipment.waybillNumber
+              ? `${String(order.shipment.waybillNumber).slice(0, 4)}***`
+              : null,
+          }
+        : null,
+      omsGuru: link,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/orders/:id/omsguru/sync', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid positive integer order ID is required' });
+      return;
+    }
+    if (!omsGuruSyncService.isEnabled()) {
+      res.status(400).json({ error: 'OMS Guru is not configured' });
+      return;
+    }
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        status: true,
+        paymentMethod: true,
+        tags: true,
+        financialStatus: true,
+        paymentGateway: true,
+        shipment: { select: { waybillNumber: true, courier: true, status: true } },
+      },
+    });
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    let trigger: 'shopify_import' | 'ready_to_dispatch' | 'dispatch_awb' | 'tracking_in_transit' | 'manual_retry' =
+      'manual_retry';
+    if (order.shipment?.waybillNumber) {
+      trigger =
+        order.status === 'IN_TRANSIT' || order.status === 'SHIPPED' || order.shipment.status === 'IN_TRANSIT'
+          ? 'tracking_in_transit'
+          : 'dispatch_awb';
+    } else if (isPrepaidOrder(order) || isCodConfirmed(order)) {
+      trigger = 'ready_to_dispatch';
+    } else {
+      trigger = 'shopify_import';
+    }
+    const result = await omsGuruSyncService.syncOrder(orderId, trigger, {
+      awb: order.shipment?.waybillNumber || undefined,
+      courier: order.shipment?.courier || undefined,
+    });
+    res.json({ success: true, trigger, omsGuru: result });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 // Manually dispatch an order
 router.post('/orders/:id/dispatch', async (req: Request, res: Response): Promise<void> => {
   try {
@@ -2089,7 +2187,9 @@ router.post('/orders/:id/confirm-cod', async (req: AuthenticatedRequest, res: Re
       });
     });
 
-    invalidateDashboardStatsCache();
+invalidateDashboardStatsCache();
+    // Mirror Ready to Dispatch → OMS Guru Packed (read-back / blocked-write audit).
+    omsGuruSyncService.enqueue(orderId, 'ready_to_dispatch');
     logger.info('COD order confirmed and moved to dispatch queue', { orderId, orderName: order.shopifyOrderName, approvedBy: req.user?.email });
     res.json({
       success: true,

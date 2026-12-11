@@ -157,6 +157,19 @@ export const config = {
     phone: optional('COMPANY_PHONE', '+91 7984984563'),
   },
 
+  // OMS Guru (native Shopify channel mirror). Read/reconcile via public API;
+  // pack / ready-to-ship / external-AWB writes are not in API v1.0.1.
+  omsguru: {
+    enabled: optional('OMSGURU_ENABLED', 'true') === 'true',
+    token: optional('OMSGURU_TOKEN', ''),
+    cid: optional('OMSGURU_CID', ''),
+    warehouseId: optional('OMSGURU_WAREHOUSE_ID', ''),
+    warehouseName: optional('OMSGURU_WAREHOUSE_NAME', 'DEFAULT 33299'),
+    channelId: optional('OMSGURU_CHANNEL_ID', ''),
+    baseUrl: optional('OMSGURU_BASE_URL', 'https://client.omsguru.com'),
+    retryCron: optional('CRON_OMSGURU_SYNC', '*/10 * * * *'),
+  },
+
   // Velocity Shipping (Aggregator / Secondary Shipping Partner)
   // Base URL: https://shazam.velocity.in
   velocity: {

@@ -267,8 +267,16 @@ describe('Cancel & Re-raise', () => {
     expect(opsStub.notifyOpsPickupProblem.mock.calls[0][0].lines.join(' ')).toMatch(/cancelled, no new pickup booked yet.*NO active pickup/);
   });
 
-  it('refuses when there is no pickup issue', async () => {
-    prismaStub.return.findUnique.mockResolvedValue({ ...stuck(), pickupIssue: null, createdAt: hoursAgo(2) });
+it('refuses when there is no pickup issue', async () => {
+    // reraisePickup uses real Date.now() (not the frozen NOW helper), so createdAt
+    // must be recent against the wall clock or the SLA path treats it as overdue.
+    const recent = new Date(Date.now() - 2 * 3600_000);
+    prismaStub.return.findUnique.mockResolvedValue({
+      ...stuck(),
+      pickupIssue: null,
+      createdAt: recent,
+      pickupScheduledAt: recent,
+    });
     await expect(returnService.reraisePickup(7, 'retry', actor)).rejects.toThrow(/Enabled after a failed pickup attempt/);
     expect(prismaStub.return.updateMany).not.toHaveBeenCalled();
   });

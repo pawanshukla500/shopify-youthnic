@@ -9,6 +9,20 @@ import type {
 } from './types'
 
 import { auth } from './firebase'
+import type { OmsGuruOrderView } from '../../src/modules/omsguru/omsguru.types'
+
+export type OrderOmsGuruResponse = OmsGuruOrderView & {
+  appStatus: string
+  shipment: { courier: string | null; status: string; waybillMasked: string | null } | null
+}
+
+export async function getOrderOmsGuru(id: number): Promise<OrderOmsGuruResponse> {
+  return (await api.get<OrderOmsGuruResponse>(`/api/orders/${id}/omsguru`)).data
+}
+
+export async function checkOrderOmsGuru(id: number): Promise<OmsGuruOrderView> {
+  return (await api.post<OmsGuruOrderView>(`/api/orders/${id}/omsguru/sync`)).data
+}
 
 export const api = axios.create({ baseURL: '/', headers: { 'Content-Type': 'application/json' } })
 

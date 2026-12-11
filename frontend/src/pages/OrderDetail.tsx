@@ -36,6 +36,7 @@ import { OrderTrackingHistory } from '../components/OrderTrackingHistory'
 import { OrderActivityFeed } from '../components/OrderActivityFeed'
 import { OrderPaymentEvidence } from '../components/OrderPaymentEvidence'
 import { OrderPickupStatus } from '../components/OrderPickupStatus'
+import { OrderOmsGuru } from '../components/OrderOmsGuru'
 import { PickupActionButtons } from '../components/PickupActionModal'
 import { RefundDetailsCard } from '../components/RefundDetailsCard'
 import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../order-workspace'
@@ -56,7 +57,10 @@ export function OrderDetail() {
   const [carrier, setCarrier] = useState('Velocity')
   const [section, setSection] = useState<OrderSection>(() => window.location.hash === '#return-panel' ? 'returns' : 'overview')
   useEffect(() => {
-    if (orderQuery.dataUpdatedAt) queryClient.invalidateQueries({ queryKey: ['order-activity', id] })
+    if (orderQuery.dataUpdatedAt) {
+      queryClient.invalidateQueries({ queryKey: ['order-activity', id] })
+      queryClient.invalidateQueries({ queryKey: ['order-omsguru', id] })
+    }
   }, [orderQuery.dataUpdatedAt, id, queryClient])
   const sectionRefs = useRef<Array<HTMLButtonElement | null>>([])
 
@@ -950,6 +954,7 @@ export function OrderDetail() {
             <div><span>Last location</span><strong>{order.shipment.trackingLocation || 'Awaiting carrier scan'}</strong></div>
           </div>
         </Panel>}
+        <OrderOmsGuru key={order.id} order={order} />
         <Panel className="order-activity-panel">
           <PanelHeading title="Recent carrier activity" />
           <OrderTrackingHistory logs={order.shipment?.trackingLogs} />

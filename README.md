@@ -169,7 +169,7 @@ cp .env.example .env
 #    holds production credentials and production already runs the crons.
 npm run env:pull
 
-# 5. Run tests (Vitest suite — 279 tests)
+# 5. Run the Vitest suite
 cmd.exe /c "npm test"
 
 # 6. Run development server (Port 3000)
@@ -197,7 +197,7 @@ Access the panel at <http://localhost:5173>.
 The project maintains comprehensive test coverage across critical business logic and integrations:
 
 ```bash
-# Run unit and integration tests (279 tests across 33 test files)
+# Run unit and integration tests
 cmd.exe /c "npm test"
 
 # Run backend TypeScript compilation
@@ -208,6 +208,7 @@ cmd.exe /c "cd frontend && npm run build"
 ```
 
 Test suites include:
+- `tests/omsguru-{client,sync,access}.spec.ts` — OMS Guru request contracts, stage/AWB reconciliation and read-only diagnostics
 - `tests/external-tracking-and-label-invoice.spec.ts` — External fulfillment sync & alternating label/invoice sequence
 - `tests/courier-matching-and-tracking.spec.ts` — Courier detection & Delhivery live tracking routing
 - `tests/shopify-fulfillment-webhooks.spec.ts` — Ingestion of `fulfillments/create` and `fulfillments/update`
@@ -220,6 +221,26 @@ Test suites include:
 - `tests/delhivery-webhook-payload.spec.ts` — Delhivery webhook ingestion & verification
 - `tests/api-resilience.spec.ts` — Public webhook exemptions and auth guardrails
 - `tests/order-tabs.spec.ts` — Status filters and tab partitions
+
+### OMS Guru live API check
+
+Run `npm run omsguru:check -- 26YOU6825` with an existing Shopify order name and
+the server-side `OMSGURU_*` environment variables configured. This checks the
+Shopify channel, warehouse, order lookup and packing-evidence APIs without
+changing orders, booking shipments or writing to the database. Tracking references
+are masked. A passing check proves read access, **not** remote packing or dispatch.
+Packing evidence is scoped to the matched Shopify channel and configured warehouse,
+over the last seven days; its count is the first page only, not proof that the
+specified order was packed. The order Overview now includes an OMS Guru comparison
+panel with expected/observed stage, masked AWB match, last check, and recent history.
+See [docs/OMSGURU_SYNC.md](docs/OMSGURU_SYNC.md) for the outstanding write-API gap.
+
+For an offline panel smoke check, run `npm run omsguru:render-check`. It renders
+the actual component for blocked, disabled and verified fixtures, makes no live
+requests, and exits nonzero if an assertion fails. Use this short command instead
+of pasting the multiline JavaScript here-string into Windows PowerShell, where
+PSReadLine can crash while rendering the input. This checks markup, not browser
+interaction, visual layout or successful OMS Guru writes.
 
 ---
 

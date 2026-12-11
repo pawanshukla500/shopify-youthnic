@@ -4,7 +4,29 @@ export const OMSGURU_STATUS = {
   PACKED: 9,
   NEW: 16,
   IN_TRANSIT: 18,
+  PENDING: 23,
+  DELIVERED: 3,
+  RETURN_INIT: 10,
+  CANCEL_INIT: 6,
+  RETURN_RECEIVED: 5,
+  CANCELLED_RETURN_RECEIVED: 13,
+  CANCELLED: 15,
+  CANCELLED_BEFORE_SHIPPING: 19,
+  REMOVED_BEFORE_SHIPPING: 20,
+  PARTIAL_RETURN_RECEIVED: 25,
 } as const;
+
+const STATUS_LABELS: Record<number, string> = {
+  1: 'Ready To Ship', 9: 'Packed', 16: 'New', 18: 'InTransit', 23: 'Pending',
+  3: 'Delivered', 10: 'Return Init', 6: 'Cancel Init', 5: 'Return Received',
+  13: 'Cancelled Return Received', 15: 'Cancelled', 19: 'Cancelled Before Shipping',
+  20: 'Removed Before Shipping', 25: 'Partial Return Received',
+};
+
+export function forwardStageRank(code: number | null): number {
+  const ranks: Record<number, number> = { 23: 1, 16: 2, 9: 3, 1: 4, 18: 5, 3: 6 };
+  return code == null ? 0 : ranks[code] ?? 0;
+}
 
 export type OmsGuruStatusCode = (typeof OMSGURU_STATUS)[keyof typeof OMSGURU_STATUS];
 
@@ -75,6 +97,15 @@ export interface OmsGuruLinkState {
   }>;
 }
 
+export interface OmsGuruOrderView {
+  enabled: boolean;
+  expectedStatus: string;
+  expectedStatusCode: number;
+  verified: boolean;
+  awbMatch: 'NOT_CHECKED' | 'NOT_APPLICABLE' | 'MISSING_LOCAL' | 'MISSING_REMOTE' | 'MATCH' | 'CONFLICT';
+  omsGuru: OmsGuruLinkState | null;
+}
+
 export function normalizeOrderName(value?: string | null): string {
   return String(value || '')
     .trim()
@@ -93,40 +124,22 @@ export function parseStatusCode(raw?: string | number | null): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const asNum = Number(raw);
   if (Number.isFinite(asNum)) return asNum;
-  const text = String(raw).trim().toLowerCase();
-  if (text === 'new') return OMSGURU_STATUS.NEW;
-  if (text === 'packed' || text === 'pack') return OMSGURU_STATUS.PACKED;
-  if (text === 'ready to ship' || text === 'ready_to_ship' || text === 'rts') return OMSGURU_STATUS.READY_TO_SHIP;
-  if (text === 'intransit' || text === 'in transit' || text === 'in_transit') return OMSGURU_STATUS.IN_TRANSIT;
-  return null;
+  const normalize = (text: string) => text.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const text = normalize(String(raw));
+  if (text === 'pack') return OMSGURU_STATUS.PACKED;
+  if (text === 'rts') return OMSGURU_STATUS.READY_TO_SHIP;
+  const entry = Object.entries(STATUS_LABELS).find(([, label]) => normalize(label) === text);
+  return entry ? Number(entry[0]) : null;
 }
 
 export function statusLabel(code?: number | null, fallback?: string | null): string {
-  switch (code) {
-    case OMSGURU_STATUS.NEW:
-      return 'New';
-    case OMSGURU_STATUS.PACKED:
-      return 'Packed';
-    case OMSGURU_STATUS.READY_TO_SHIP:
-      return 'Ready To Ship';
-    case OMSGURU_STATUS.IN_TRANSIT:
-      return 'InTransit';
-    default:
-      return fallback || (code == null ? 'unknown' : String(code));
-  }
+  return (code == null ? null : STATUS_LABELS[code]) || fallback || (code == null ? 'unknown' : String(code));
 }
 
 /** Later stages that must not be rolled back when Youthnic lags behind. */
 export function isLaterOrEqualStage(observed: number | null, expected: number): boolean {
   if (observed == null) return false;
-  const rank: Record<number, number> = {
-    [OMSGURU_STATUS.NEW]: 1,
-    [OMSGURU_STATUS.PACKED]: 2,
-    [OMSGURU_STATUS.READY_TO_SHIP]: 3,
-    [OMSGURU_STATUS.IN_TRANSIT]: 4,
-  };
-  const o = rank[observed];
-  const e = rank[expected];
-  if (o == null || e == null) return observed === expected;
-  return o >= e;
+  const o = forwardStageRank(observed);
+  const e = forwardStageRank(expected);
+  return o > 0 && e > 0 && o >= e;
 }

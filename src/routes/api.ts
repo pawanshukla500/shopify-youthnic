@@ -1159,6 +1159,10 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
         shopifyOrderId: true,
         status: true,
         additionalDetails: true,
+        paymentMethod: true,
+        tags: true,
+        financialStatus: true,
+        paymentGateway: true,
         shipment: { select: { waybillNumber: true, courier: true, status: true } },
       },
     });
@@ -1166,10 +1170,10 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
       res.status(404).json({ error: 'Order not found' });
       return;
     }
-    const link = omsGuruSyncService.getLinkFromOrder(order);
+    const view = omsGuruSyncService.presentOrder(order);
     res.json({
       success: true,
-      enabled: omsGuruSyncService.isEnabled(),
+      ...view,
       orderId: order.id,
       shopifyOrderName: order.shopifyOrderName,
       shopifyOrderId: order.shopifyOrderId,
@@ -1184,7 +1188,6 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
               : null,
           }
         : null,
-      omsGuru: link,
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -1218,23 +1221,16 @@ router.post('/orders/:id/omsguru/sync', async (req: Request, res: Response): Pro
       res.status(404).json({ error: 'Order not found' });
       return;
     }
-    let trigger: 'shopify_import' | 'ready_to_dispatch' | 'dispatch_awb' | 'tracking_in_transit' | 'manual_retry' =
-      'manual_retry';
-    if (order.shipment?.waybillNumber) {
-      trigger =
-        order.status === 'IN_TRANSIT' || order.status === 'SHIPPED' || order.shipment.status === 'IN_TRANSIT'
-          ? 'tracking_in_transit'
-          : 'dispatch_awb';
-    } else if (isPrepaidOrder(order) || isCodConfirmed(order)) {
-      trigger = 'ready_to_dispatch';
-    } else {
-      trigger = 'shopify_import';
-    }
+    const trigger = omsGuruSyncService.getTriggerForOrder(order);
     const result = await omsGuruSyncService.syncOrder(orderId, trigger, {
       awb: order.shipment?.waybillNumber || undefined,
       courier: order.shipment?.courier || undefined,
     });
-    res.json({ success: true, trigger, omsGuru: result });
+    res.json({
+      success: true,
+      trigger,
+      ...omsGuruSyncService.presentOrder({ ...order, additionalDetails: { omsGuru: result } }),
+    });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }

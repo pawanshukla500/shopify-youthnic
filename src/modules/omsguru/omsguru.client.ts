@@ -71,13 +71,13 @@ class OmsGuruClient {
 
   private unwrapData(payload: any): any {
     if (payload == null) return null;
-    if (typeof payload.error === 'number' && payload.error !== 0) {
+    if (payload.error != null && String(payload.error) !== '0') {
       const err: any = new Error(payload.message || `OMS Guru error ${payload.error}`);
       err.omsGuruError = payload.error;
       err.omsGuruPayload = { error: payload.error, message: payload.message };
       throw err;
     }
-    return payload.data ?? payload;
+    return Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload;
   }
 
   async listChannels(): Promise<Array<{ id: string; name: string; channel_name: string; company_name: string; status: string }>> {
@@ -115,11 +115,15 @@ class OmsGuruClient {
     subOrderId?: string;
     id?: string;
   }): Promise<OmsGuruOrderDetails | null> {
-    const body = new URLSearchParams();
-    if (params.orderId) body.set('order_id', normalizeOrderName(params.orderId));
-    else if (params.subOrderId) body.set('sub_order_id', String(params.subOrderId).trim());
-    else if (params.id) body.set('id', String(params.id).trim());
-    else throw new Error('order_details requires exactly one of order_id, sub_order_id, or id');
+    const identifiers = Object.entries({
+      order_id: normalizeOrderName(params.orderId),
+      sub_order_id: String(params.subOrderId ?? '').trim(),
+      id: String(params.id ?? '').trim(),
+    }).filter(([, value]) => value);
+    if (identifiers.length !== 1) {
+      throw new Error('order_details requires exactly one of order_id, sub_order_id, or id');
+    }
+    const body = new URLSearchParams(identifiers);
 
     const res = await this.request(() =>
       this.client().post('/order_api/order_details', body.toString(), {
@@ -132,11 +136,21 @@ class OmsGuruClient {
     return null;
   }
 
-  /** Packing evidence list. Requires warehouse_id (verified live). */
-  async packLogs(warehouseId?: string): Promise<any[]> {
+  /** Packing evidence only; date bounds are Unix seconds and at most 45 days apart. */
+  async packLogs(warehouseId?: string, range?: { start: number; end: number }, channelCompanyId?: string): Promise<any[]> {
     const wh = warehouseId || config.omsguru.warehouseId;
     if (!wh) throw new Error('pack_logs requires warehouse_id');
-    const body = new URLSearchParams({ warehouse_id: String(wh) });
+    const end = range?.end ?? Math.floor(Date.now() / 1000);
+    const start = range?.start ?? end - 7 * 86400;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 1431349783 || end > 9999999999 || end < start) {
+      throw new Error('pack_logs requires valid Unix-second date timestamps');
+    }
+    if (end - start > 45 * 86400) throw new Error('pack_logs date range must not exceed 45 days');
+    const body = new URLSearchParams({
+      warehouse_id: String(wh), start_date: String(start), end_date: String(end),
+    });
+    if (channelCompanyId) body.set('channel_company_id', channelCompanyId);
     const res = await this.request(() =>
       this.client().post('/order_api/pack_logs', body.toString(), {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

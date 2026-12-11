@@ -93,13 +93,17 @@ Youthnic confirms with read-back, never by creating a second OMS order.
 
 Read status: `GET /api/orders/:id/omsguru` (AWB masked).
 
-## Live order #26YOU6825 (read-only baseline)
+## Live order #26YOU6825 (processed 2026-12-11)
 
-| System | Observation |
-|---|---|
-| OMS Guru `order_details` | Matched `channel_order_id=26YOU6825`, channel `VB EXPORT - Shopify`, warehouse `DEFAULT 33299`, item status **New**, sub-order `51048257749191`, no AWB. |
-| Youthnic app | Use local DB / Orders screen for current app stage before any dispatch. |
-| Writes | Not attempted live (API write gap). Earlier stages covered by unit tests. |
+| Step | Youthnic | OMS Guru `order_details` |
+|---|---|---|
+| Before | `NEW`, COD, tags `COD, GoKwik`, no AWB | Matched `channel_order_id=26YOU6825`, channel VB EXPORT - Shopify, warehouse DEFAULT 33299, status **New**, sub-order `51048257749191`, no AWB |
+| Import match | `MATCHED` | Still **New** (expected) |
+| COD confirm → Ready to Dispatch | `DISPATCH_PENDING` + tags `COD_CONFIRMED`, `Confirmed` | Pack write → **BLOCKED_WRITE** (`pack_existing_shopify_order_to_status_9`); still **New** |
+| Dispatch | Carrier **Velocity**, AWB booked, local `DISPATCHED` / shipment `CREATED`, Shopify fulfillment pushed | RTS write → **BLOCKED_WRITE** (`ready_to_ship_..._with_external_awb`); still **New**, no tracker |
+| AWB match | Local AWB present (masked in logs/history) | **No AWB** on OMS Guru after dispatch + short wait |
+
+Script: `npx tsx scripts/process-26you6825.ts` (masks AWB). Shopify fulfillment is the only supported outbound tracking path until OMS Guru exposes pack/RTS/external-AWB writes.
 
 ## Code
 

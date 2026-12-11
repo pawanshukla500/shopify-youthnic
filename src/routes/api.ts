@@ -2187,7 +2187,9 @@ router.post('/orders/:id/confirm-cod', async (req: AuthenticatedRequest, res: Re
       });
     });
 
-    invalidateDashboardStatsCache();
+invalidateDashboardStatsCache();
+    // Mirror Ready to Dispatch → OMS Guru Packed (read-back / blocked-write audit).
+    omsGuruSyncService.enqueue(orderId, 'ready_to_dispatch');
     logger.info('COD order confirmed and moved to dispatch queue', { orderId, orderName: order.shopifyOrderName, approvedBy: req.user?.email });
     res.json({
       success: true,

@@ -10,6 +10,8 @@
     "auth:check": "tsx scripts/check-shopify-auth.ts",
     "env:pull": "tsx scripts/pull-env-secrets.ts",
     "delhivery:check": "tsx scripts/check-delhivery-access.ts",
+    "omsguru:check": "tsx scripts/check-omsguru-access.ts",
+    "omsguru:render-check": "node scripts/check-omsguru-render.cjs",
     "webhook:status": "tsx scripts/check-delhivery-access.ts",
     "order:fetch": "tsx scripts/fetch-order.ts",
     "db:generate": "prisma generate",

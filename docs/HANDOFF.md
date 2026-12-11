@@ -178,7 +178,7 @@ Every agent session uses two core tools. They are wired in so new agents get the
 ## 5. Verification Commands
 
 ```bash
-# Run full Vitest suite (88 tests across 15 test files)
+# Run the full Vitest suite
 cmd.exe /c "npm test"
 
 # Build backend (TypeScript)
@@ -192,4 +192,30 @@ cmd.exe /c "cd frontend && npm run build"
 - Added `src/modules/omsguru/*` (rate-limited client, match by `channel_order_id`, warehouse/channel checks, AWB conflict detection, masked history in `Order.additionalDetails.omsGuru` + `OMSGURU_SYNC` trail).
 - Hooks: Shopify import/webhook, post-dispatch AWB, tracking PICKED_UP/IN_TRANSIT, cron `CRON_OMSGURU_SYNC`, API `GET/POST /api/orders/:id/omsguru`.
 - Live baseline `#26YOU6825`: OMS Guru **New** on VB EXPORT - Shopify / DEFAULT 33299. Public API has no pack/RTS/external-AWB write for existing Shopify orders — marked `BLOCKED_WRITE`. Spec: `docs/OMSGURU_SYNC.md`.
+
+### 2026-12-11 — OMS Guru API request verification and false-success fixes (local, not deployed)
+- Live `list_channels`, `warehouses`, `order_details` and `pack_logs` reads passed using the app client. Added `npm run omsguru:check -- 26YOU6825`, a read-only diagnostic with masked output; passing it does not prove packing/dispatch writes work.
+- Fixed invalid/ambiguous order identifiers, string-valued vendor errors and null data handling. Matching now requires every line's order identity, the Shopify/VB EXPORT channel and exact warehouse name; unknown stages cannot verify a split order.
+- Ready To Ship and InTransit require matching nonempty AWBs. Generic reconciliation uses the current local stage; retries recheck changed stages/AWBs and no longer count blocked/conflicting outcomes as successes.
+- Live read-only comparison: Youthnic `#26YOU6825` = `DISPATCHED`, Velocity shipment `CREATED`, local AWB present; OMS Guru = **New**, no AWB. Full automation remains **blocked**, not accepted as working end-to-end. No order, shipment or production database mutations were performed during these checks.
+- Validation: 827 tests / 77 files passed, including 45 OMS Guru tests; backend and frontend builds passed. Coverage tooling absent, backend lint script absent. Changes are uncommitted and undeployed.
+
+### 2026-12-11 — OMS Guru contract alignment and comparison layout (local, update goal still open)
+- Read the complete published OpenAPI schemas. Corrected `pack_logs` to include Unix-second date bounds (default seven days, maximum 45); diagnostic additionally filters the verified Shopify channel and labels counts as first-page-only. The latest scoped live count is **0**, not the earlier warehouse-wide 50.
+- Added documented status aliases/codes (including ReadyToShip, Pending, Delivered and separate return/cancellation branches). Manual route and cron share the current-stage decision. Status responses expose expected stage, current verification and AWB-match state, with masked tracking evidence/history.
+- Added an OMS Guru panel to Order Overview using existing components/theme tokens: expected/observed stages, AWB comparison, channel/warehouse/courier, last check and recent history. Check again only reconciles; blocked or stale matches do not claim an update succeeded.
+- Inspected the signed-in Shopify channel settings without saving changes. Page-level browser attachment lacked host authorization; no permissions/cookies were changed or exported. Read-only requests to observed web settings routes using API credentials returned HTML 302/403, not a documented private write API.
+- Real app-service/live-API/database check on `#26YOU6825`: expected Ready To Ship, remote New, no remote AWB, `BLOCKED_WRITE`, `verified: false`. Its app reconciliation JSON/history was saved. No remote OMS Guru record, business order status, inventory or carrier booking was changed.
+- Validation: **855 tests / 78 files passed**, backend and frontend builds passed; actual panel markup rendered for blocked/disabled/verified fixtures. Browser interaction/responsive acceptance and coverage remain unverified.
+- **Not completed:** automatic Ready-to-Ship/AWB writes still require an OMS Guru-supported existing-Shopify-order write contract. Local changes are uncommitted and undeployed; do not report this UI/reconciliation work as working end-to-end automation.
+
+### 2026-12-11 — PowerShell-safe OMS Guru panel check
+- The pasted multiline esbuild here-string triggered a PSReadLine `SetCursorPosition` / negative `top` exception during interactive input. Those attempts have unknown Node execution status; they are not passing render-check evidence.
+- Added `scripts/check-omsguru-render.cjs` and `npm run omsguru:render-check`, using the already-installed TSX/React packages, seeded React Query fixtures and a stubbed API module. It asserts rendered blocked/disabled/verified states and no API calls, with a normal nonzero exit on failure.
+- Verified the short command passed all 3 renders and `npm test -- tests/omsguru-panel.spec.ts` passed all 7 tests. No PowerShell profile/module settings, live orders, databases or APIs were changed. This does not resolve the outstanding OMS Guru write capability or verify browser layout.
+
+### 2026-12-11 — Draft PR preparation
+- Prepared `fix/omsguru-reconciliation-panel` from `origin/main`; the earlier schema-preservation PR is already merged and is not part of this new change.
+- Final local gates: 855 tests across 78 files, backend build, frontend build, and all 3 offline panel renders passed. No new dependency or schema migration is required.
+- Review scope is API contract corrections, truthful reconciliation, the comparison panel and repeatable diagnostics. Existing-Shopify-order Ready-to-Ship/AWB writes remain blocked on vendor API support. Browser interaction/responsive acceptance is still unverified; nothing is merged or deployed by this preparation.
 

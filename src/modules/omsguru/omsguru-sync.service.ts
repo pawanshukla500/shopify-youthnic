@@ -4,8 +4,10 @@ import { config } from '../../config';
 import logger from '../../utils/logger';
 import { recordAccountTrailEvent } from '../accounts/account-trail.service';
 import { isApprovedForDispatch } from '../orders/order-tabs';
+import type { OrderTabSnapshot } from '../orders/order-tabs';
 import omsGuruClient from './omsguru.client';
 import {
+  forwardStageRank,
   isLaterOrEqualStage,
   maskAwb,
   normalizeOrderName,
@@ -16,6 +18,7 @@ import {
   type OmsGuruOrderDetails,
   type OmsGuruSyncOutcome,
   type OmsGuruTransition,
+  type OmsGuruOrderView,
 } from './omsguru.types';
 
 /**
@@ -62,17 +65,7 @@ function observedFromDetails(details: OmsGuruOrderDetails): {
     code: parseStatusCode(i.status_id ?? i.status),
   }));
   // Prefer the least-advanced line so partial packs stay visible.
-  const rank = (c: number | null) => {
-    if (c == null) return 99;
-    const map: Record<number, number> = {
-      [OMSGURU_STATUS.NEW]: 1,
-      [OMSGURU_STATUS.PACKED]: 2,
-      [OMSGURU_STATUS.READY_TO_SHIP]: 3,
-      [OMSGURU_STATUS.IN_TRANSIT]: 4,
-    };
-    return map[c] ?? 50;
-  };
-  statuses.sort((a, b) => rank(a.code) - rank(b.code));
+  statuses.sort((a, b) => forwardStageRank(a.code) - forwardStageRank(b.code));
   const top = statuses[0];
   return {
     statusText: top?.text || null,
@@ -86,14 +79,13 @@ function warehouseOk(details: OmsGuruOrderDetails): boolean {
   const expected = (config.omsguru.warehouseName || '').trim().toLowerCase();
   if (!expected) return true;
   const got = String(details.warehouse || '').trim().toLowerCase();
-  return !got || got === expected || got.includes(expected) || expected.includes(got);
+  return got === expected;
 }
 
 function channelOk(details: OmsGuruOrderDetails): boolean {
   const ch = String(details.channel || '').toLowerCase();
   const co = String(details.company || '').toLowerCase();
-  if (!ch && !co) return true;
-  return /shopify/.test(ch) || /shopify/.test(co) || /vb\s*export/.test(co);
+  return /shopify/.test(ch) && /vb\s*export/.test(co || ch);
 }
 
 function awbConflict(details: OmsGuruOrderDetails, awb?: string | null): string | null {
@@ -104,13 +96,72 @@ function awbConflict(details: OmsGuruOrderDetails, awb?: string | null): string 
   return `OMS Guru already has AWB ${maskAwb(remote)} which differs from ${maskAwb(local)}`;
 }
 
+function awbMatches(details: OmsGuruOrderDetails, awb?: string | null): boolean {
+  const remote = String(details.shipment_tracker || '').trim().toLowerCase();
+  const local = String(awb || '').trim().toLowerCase();
+  return Boolean(remote && local && remote === local);
+}
+
 class OmsGuruSyncService {
   isEnabled(): boolean {
     return config.omsguru.enabled && omsGuruClient.isConfigured();
   }
 
   getLinkFromOrder(order: { additionalDetails?: unknown }): OmsGuruLinkState | null {
-    return readLink(order.additionalDetails);
+    return this.presentLink(readLink(order.additionalDetails));
+  }
+
+  private presentLink(link: OmsGuruLinkState | null, localAwb?: string | null): OmsGuruLinkState | null {
+    if (!link) return null;
+    const references = [localAwb, link.shipmentTracker].filter((value): value is string => Boolean(value));
+    const redact = (value?: string | null) => {
+      if (!value) return value;
+      for (const ref of references) value = value.split(ref).join(maskAwb(ref)!);
+      return value;
+    };
+    return {
+      ...link,
+      shipmentTracker: maskAwb(link.shipmentTracker),
+      pendingReason: redact(link.pendingReason),
+      lastError: redact(link.lastError),
+      history: link.history?.map((entry) => ({
+        ...entry,
+        expected: entry.outcome === 'CONFLICT' && /AWB/i.test(entry.note || '') ? maskAwb(entry.expected) : redact(entry.expected),
+        observed: entry.outcome === 'CONFLICT' && /AWB/i.test(entry.note || '') ? maskAwb(entry.observed) : redact(entry.observed),
+        shipmentRef: maskAwb(entry.shipmentRef), note: redact(entry.note),
+      })),
+    };
+  }
+
+  presentOrder(order: OrderTabSnapshot & { additionalDetails?: unknown }): OmsGuruOrderView {
+    const link = readLink(order.additionalDetails);
+    const trigger = this.getTriggerForOrder(order);
+    const expectedStatusCode = this.expectedStatusCode(order);
+    const local = order.shipment?.waybillNumber;
+    const remote = link?.shipmentTracker;
+    const awbMatch = !link ? 'NOT_CHECKED' : !local && !remote ? 'NOT_APPLICABLE' : !local ? 'MISSING_LOCAL' :
+      !remote ? 'MISSING_REMOTE' : awbMatches({ shipment_tracker: remote }, local) ? 'MATCH' : 'CONFLICT';
+    return {
+      enabled: this.isEnabled(),
+      expectedStatus: expectedStatusCode ? statusLabel(expectedStatusCode) : 'Not applicable for this order state',
+      expectedStatusCode,
+      verified: this.isEnabled() && Boolean(link?.matched) &&
+        (link?.lastOutcome === 'MATCHED' || link?.lastOutcome === 'VERIFIED') &&
+        link.lastTransition === this.transitionFor(trigger) &&
+        isLaterOrEqualStage(link.observedStatusCode ?? null, expectedStatusCode) &&
+        (expectedStatusCode === OMSGURU_STATUS.NEW || expectedStatusCode === OMSGURU_STATUS.PACKED || awbMatch === 'MATCH'),
+      awbMatch,
+      omsGuru: this.presentLink(link, local),
+    };
+  }
+
+  private expectedStatusCode(order: OrderTabSnapshot): number {
+    if (order.status && !['NEW', 'DISPATCH_PENDING', 'DISPATCHED', 'SHIPPED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(order.status)) return 0;
+    if (order.status === 'DELIVERED' || order.shipment?.status === 'DELIVERED') return OMSGURU_STATUS.DELIVERED;
+    const trigger = this.getTriggerForOrder(order);
+    return trigger === 'tracking_in_transit' ? OMSGURU_STATUS.IN_TRANSIT :
+      trigger === 'dispatch_awb' ? OMSGURU_STATUS.READY_TO_SHIP :
+      trigger === 'ready_to_dispatch' ? OMSGURU_STATUS.PACKED : OMSGURU_STATUS.NEW;
   }
 
   /** Fire-and-forget wrapper so dispatch/import paths never fail on OMS Guru. */
@@ -145,6 +196,9 @@ class OmsGuruSyncService {
       include: { items: true, shipment: true },
     });
     if (!order) throw new Error(`Order not found: ${orderId}`);
+    if (trigger === 'manual_retry' || trigger === 'cron_retry') {
+      trigger = this.getTriggerForOrder(order);
+    }
 
     const previous = readLink(order.additionalDetails) || { matched: false, history: [] };
     const channelOrderId = normalizeOrderName(order.shopifyOrderName);
@@ -171,6 +225,18 @@ class OmsGuruSyncService {
         lastTransition: 'IMPORT_MATCH',
         channelOrderId,
       }, trigger, 'New (16)', null, extras?.awb);
+    }
+
+    const items = Array.isArray(details.order_items) ? details.order_items : [];
+    if (!items.length || items.some((item) => normalizeOrderName(item.channel_order_id) !== channelOrderId)) {
+      return this.persist(order.id, previous, {
+        matched: false,
+        pendingReason: 'OMS Guru response does not identify the requested Shopify order on every line',
+        lastOutcome: 'CONFLICT',
+        lastError: null,
+        lastTransition: 'IMPORT_MATCH',
+        channelOrderId,
+      }, trigger, channelOrderId, null, extras?.awb);
     }
 
     if (!channelOk(details)) {
@@ -218,17 +284,15 @@ class OmsGuruSyncService {
         lastOutcome: 'CONFLICT',
         lastError: conflict,
         lastTransition: this.transitionFor(trigger),
-      }, trigger, extras?.awb || order.shipment?.waybillNumber || null, details.shipment_tracker ? String(details.shipment_tracker) : null, extras?.awb);
+      }, trigger, maskAwb(extras?.awb || order.shipment?.waybillNumber), maskAwb(details.shipment_tracker), extras?.awb || order.shipment?.waybillNumber);
     }
 
     // Import match: stay New (16).
-    if (trigger === 'shopify_import' || trigger === 'cron_retry' || trigger === 'manual_retry') {
-      const ok =
-        observed.statusCode == null ||
-        isLaterOrEqualStage(observed.statusCode, OMSGURU_STATUS.NEW);
+    if (trigger === 'shopify_import') {
+      const ok = isLaterOrEqualStage(observed.statusCode, OMSGURU_STATUS.NEW);
       return this.persist(order.id, previous, {
         ...baseMatch,
-        lastOutcome: ok ? (trigger === 'shopify_import' ? 'MATCHED' : 'VERIFIED') : 'CONFLICT',
+        lastOutcome: ok ? 'MATCHED' : 'CONFLICT',
         lastError: ok ? null : `Unexpected status ${statusLabel(observed.statusCode, observed.statusText)}`,
         lastTransition: 'IMPORT_MATCH',
       }, trigger, 'New (16)', statusLabel(observed.statusCode, observed.statusText), extras?.awb);
@@ -267,16 +331,20 @@ class OmsGuruSyncService {
 
     if (trigger === 'tracking_in_transit') {
       // InTransit is expected via carrier tracking import, not a Youthnic write.
-      const ok = isLaterOrEqualStage(observed.statusCode, OMSGURU_STATUS.IN_TRANSIT);
+      const expectedCode = order.status === 'DELIVERED' || order.shipment?.status === 'DELIVERED'
+        ? OMSGURU_STATUS.DELIVERED : OMSGURU_STATUS.IN_TRANSIT;
+      const expectedLabel = statusLabel(expectedCode);
+      const ok = isLaterOrEqualStage(observed.statusCode, expectedCode) &&
+        awbMatches(details, extras?.awb || order.shipment?.waybillNumber);
       return this.persist(order.id, previous, {
         ...baseMatch,
         lastOutcome: ok ? 'VERIFIED' : 'PENDING_MATCH',
         lastError: ok
           ? null
-          : `Waiting for OMS Guru tracking import to reach InTransit (18); observed ${statusLabel(observed.statusCode, observed.statusText)}`,
+          : `Waiting for OMS Guru tracking import to reach ${expectedLabel} with matching AWB; observed ${statusLabel(observed.statusCode, observed.statusText)}`,
         lastTransition: 'IN_TRANSIT',
         pendingReason: ok ? null : 'Awaiting carrier tracking import in OMS Guru',
-      }, trigger, 'InTransit (18)', statusLabel(observed.statusCode, observed.statusText), extras?.awb || order.shipment?.waybillNumber);
+      }, trigger, expectedLabel, statusLabel(observed.statusCode, observed.statusText), extras?.awb || order.shipment?.waybillNumber);
     }
 
     return this.persist(order.id, previous, {
@@ -284,6 +352,16 @@ class OmsGuruSyncService {
       lastOutcome: 'VERIFIED',
       lastTransition: 'RECONCILE',
     }, trigger, null, statusLabel(observed.statusCode, observed.statusText), extras?.awb);
+  }
+
+  getTriggerForOrder(order: OrderTabSnapshot): YouthnicOmsGuruTrigger {
+    if (order.shipment?.waybillNumber) {
+      return ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SHIPPED', 'DELIVERED'].includes(order.status || '') ||
+        ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(order.shipment.status || '')
+        ? 'tracking_in_transit'
+        : 'dispatch_awb';
+    }
+    return isApprovedForDispatch(order) ? 'ready_to_dispatch' : 'shopify_import';
   }
 
   private transitionFor(trigger: YouthnicOmsGuruTrigger): OmsGuruTransition {
@@ -318,11 +396,7 @@ class OmsGuruSyncService {
 
     // Already at or past the stage (e.g. channel imported Shopify fulfillment).
     if (isLaterOrEqualStage(observed.statusCode, expectedCode)) {
-      const awbOk =
-        !args.requireAwbMatch ||
-        !awb ||
-        !details.shipment_tracker ||
-        String(details.shipment_tracker).trim().toLowerCase() === String(awb).trim().toLowerCase();
+      const awbOk = !args.requireAwbMatch || awbMatches(details, awb);
       if (awbOk) {
         return this.persist(args.order.id, previous, {
           ...baseMatch,
@@ -452,34 +526,25 @@ class OmsGuruSyncService {
 
     for (const order of orders) {
       const link = readLink(order.additionalDetails);
+      const trigger = this.getTriggerForOrder(order);
       const needs =
         !link ||
         !link.matched ||
+        link.lastTransition !== this.transitionFor(trigger) ||
+        (Boolean(order.shipment?.waybillNumber) && !awbMatches({ shipment_tracker: link.shipmentTracker }, order.shipment?.waybillNumber)) ||
         link.lastOutcome === 'PENDING_MATCH' ||
         link.lastOutcome === 'BLOCKED_WRITE' ||
+        link.lastOutcome === 'CONFLICT' ||
         link.lastOutcome === 'ERROR';
       if (!needs) continue;
 
       attempted++;
-      let trigger: YouthnicOmsGuruTrigger = 'cron_retry';
-      if (order.shipment?.waybillNumber) {
-        if (['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SHIPPED'].includes(order.status) || order.shipment.status === 'IN_TRANSIT') {
-          trigger = 'tracking_in_transit';
-        } else {
-          trigger = 'dispatch_awb';
-        }
-      } else if (isApprovedForDispatch(order)) {
-        trigger = 'ready_to_dispatch';
-      } else {
-        trigger = 'shopify_import';
-      }
-
       try {
         const result = await this.syncOrder(order.id, trigger, {
           awb: order.shipment?.waybillNumber || undefined,
           courier: order.shipment?.courier || undefined,
         });
-        if (result.matched && result.lastOutcome !== 'PENDING_MATCH' && result.lastOutcome !== 'ERROR') matched++;
+        if (result.matched && (result.lastOutcome === 'MATCHED' || result.lastOutcome === 'VERIFIED')) matched++;
         else stillPending++;
       } catch {
         stillPending++;

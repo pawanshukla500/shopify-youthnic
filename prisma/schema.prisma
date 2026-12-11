@@ -121,10 +121,11 @@ model Order {
   hasUrgentSupport Boolean @default(false)
   supportFlag      String? // e.g. "URGENT_DAMAGE_CLAIM", "RETURN_WINDOW_EXPIRING", "DELAY_COMPLAINT"
 
-  // Relations
-  items              OrderItem[]
-  shipment           Shipment?
-  returns            Return[]
+// Relations
+  items               OrderItem[]
+  shipment            Shipment?
+  additionalShipments AdditionalShipment[]
+  returns             Return[]
   accountTrailEvents AccountTrailEvent[]
   notifications      Notification[]
   syncLogs           SyncLog[]
@@ -177,7 +178,55 @@ model OrderItem {
   // Relations
   returns ReturnItem[]
 
+@@index([orderId])
+}
+
+// Follow-up / remaining-SKU prepaid parcels. Does not overwrite Order.shipment.
+model AdditionalShipment {
+  id                    Int            @id @default(autoincrement())
+  orderId               Int
+  order                 Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  waybillNumber         String?        @unique
+  velocityOrderId       String?
+  velocityShipmentId    String?
+  courier               String         @default("Velocity")
+  carrierName           String?
+  carrierId             String?
+  reason                String?
+  items                 Json?
+  grossAmount           Float          @default(0)
+  discountAmount        Float          @default(0)
+  netAmount             Float          @default(0)
+  gstAmount             Float          @default(0)
+  declaredValue         Float?
+  paymentMode           String?        @default("Pre-paid")
+  codAmount             Float?         @default(0)
+  status                ShipmentStatus @default(CREATED)
+  trackingStatus        String?
+  trackingLocation      String?
+  trackingUpdatedAt     DateTime?
+  expectedDeliveryDate  DateTime?
+  trackingHistory       Json?
+  labelUrl              String?
+  manifestedByOms       Boolean        @default(true)
+  omsManifestedAt       DateTime?
+  deliveredAt           DateTime?
+  forwardCharge         Float?
+  rtoCharge             Float?         @default(0)
+  totalDebited          Float?         @default(0)
+  totalCredited         Float?         @default(0)
+  netBilledCost         Float?         @default(0)
+  shippingCostSource    String?
+  billingStatus         String?        @default("ESTIMATE")
+  walletTransactions    Json?
+  shippingCostUpdatedAt DateTime?
+  lastBilledAt          DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
   @@index([orderId])
+  @@index([status])
+  @@index([status, trackingUpdatedAt])
 }
 
 // ─── Shipments via Delhivery ──────────────────────────────

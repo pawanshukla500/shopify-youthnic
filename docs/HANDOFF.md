@@ -4,7 +4,8 @@
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
-> **OMS Guru**: match + stage audit for the native Shopify channel (`docs/OMSGURU_SYNC.md`). Packed/Ready-To-Ship API writes are blocked until OMS Guru exposes them; Youthnic still matches New (16), retries import delays, and verifies AWB/stage on read-back.  
+> **OMS Guru**: match + stage audit (`docs/OMSGURU_SYNC.md`); pack/RTS writes blocked on public API. Live `#26YOU6825` dispatched in Youthnic; OMS Guru stayed New.  
+> **Deploy note**: production DB already has `AdditionalShipment` (2 rows). Schema must keep that model or `prisma db push` refuses without `--accept-data-loss`.  
 
 ---
 

@@ -34,7 +34,10 @@ export interface GatewaySettlementLine {
   references: string[];
   utr: string;
   settledAt: Date;
-  amount: number | null; // rupees
+  grossAmount?: number | null; // rupees
+  amount: number | null; // rupees (net settled)
+  serviceCharge?: number | null; // rupees (taxable TDR / MDR before GST)
+  gst?: number | null; // rupees (GST on TDR / MDR)
   fee: number | null; // rupees, charges + tax
   settlementRef: string;
 }
@@ -183,12 +186,19 @@ export async function fetchEasebuzzSettlements(from: Date, to: Date): Promise<Ga
     const utr = payout?.bank_transaction_id || payout?.utr || '';
     const settledAt = parseDateLoose(String(payout?.payout_actual_date || payout?.payout_date || '')) || new Date();
     for (const txn of payout?.peb_transactions || []) {
+      const sc = Number(txn?.peb_service_charge || txn?.service_charge || 0);
+      const gst = Number(txn?.peb_service_tax || txn?.service_tax || txn?.gst || 0);
+      const gross = Number(txn?.amount ?? txn?.transaction_amount ?? NaN);
+      const settled = Number(txn?.peb_settlement_amount ?? txn?.settlement_amount ?? NaN);
       lines.push({
         references: [txn?.txnid, txn?.easepayid, txn?.merchant_txnid].filter(Boolean).map(String),
         utr,
         settledAt,
-        amount: Number(txn?.peb_settlement_amount ?? txn?.settlement_amount ?? NaN) || null,
-        fee: Number(txn?.peb_service_charge || 0) + Number(txn?.peb_service_tax || 0) || null,
+        grossAmount: Number.isFinite(gross) ? gross : null,
+        amount: Number.isFinite(settled) ? settled : null,
+        serviceCharge: sc || gst ? sc : null,
+        gst: sc || gst ? gst : null,
+        fee: sc + gst || null,
         settlementRef: String(payout?.payout_id || payout?.id || utr),
       });
     }

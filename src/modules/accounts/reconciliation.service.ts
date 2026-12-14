@@ -267,7 +267,9 @@ export async function recordPaymentReceived(
         paymentReceivedUtr: payment.utr || previous.paymentReceivedUtr || null,
         paymentReceivedRef: isLegacyVelocityPlaceholder ? (payment.ref || payment.utr || null) : (previous.paymentReceivedRef || payment.ref || null),
         paymentReceivedSource: isLegacyVelocityPlaceholder ? payment.source : (previous.paymentReceivedSource || payment.source),
-        ...(!recorded && payment.gatewayFee !== undefined && payment.gatewayFee !== null ? { gatewayFee: payment.gatewayFee } : {}),
+        ...((!recorded || previous.gatewayFee === null) && payment.gatewayFee !== undefined && payment.gatewayFee !== null
+          ? { gatewayFee: payment.gatewayFee }
+          : {}),
         paymentVerified: true,
         paymentVerifiedAt: isLegacyVelocityPlaceholder ? payment.receivedAt : (previous.paymentVerifiedAt || payment.receivedAt),
       },
@@ -1295,10 +1297,24 @@ export async function importGatewaySettlement(
       (parseAmount(row['IGST'] || row['igst']) || 0) +
       (parseAmount(row['CGST'] || row['cgst']) || 0) +
       (parseAmount(row['SGST'] || row['sgst']) || 0);
-    const rawTxnAmt = (columns.amount ? parseAmount(row[columns.amount]) : null) || parseAmount(row['Transaction Amount']) || 0;
-    const rawSc = parseAmount(row['Service Charge'] || row['service charge'] || (columns.fee ? row[columns.fee] : null)) || 0;
-    const rawGst = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) || 0);
-    const rawNet = parseAmount(row['Settlement Amount'] || row['settlement amount']) || (rawTxnAmt - rawSc - rawGst);
+    const rawSc = parseAmount(row['Service Charge'] || row['service charge'] || (columns.fee ? row[columns.fee] : null)) ?? 0;
+    const rawGst = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) ?? 0);
+    const parsedSettlementAmt =
+      parseAmount(row['Settlement Amount'] || row['settlement amount']) ??
+      (columns.amount ? parseAmount(row[columns.amount]) : null);
+    const rawTxnAmt =
+      parseAmount(
+        row['Transaction Amount'] ||
+        row['transaction amount'] ||
+        row['Gross Amount'] ||
+        row['gross amount'] ||
+        row['Order Amount'] ||
+        row['Split Amount']
+      ) ??
+      (parsedSettlementAmt !== null ? Math.round((parsedSettlementAmt + rawSc + rawGst) * 100) / 100 : 0);
+    const rawNet =
+      parsedSettlementAmt ??
+      Math.max(0, Math.round((rawTxnAmt - rawSc - rawGst) * 100) / 100);
     const rowTxnDate = (columns.date && parseDateLoose(row[columns.date])) || parseDateLoose(row['Transaction Date']) || at;
 
     if (!order) {
@@ -1358,8 +1374,7 @@ export async function importGatewaySettlement(
     const rowAmount = columns.amount ? parseAmount(row[columns.amount]) : null;
     if (rowAmount === null || rowAmount < 0) { unmatched.push(orderRef || txn); notes.push(`${orderRef || txn}: settlement amount missing/negative; review instead of inferring a credit.`); continue; }
     entry.amount += rowAmount;
-    const rowTaxVal = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) || 0);
-    entry.fee += Math.abs((columns.fee && parseAmount(row[columns.fee])) || 0) + Math.abs(rowTaxVal);
+    entry.fee += Math.abs(rawSc) + Math.abs(rawGst);
     if (entry.utr && utr && entry.utr !== utr) {
       ambiguousOrders.add(order.id); perOrder.delete(order.id); unmatched.push(orderRef || txn);
       notes.push(`${orderRef || txn}: multiple bank UTRs for one order; requires reconciliation rather than overwriting one.`);
@@ -1435,9 +1450,11 @@ export async function importGatewaySettlement(
     defaults.utr ||
     null;
 
-  const grossFinal = sheetMeta.totalAmount ?? totalSettled;
-  const feeFinal = sheetMeta.totalServiceCharge ?? 0;
-  const gstFinal = sheetMeta.totalGst ?? 0;
+  const sumRows = (fn: (r: (typeof collectedSettledRows)[number]) => number) =>
+    Math.round(collectedSettledRows.reduce((s, r) => s + fn(r), 0) * 100) / 100;
+  const grossFinal = sheetMeta.totalAmount ?? (sumRows((r) => r.transactionAmount) || totalSettled);
+  const feeFinal = sheetMeta.totalServiceCharge ?? sumRows((r) => r.serviceCharge);
+  const gstFinal = sheetMeta.totalGst ?? sumRows((r) => r.gst);
   const netFinal = sheetMeta.totalPayableAmount ?? totalSettled;
   const refundFinal = sheetMeta.refundedAmount ?? 0;
 

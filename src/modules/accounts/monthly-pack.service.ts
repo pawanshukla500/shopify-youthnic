@@ -105,8 +105,23 @@ export async function loadPackData(month: string): Promise<PackData> {
       ? prisma.shipment.findMany({ where: { waybillNumber: { in: exchangeAwbs } }, include: { order: { select: { shopifyOrderName: true } } } })
       : Promise.resolve([] as any[]),
     prisma.gatewaySettlementOrder.findMany({
-      where: { transactionDate: { gte: prevStart, lt: end }, batch: { gateway: 'EASEBUZZ' } },
-      select: { id: true, orderId: true, shopifyOrderName: true, easebuzzTrxnId: true, merchantTrxnId: true, serviceCharge: true, gst: true, transactionDate: true, transactionAmount: true, status: true },
+      where: {
+        OR: [{ transactionDate: { gte: prevStart, lt: end } }, { batch: { settlementDate: { gte: prevStart, lt: end } } }],
+        batch: { gateway: 'EASEBUZZ' },
+      },
+      select: {
+        id: true,
+        orderId: true,
+        shopifyOrderName: true,
+        easebuzzTrxnId: true,
+        merchantTrxnId: true,
+        serviceCharge: true,
+        gst: true,
+        transactionDate: true,
+        transactionAmount: true,
+        status: true,
+        batch: { select: { settlementDate: true } },
+      },
     }),
     prisma.gatewaySettlementRefund.findMany({
       where: { orderId: { not: null } },
@@ -363,17 +378,18 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
     }
   }
 
-  // Gateway fees. Each settled prepaid order carries fee + GST from the settlement file, dated by paymentReceivedAt
-  // (the file's settlement date). On that basis Easebuzz Oct-2026 = ₹5,222.81, exactly its invoice; by transaction
-  // date it was ₹5,081.44. If a provider's bill starts to differ, check the bill period against this date first.
+  // Gateway fees. Easebuzz bills monthly GST by payout batch date (GatewaySettlementBatch.settlementDate),
+  // which can lead next-day NEFT bank credit (o.paymentReceivedAt) at month end (e.g. PTZ131XJSY Nov 30 payout -> Dec 1 bank credit).
   const rowsByOrder = new Map<number, any[]>();
   for (const row of data.settlementRows) if (row.orderId) rowsByOrder.set(row.orderId, [...(rowsByOrder.get(row.orderId) || []), row]);
   for (const o of realOrders) {
-    if (!inMonth(o.paymentReceivedAt) || isCodOrder(o)) continue;
+    if (isCodOrder(o)) continue;
     const rail = resolvePaymentRailName({ ...o, shipment: null });
     if (rail !== 'EaseBuzz' && rail !== 'PhonePe') continue;
-    const fee = n(o.gatewayFee);
     const rows = (rowsByOrder.get(o.id) || []).filter((r) => r.status === 'MATCHED');
+    const chargeDate = rail === 'EaseBuzz' && rows[0]?.batch?.settlementDate ? rows[0].batch.settlementDate : o.paymentReceivedAt;
+    if (!inMonth(chargeDate)) continue;
+    const fee = n(o.gatewayFee);
     const rowTotal = sum(rows.map((r) => n(r.serviceCharge) + n(r.gst)));
     // Use the settlement file's own fee/GST split when its rows add up to the order's fee.
     const split = rows.length && Math.abs(rowTotal - fee) <= 0.05
@@ -381,7 +397,7 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
       : split18(fee);
     charges.push({
       category: 'Gateway', provider: rail === 'PhonePe' ? 'PHONEPE' : 'EASEBUZZ', orderNo: o.shopifyOrderName,
-      reference: o.paymentReceivedRef || o.paymentReference || '', date: o.paymentReceivedAt, ...split, total: money(fee)!,
+      reference: o.paymentReceivedRef || o.paymentReference || '', date: chargeDate, ...split, total: money(fee)!,
       actual: o.gatewayFee !== null, basis: o.gatewayFee === null ? 'Settled, but no fee recorded' : `${o.paymentReceivedSource || 'Settlement'} fee`,
     });
   }

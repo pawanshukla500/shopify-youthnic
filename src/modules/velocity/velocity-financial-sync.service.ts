@@ -73,19 +73,59 @@ export function velocityCostFields(forwardFreight: number, rtoFreight: number, n
   };
 }
 
-// Shared by the bulk and single-order syncs so the order card's ledger rows match either way
-function toWalletTransactions(awb: string, charges: any[]) {
-  return charges.map((c: any, idx: number) => ({
-    txnId: `VEL-CHG-${awb}-${idx + 1}`,
-    date: new Date().toISOString(),
-    type: (c.amountWithGst >= 0 ? 'debit' : 'credit') as 'debit' | 'credit',
-    amount: Math.abs(c.amountWithGst),
-    amountWithoutGst: c.amountWithoutGst,
-    eventType: c.eventType,
-    transactionType: c.transactionType,
-    description: `Velocity ${c.transactionType || c.eventType}`,
-    source: 'VELOCITY_API',
-  }));
+function isCreditCharge(c: any): boolean {
+  const event = String(c.eventType || '').toLowerCase();
+  const txn = String(c.transactionType || '').toLowerCase();
+  return txn.includes('credit') || event.includes('credit') || Number(c.amountWithGst || 0) < 0;
+}
+
+/**
+ * Shared by bulk and single-order syncs: Velocity returns positive amounts even on
+ * transaction_type="credit" (e.g. shipment_cod_credit on RTO), so signed netting keeps
+ * debits, credits, forwardCharge, and rtoCharge accurate.
+ */
+export function summarizeVelocityCharges(awb: string, charges: any[]) {
+  const round = (n: number) => Math.round(n * 100) / 100;
+  let debits = 0;
+  let credits = 0;
+  let forwardFreight = 0;
+  let rtoFreight = 0;
+
+  for (const c of charges) {
+    const absAmt = Math.abs(Number(c.amountWithGst || 0));
+    const credit = isCreditCharge(c);
+    const signedAmt = credit ? -absAmt : absAmt;
+    const event = String(c.eventType || '').toLowerCase();
+    const txn = String(c.transactionType || '').toLowerCase();
+
+    if (txn.includes('rto') || event.includes('rto')) {
+      rtoFreight += signedAmt;
+    } else if (credit || txn.includes('forward') || txn.includes('freight') || event.includes('debit')) {
+      forwardFreight += signedAmt;
+    }
+
+    if (credit) credits += absAmt;
+    else debits += absAmt;
+  }
+
+  return {
+    debits: round(debits),
+    credits: round(credits),
+    netCost: round(Math.max(0, debits - credits)),
+    forwardFreight: round(Math.max(0, forwardFreight)),
+    rtoFreight: round(Math.max(0, rtoFreight)),
+    walletTransactions: charges.map((c: any, idx: number) => ({
+      txnId: `VEL-CHG-${awb}-${idx + 1}`,
+      date: new Date().toISOString(),
+      type: (isCreditCharge(c) ? 'credit' : 'debit') as 'debit' | 'credit',
+      amount: Math.abs(Number(c.amountWithGst || 0)),
+      amountWithoutGst: c.amountWithoutGst,
+      eventType: c.eventType,
+      transactionType: c.transactionType,
+      description: `Velocity ${c.transactionType || c.eventType}`,
+      source: 'VELOCITY_API',
+    })),
+  };
 }
 
 export class VelocityFinancialSyncService {
@@ -476,7 +516,7 @@ export class VelocityFinancialSyncService {
             ? await prisma.return.findFirst({ where: { returnWaybillNumber: awb }, select: { id: true } })
             : null;
           if (reverse) {
-            const net = Math.round(charges.reduce((t: number, c: any) => t + Number(c.amountWithGst || 0), 0) * 100) / 100;
+            const net = summarizeVelocityCharges(awb, charges).netCost;
             await prisma.return.update({ where: { id: reverse.id }, data: { shippingCharge: net, shippingCostSource: 'ACTUAL' } });
             chargesAudited++;
             totalBilledCharges += net;
@@ -486,38 +526,13 @@ export class VelocityFinancialSyncService {
           const order = await findOrderByReference(awb);
           if (!order || !order.shipment) continue;
 
-          let debits = 0;
-          let credits = 0;
-          let forwardFreight = 0;
-          let rtoFreight = 0;
-
-          for (const c of charges) {
-            const amountWithGst = Number(c.amountWithGst || 0);
-            const event = String(c.eventType || '').toLowerCase();
-            const txn = String(c.transactionType || '').toLowerCase();
-
-            if (txn.includes('rto') || event.includes('rto')) {
-              rtoFreight += Math.abs(amountWithGst);
-            } else if (txn.includes('forward') || txn.includes('freight') || event.includes('debit')) {
-              forwardFreight += Math.abs(amountWithGst);
-            }
-
-            if (amountWithGst >= 0) {
-              debits += amountWithGst;
-            } else {
-              credits += Math.abs(amountWithGst);
-            }
-          }
-
-          const netCost = Math.round((debits - credits) * 100) / 100;
-
-          const walletTransactions = toWalletTransactions(awb, charges);
+          const { debits, credits, netCost, forwardFreight, rtoFreight, walletTransactions } = summarizeVelocityCharges(awb, charges);
 
           await prisma.shipment.update({
             where: { id: order.shipment.id },
             data: {
-              totalDebited: Math.round(debits * 100) / 100,
-              totalCredited: Math.round(credits * 100) / 100,
+              totalDebited: debits,
+              totalCredited: credits,
               netBilledCost: netCost,
               ...velocityCostFields(forwardFreight, rtoFreight, netCost),
               walletTransactions,
@@ -931,36 +946,13 @@ export class VelocityFinancialSyncService {
       const chargesRes = await this.vService.getShippingCharges([waybill]);
       const item = chargesRes[0];
       if (item && item.charges && item.charges.length > 0) {
-        let debits = 0;
-        let credits = 0;
-        let forwardFreight = 0;
-        let rtoFreight = 0;
-
-        for (const c of item.charges) {
-          const amountWithGst = Number(c.amountWithGst || 0);
-          const event = String(c.eventType || '').toLowerCase();
-          const txn = String(c.transactionType || '').toLowerCase();
-
-          if (txn.includes('rto') || event.includes('rto')) {
-            rtoFreight += Math.abs(amountWithGst);
-          } else if (txn.includes('forward') || txn.includes('freight') || event.includes('debit')) {
-            forwardFreight += Math.abs(amountWithGst);
-          }
-
-          if (txn.includes('credit') || event.includes('credit') || amountWithGst < 0) {
-            credits += Math.abs(amountWithGst);
-          } else {
-            debits += Math.abs(amountWithGst);
-          }
-        }
-
-        const netCost = Math.max(0, debits - credits);
+        const { debits, credits, netCost, forwardFreight, rtoFreight, walletTransactions } = summarizeVelocityCharges(waybill, item.charges);
         chargesSummary = {
-          netBilledCost: Math.round(netCost * 100) / 100,
-          forwardFreight: Math.round(forwardFreight * 100) / 100,
-          rtoFreight: Math.round(rtoFreight * 100) / 100,
-          totalDebited: Math.round(debits * 100) / 100,
-          totalCredited: Math.round(credits * 100) / 100,
+          netBilledCost: netCost,
+          forwardFreight,
+          rtoFreight,
+          totalDebited: debits,
+          totalCredited: credits,
           billingStatus: 'BILLED',
         };
 
@@ -974,7 +966,7 @@ export class VelocityFinancialSyncService {
             billingStatus: 'BILLED',
             // Same cost fields the bulk sync writes; the order card reads these, not netBilledCost
             ...velocityCostFields(chargesSummary.forwardFreight, chargesSummary.rtoFreight, chargesSummary.netBilledCost),
-            walletTransactions: toWalletTransactions(waybill, item.charges),
+            walletTransactions,
           },
         });
       }

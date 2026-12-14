@@ -193,3 +193,9 @@ cmd.exe /c "cd frontend && npm run build"
 - Hooks: Shopify import/webhook, post-dispatch AWB, tracking PICKED_UP/IN_TRANSIT, cron `CRON_OMSGURU_SYNC`, API `GET/POST /api/orders/:id/omsguru`.
 - Live baseline `#26YOU6825`: OMS Guru **New** on VB EXPORT - Shopify / DEFAULT 33299. Public API has no pack/RTS/external-AWB write for existing Shopify orders — marked `BLOCKED_WRITE`. Spec: `docs/OMSGURU_SYNC.md`.
 
+### 2026-12-14 — Easebuzz & Velocity Automated Bill Sync + TDR/GST & COD Credit Fixes
+- Added `src/modules/accounts/provider-bill-sync.service.ts` (`syncProviderBillsFromGmail`, `parseEasebuzzGstInvoicePdf`, `parseVelocityInvoiceEmailAndXlsx`) + `POST /api/accounts/provider-bills/sync` + cron hook in `scheduler.ts` + UI button (`Fetch Easebuzz & Velocity bills (API)`) in `frontend/src/pages/Accounts.tsx`.
+- Fixed Easebuzz CSV parsing in `reconciliation.service.ts` (`GatewaySettlementOrder.transactionAmount` stores gross Transaction Amount rather than net Settlement Amount) & `monthly-pack.service.ts` (attributes Easebuzz fee month by payout `GatewaySettlementBatch.settlementDate` so Nov 30 payout batches credited Dec 1 match Easebuzz GST Invoice `₹6,345.46` with zero variance).
+- Fixed `velocity-financial-sync.service.ts` (`summarizeVelocityCharges`): subtracts `transactionType="credit"` / `shipment_cod_credit` events instead of counting positive-amount COD credits as debits.
+
+

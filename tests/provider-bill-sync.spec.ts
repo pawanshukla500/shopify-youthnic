@@ -135,6 +135,26 @@ describe('Easebuzz & Velocity automated provider bill parsing', () => {
     expect(parsed.awbs).toEqual(['153957560440269', '374826533173']);
   });
 
+  it('parses Easebuzz PDF dates with full month names like July, June, April and March', () => {
+    for (const [dateStr, expected] of [
+      ['July 31, 2026', '2026-07-31'],
+      ['June 30, 2026', '2026-06-30'],
+      ['April 30, 2026', '2026-04-30'],
+      ['March 31, 2026', '2026-03-31'],
+    ] as const) {
+      const pdf = makeCompressedPdf(`
+        BT
+        (DATE : ${dateStr}) Tj
+        (INVOICE NO. : N2627/0000001) Tj
+        (Invoice Summary Base Amount IGST 18% CGST 9% SGST 9% Tax Amount Invoice Amount) Tj
+        [(100.0) -3000 (18.0) -3000 (0.0) -3000 (0.0) -3000 (18.0) -3000 (118.0)] TJ
+        (Invoiced Amount) Tj
+        ET
+      `);
+      expect(parseEasebuzzGstInvoicePdf(pdf).invoiceDate).toBe(expected);
+    }
+  });
+
   it('rejects Velocity bills whose XLSX sum disagrees with the email invoice amount', async () => {
     const xlsx = await makeVelocityXlsx({ includeVas: true });
     await expect(

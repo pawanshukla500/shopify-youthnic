@@ -62,16 +62,25 @@ ANALYTICS_PAYLOAD = {
 
 def make_pack_checks(month: str):
     label = "November 2026" if month == "2026-11" else "October 2026" if month == "2026-10" else month
+    gap_items = (
+        [
+            {"area": "RTO charge", "orderNo": "#26YOU5954", "reference": "30100810012950", "issue": "Not an actual billed charge (ESTIMATE)", "amount": 137.44},
+            {"area": "Gateway settlement", "orderNo": "#26YOU6352", "reference": "PhonePe-Prepaid", "issue": "Delivered prepaid order with no settlement recorded", "amount": 584.1},
+        ]
+        if month == "2026-11"
+        else []
+    )
     return {
         "month": month,
         "label": label,
-        "passed": True,
+        "passed": len(gap_items) == 0,
         "checks": [
             {"id": 1, "name": "Closing outstanding = sum of order-level outstanding", "passed": True, "detail": "Roll-forward ₹45157.04 vs orders ₹45157.04"},
             {"id": 2, "name": "Report totals = order-level section totals", "passed": True, "detail": "Matched"},
         ],
         "warnings": [],
-        "gaps": 0,
+        "gaps": len(gap_items),
+        "gapItems": gap_items,
         "roll": {"opening": 52439.25, "sales": 354491.62, "returns": 17675.86, "deductions": 6175.99, "receipts": 337921.98, "closing": 45157.04, "walletFreight": 33766.29},
         "counts": {"sales": 326, "returns": 17, "charges": 651},
         "status": {"sent": None, "held": None},
@@ -154,11 +163,14 @@ def run():
                 page.goto(BASE + "/analytics")
                 page.get_by_role("button", name="Account Team Report").click()
                 expect(page.get_by_text("Scheduled 12th of every month (09:00 IST)")).to_be_visible()
-                expect(page.get_by_text("All 7 checks passed")).to_be_visible()
+                expect(page.get_by_text("Actionable Data Gaps (2)")).to_be_visible()
+                expect(page.get_by_text("#26YOU5954")).to_be_visible()
+                expect(page.get_by_text("#26YOU6352")).to_be_visible()
 
                 # Change month via the month picker and verify checks + ZIP download for 2026-10
                 month_input = page.get_by_label("Select month")
                 month_input.fill("2026-10")
+                expect(page.get_by_text("All 7 checks passed")).to_be_visible()
                 expect(page.get_by_text("Monthly Accounts Pack · October 2026")).to_be_visible()
                 expect(page.get_by_text("Youthnic-Accounts-Pack-2026-10.zip")).to_be_visible()
 

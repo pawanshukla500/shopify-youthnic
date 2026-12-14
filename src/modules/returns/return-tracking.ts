@@ -28,6 +28,34 @@ const RANK: Record<string, number> = {
   CANCELLED: 8,
 };
 
+/** Keeps the parent exchange return's exchangeForwardAwb in sync when a -EX-FWD replacement order gets a new AWB. */
+export async function syncExchangeForwardAwbForReplacement(
+  order: { shopifyOrderId?: string | null; paymentMethod?: string | null },
+  waybillNumber?: string | null
+): Promise<void> {
+  const awb = (waybillNumber || '').trim();
+  if (!awb || typeof prisma.return?.findFirst !== 'function' || typeof prisma.return?.update !== 'function') return;
+  const isReplacement = order.paymentMethod === 'EXCHANGE' || /^EX-FWD-/.test(order.shopifyOrderId || '');
+  if (!isReplacement || !order.shopifyOrderId?.startsWith('EX-FWD-')) return;
+  const parentShopifyOrderId = order.shopifyOrderId.slice('EX-FWD-'.length);
+  if (!parentShopifyOrderId) return;
+  const ret = await prisma.return.findFirst({
+    where: {
+      isExchange: true,
+      returnStatus: { not: 'CANCELLED' },
+      order: { shopifyOrderId: parentShopifyOrderId },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, exchangeForwardAwb: true },
+  });
+  if (ret && ret.exchangeForwardAwb !== awb) {
+    await prisma.return.update({
+      where: { id: ret.id },
+      data: { exchangeForwardAwb: awb, exchangeForwardStatus: 'DISPATCHED' },
+    });
+  }
+}
+
 export function mapCarrierScanToReturnStatus(
   statusType: string,
   status: string,

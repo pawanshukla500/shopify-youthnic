@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   apiError,
@@ -1494,6 +1495,45 @@ export function Analytics() {
                 </div>
               )}
             </Panel>
+
+            {packData && packData.gapItems && packData.gapItems.length > 0 && (
+              <Panel className="table-panel">
+                <PanelHeading
+                  eyebrow="Reconciliation Blockers"
+                  title={`Actionable Data Gaps (${packData.gapItems.length})`}
+                  action={
+                    <Link to="/remittance" className="button button-secondary button-small">
+                      <Icon name="external" size={13} />
+                      <span>Upload Missing Reports on Payments &amp; Remittance</span>
+                    </Link>
+                  }
+                />
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Area</th>
+                        <th>Order No</th>
+                        <th>Reference</th>
+                        <th>Issue</th>
+                        <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {packData.gapItems.map((g, idx) => (
+                        <tr key={`${g.area}-${g.orderNo}-${g.reference}-${idx}`}>
+                          <td><strong>{g.area}</strong></td>
+                          <td className="mono">{g.orderNo}</td>
+                          <td className="mono">{g.reference || '—'}</td>
+                          <td>{g.issue}</td>
+                          <td className="amount-cell">{g.amount === null ? '—' : formatMoney(g.amount, 'INR')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Panel>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
               <Panel>

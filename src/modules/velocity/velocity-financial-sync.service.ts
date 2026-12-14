@@ -5,6 +5,7 @@ import velocityService, { VelocityService, VelocityShippingChargeEntry, Velocity
 import { findOrderByReference, recordPaymentReceived } from '../accounts/reconciliation.service';
 import { type AccountTrailActor } from '../accounts/account-trail.service';
 import { isVelocityCourier } from '../../utils/courier';
+import { syncExchangeForwardAwbForReplacement } from '../returns/return-tracking';
 
 export interface VelocityFinancialSyncOptions {
   lookbackDays?: number;
@@ -344,6 +345,7 @@ export class VelocityFinancialSyncService {
                         codAmount: attrs?.cod_amount ? Number(attrs.cod_amount) : undefined,
                       },
                     });
+                    await syncExchangeForwardAwbForReplacement(existingOrder, trackingNumber).catch(() => undefined);
                   }
                 } catch {
                   // non-fatal link attempt

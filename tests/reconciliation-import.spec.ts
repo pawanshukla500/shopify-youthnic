@@ -13,6 +13,9 @@ const { prismaStub } = vi.hoisted(() => ({
     shipment: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     return: { findFirst: vi.fn(), update: vi.fn() },
     reconciliationImport: { create: vi.fn() },
+    gatewaySettlementBatch: { upsert: vi.fn() },
+    gatewaySettlementOrder: { deleteMany: vi.fn(), createMany: vi.fn() },
+    gatewaySettlementRefund: { deleteMany: vi.fn(), createMany: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
     setting: { upsert: vi.fn(), findUnique: vi.fn() },
   },
@@ -529,6 +532,78 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
         }),
       })
     );
+  });
+
+  it('merges incremental Delhivery wallet ledger uploads instead of erasing prior forward transactions', async () => {
+    prismaStub.return.findFirst.mockResolvedValue(null);
+    prismaStub.shipment.findFirst.mockResolvedValue({
+      id: 30,
+      orderId: 300,
+      waybillNumber: '30100810012950',
+      order: { id: 300, shopifyOrderName: '#26YOU5954', customerCity: 'Surat' },
+      walletTransactions: [
+        {
+          txnId: 'MTX_FWD_1',
+          date: '2026-10-28 22:25:46',
+          type: 'debit',
+          amount: 137.44,
+          description: 'Shipment In Transit',
+          status: 'In Transit',
+          leg: 'forward',
+        },
+      ],
+    });
+
+    const result = await importDelhiveryCharges('WalletReport-Nov.xlsx', [
+      sheet('Deductions', [
+        ['Date & Time', 'Miles', 'AWB', 'Txn ID', 'Type', 'Description', 'Shipment status'],
+        ['2026-11-08 10:00:00', '137.44', '30100810012950', 'MTX_RTO_2', 'debit', 'RTO Charge', 'RTO'],
+      ]),
+    ]);
+
+    expect(result.matchedCount).toBe(1);
+    expect(prismaStub.shipment.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 30 },
+        data: expect.objectContaining({
+          rtoCharge: 137.44,
+          rtoChargeSource: 'ACTUAL',
+          totalDebited: 274.88,
+          netBilledCost: 274.88,
+        }),
+      })
+    );
+  });
+
+  it('imports PHONEPE_SETTLEMENT with PHONEPE batch gateway and split CGST+SGST fees', async () => {
+    prismaStub.order.findMany.mockResolvedValue([
+      { id: 75, shopifyOrderName: '#26YOU6352', paymentMethod: 'Pre-paid', totalAmount: 584.1 },
+    ]);
+
+    const result = await importGatewaySettlement(
+      'phonepe-nov.csv',
+      [
+        sheet('s', [
+          ['Merchant Reference ID', 'PhonePe Reference ID', 'Payable Amount', 'Fee', 'CGST', 'SGST', 'Bank Reference No', 'Settlement Date', 'Status'],
+          ['rqWBORZNyMHj9NUmvgnMwddl3', 'OM261105', '572.42', '9.90', '0.89', '0.89', 'HDFCR520261108001', '08-11-2026', 'COMPLETED'],
+        ]),
+      ],
+      'ops@youthnic.com',
+      'PHONEPE_SETTLEMENT'
+    );
+
+    expect(result.matchedCount).toBe(1);
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ gateway: 'PHONEPE', bankUtr: 'HDFCR520261108001' }),
+      })
+    );
+    expect(prismaStub.order.updateMany.mock.calls[0][0].data).toMatchObject({
+      paymentReceivedAmount: 572.42,
+      gatewayFee: 11.68,
+      paymentReceivedUtr: 'HDFCR520261108001',
+      paymentReceivedSource: 'PHONEPE_SETTLEMENT',
+    });
   });
 });
 

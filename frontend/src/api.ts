@@ -2092,6 +2092,7 @@ export async function deleteProviderBill(id: number): Promise<unknown> {
 }
 
 export interface PackCheck { id: number; name: string; passed: boolean; detail: string }
+export interface PackGapItem { area: string; orderNo: string; reference: string; issue: string; amount: number | null }
 export interface PackChecks {
   month: string
   label: string
@@ -2099,6 +2100,7 @@ export interface PackChecks {
   checks: PackCheck[]
   warnings: string[]
   gaps: number
+  gapItems?: PackGapItem[]
   roll: { opening: number; sales: number; returns: number; deductions: number; receipts: number; closing: number; walletFreight: number }
   counts: { sales: number; returns: number; charges: number }
   status: { sent: { sentAt: string; to: string[]; cc: string[]; forced?: boolean } | null; held: { heldAt: string; to: string[]; failed: string[] } | null }

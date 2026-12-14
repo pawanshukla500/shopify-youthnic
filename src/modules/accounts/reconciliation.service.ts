@@ -751,7 +751,7 @@ export async function importDelhiveryCharges(
         continue;
       }
 
-      const isRto = /\brto\b|return to origin/i.test(`${rawDesc} ${rawShipmentStatus}`);
+      const isRto = /\brto\b|return to origin|\breturned\b/i.test(`${rawDesc} ${rawShipmentStatus}`);
       const entry: WalletTransactionEntry & { leg: 'forward' | 'rto' } = {
         txnId: rawTxnId || `TXN-${Date.now()}-${Math.random().toString(36).substring(7)}`,
         date: rawDate,
@@ -777,10 +777,52 @@ export async function importDelhiveryCharges(
   const unmatchedAwbs = new Set<string>();
 
   for (const [awb, txns] of awbTransactions.entries()) {
-    // Deduplicate by txnId and type
+    // 1. Check Reverse Pickups (Return model)
+    const reverse = await prisma.return.findFirst({ where: { returnWaybillNumber: awb } });
+
+    // 2. If not a reverse pickup, look up Shipment early so existing walletTransactions can be merged incrementally
+    let shipment = !reverse
+      ? await prisma.shipment.findFirst({
+          where: { waybillNumber: awb },
+          include: { order: true },
+        })
+      : null;
+
+    if (!reverse && !shipment) {
+      const orderRefHint = txns.find((t) => t.orderRef)?.orderRef;
+      if (orderRefHint) {
+        const order = await findOrderByReference(orderRefHint);
+        if (order?.shipment) {
+          shipment = await prisma.shipment.findUnique({
+            where: { id: order.shipment.id },
+            include: { order: true },
+          });
+          if (shipment && !shipment.waybillNumber) {
+            await prisma.shipment.update({
+              where: { id: shipment.id },
+              data: { waybillNumber: awb },
+            });
+          }
+        }
+      }
+    }
+
+    if (!reverse && !shipment) {
+      unmatchedAwbs.add(awb);
+      continue;
+    }
+
+    // Merge prior non-Velocity Delhivery walletTransactions so uploading an incremental date range
+    // (e.g. Nov RTOs after Oct forward upload) preserves earlier legs while deduplicating overlaps by txnId+type.
+    const existingTxns = Array.isArray((shipment as any)?.walletTransactions)
+      ? ((shipment as any).walletTransactions as Array<WalletTransactionEntry & { leg?: 'forward' | 'rto'; source?: string }>)
+          .filter((t) => t && t.txnId && t.source !== 'VELOCITY_API')
+          .map((t) => ({ ...t, leg: (t.leg === 'rto' ? 'rto' : 'forward') as 'forward' | 'rto' }))
+      : [];
+
     const seenTxnKeys = new Set<string>();
     const dedupedTxns: (WalletTransactionEntry & { leg: 'forward' | 'rto' })[] = [];
-    for (const t of txns) {
+    for (const t of [...existingTxns, ...txns]) {
       const key = `${t.txnId}_${t.type}`;
       if (!seenTxnKeys.has(key)) {
         seenTxnKeys.add(key);
@@ -835,7 +877,6 @@ export async function importDelhiveryCharges(
     const zone = lastWithZone?.zone;
     const lastWithWeight = [...dedupedTxns].reverse().find((t) => t.weight);
     const weight = lastWithWeight?.weight;
-    const orderRef = dedupedTxns.find((t) => t.orderRef)?.orderRef;
 
     const billingStatus =
       isNotPicked || netBilledCost === 0
@@ -844,8 +885,6 @@ export async function importDelhiveryCharges(
           ? 'PARTIALLY_REFUNDED'
           : 'BILLED';
 
-    // 1. Check Reverse Pickups (Return model)
-    const reverse = await prisma.return.findFirst({ where: { returnWaybillNumber: awb } });
     if (reverse) {
       await prisma.return.update({
         where: { id: reverse.id },
@@ -863,33 +902,7 @@ export async function importDelhiveryCharges(
       continue;
     }
 
-    // 2. Check Forward Shipment
-    let shipment = await prisma.shipment.findFirst({
-      where: { waybillNumber: awb },
-      include: { order: true },
-    });
-
-    // Fallback: search order by client reference if shipment not found by AWB
-    if (!shipment && orderRef) {
-      const order = await findOrderByReference(orderRef);
-      if (order?.shipment) {
-        shipment = await prisma.shipment.findUnique({
-          where: { id: order.shipment.id },
-          include: { order: true },
-        });
-        if (shipment && !shipment.waybillNumber) {
-          await prisma.shipment.update({
-            where: { id: shipment.id },
-            data: { waybillNumber: awb },
-          });
-        }
-      }
-    }
-
-    if (!shipment) {
-      unmatchedAwbs.add(awb);
-      continue;
-    }
+    if (!shipment) continue;
 
     const hasRtoLeg = rtoDebits.length > 0;
     const hasForwardLeg = forwardDebits.length > 0;
@@ -1011,14 +1024,14 @@ export async function importGatewaySettlement(
   const columns = {
     order: pickColumn(headers, ORDER_COLUMN),
     transaction: pickColumn(headers, [
-      /merchant trxn id|easebuzz trxn id|merchant transaction id|pg transaction id|transaction id|txn ?id|txnid|trxn ?id/,
+      /merchant trxn id|easebuzz trxn id|merchant transaction id|pg transaction id|phonepe reference id|provider reference id|pg reference id|transaction id|txn ?id|txnid|trxn ?id/,
       /easepayid|payment id|^reference$/,
     ]),
     settlementRef: pickColumn(headers, [/settlement (id|ref|reference|number)|payout (id|ref)/]),
-    utr: pickColumn(headers, [/settlement utr|payout utr/, /^utr( no| number)?$|bank transaction id|bank utr/, /utr|bank ref/]),
+    utr: pickColumn(headers, [/settlement utr|payout utr/, /^utr( no| number)?$|bank transaction id|bank utr|bank reference/, /utr|bank ref/]),
     date: pickColumn(headers, [/settlement date|settled (on|date)|payout (actual )?date|settlement time/, /^date$|date/]),
     amount: pickColumn(headers, [
-      /settlement amount|settled amount|net settlement|payout amount|net amount|amount settled/,
+      /settlement amount|settled amount|net settlement|payout amount|payable amount|net payable|net amount|amount settled/,
       /^credit$|^net credit$/,
       /^amount$|amount/,
     ]),
@@ -1123,8 +1136,8 @@ export async function importGatewaySettlement(
     const isRefundDebit = txnType === 'refund' || (debitVal !== null && debitVal > 0);
     const utr = (columns.utr ? row[columns.utr] : '') || typedUtr || '';
     const at = (columns.date && parseDateLoose(row[columns.date])) || new Date();
-    const rawMerchantTrxnId = (row['Merchant Trxn ID'] || row['merchant transaction id'] || row['txnid'] || txn || '').trim();
-    const rawEasebuzzTrxnId = (row['Easebuzz Trxn ID'] || row['easepayid'] || '').trim();
+    const rawMerchantTrxnId = (row['Merchant Trxn ID'] || row['merchant transaction id'] || row['Merchant Reference ID'] || row['merchant reference id'] || row['txnid'] || txn || '').trim();
+    const rawEasebuzzTrxnId = (row['Easebuzz Trxn ID'] || row['easepayid'] || row['PhonePe Reference ID'] || row['phonepe reference id'] || row['Provider Reference ID'] || '').trim();
     const rawPhone = (row['Customer Phone'] || row['customer phone'] || row['Phone'] || '').trim();
     const rawEmail = (row['Customer Email'] || row['customer email'] || row['Email'] || '').trim();
     const rawRefundId = (row['Refund ID'] || row['refund id'] || '').trim();
@@ -1278,9 +1291,13 @@ export async function importGatewaySettlement(
       continue;
     }
 
+    const splitGstSum =
+      (parseAmount(row['IGST'] || row['igst']) || 0) +
+      (parseAmount(row['CGST'] || row['cgst']) || 0) +
+      (parseAmount(row['SGST'] || row['sgst']) || 0);
     const rawTxnAmt = (columns.amount ? parseAmount(row[columns.amount]) : null) || parseAmount(row['Transaction Amount']) || 0;
     const rawSc = parseAmount(row['Service Charge'] || row['service charge'] || (columns.fee ? row[columns.fee] : null)) || 0;
-    const rawGst = parseAmount(row['GST'] || row['gst'] || (columns.tax ? row[columns.tax] : null)) || 0;
+    const rawGst = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) || 0);
     const rawNet = parseAmount(row['Settlement Amount'] || row['settlement amount']) || (rawTxnAmt - rawSc - rawGst);
     const rowTxnDate = (columns.date && parseDateLoose(row[columns.date])) || parseDateLoose(row['Transaction Date']) || at;
 
@@ -1341,7 +1358,8 @@ export async function importGatewaySettlement(
     const rowAmount = columns.amount ? parseAmount(row[columns.amount]) : null;
     if (rowAmount === null || rowAmount < 0) { unmatched.push(orderRef || txn); notes.push(`${orderRef || txn}: settlement amount missing/negative; review instead of inferring a credit.`); continue; }
     entry.amount += rowAmount;
-    entry.fee += Math.abs((columns.fee && parseAmount(row[columns.fee])) || 0) + Math.abs((columns.tax && parseAmount(row[columns.tax])) || 0);
+    const rowTaxVal = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) || 0);
+    entry.fee += Math.abs((columns.fee && parseAmount(row[columns.fee])) || 0) + Math.abs(rowTaxVal);
     if (entry.utr && utr && entry.utr !== utr) {
       ambiguousOrders.add(order.id); perOrder.delete(order.id); unmatched.push(orderRef || txn);
       notes.push(`${orderRef || txn}: multiple bank UTRs for one order; requires reconciliation rather than overwriting one.`);
@@ -1428,7 +1446,7 @@ export async function importGatewaySettlement(
       await prisma.gatewaySettlementBatch.upsert({
         where: { batchId },
         create: {
-          gateway: kind === 'GOKWIK_SETTLEMENT' || kind === 'PG_SETTLEMENT' ? 'EASEBUZZ' : 'OTHER',
+          gateway: kind === 'PHONEPE_SETTLEMENT' ? 'PHONEPE' : (kind === 'GOKWIK_SETTLEMENT' || kind === 'PG_SETTLEMENT' ? 'EASEBUZZ' : 'OTHER'),
           batchId,
           settlementDate: sheetMeta.payoutDate ? new Date(sheetMeta.payoutDate) : new Date(),
           grossAmount: grossFinal,

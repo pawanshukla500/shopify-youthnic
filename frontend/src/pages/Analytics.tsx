@@ -1,11 +1,30 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getAnalyticsReport, distributeAnalyticsReport, getDistributionHistory } from '../api'
-import { formatMoney } from '../lib'
-import { ErrorBox, Icon, LoadingState, PageIntro, Panel, PanelHeading, SortTh, useDocumentTitle, useTableSort, useToast } from '../components/UI'
+import {
+  apiError,
+  distributeAnalyticsReport,
+  downloadPack,
+  downloadPackFile,
+  getAnalyticsReport,
+  getDistributionHistory,
+  getPackChecks,
+  PACK_FILE_NAMES,
+  sendPack,
+} from '../api'
+import { formatDate, formatMoney } from '../lib'
+import { Button, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, PanelHeading, SortTh, useDocumentTitle, useTableSort, useToast } from '../components/UI'
 import type { CustomerAccountItem } from '../types'
 
-type ActiveTab = 'monthly' | 'courier' | 'state' | 'accounts' | 'distribution'
+type ActiveTab = 'monthly' | 'courier' | 'state' | 'accounts' | 'distribution' | 'account-team'
+
+const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
+
+function defaultAccountReportMonth(): string {
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000)
+  const year = ist.getUTCMonth() === 0 ? ist.getUTCFullYear() - 1 : ist.getUTCFullYear()
+  const month = ist.getUTCMonth() === 0 ? 12 : ist.getUTCMonth()
+  return `${year}-${String(month).padStart(2, '0')}`
+}
 
 export function Analytics() {
   useDocumentTitle('Reports & Analytics')
@@ -17,6 +36,10 @@ export function Analytics() {
   // Account Strategist Filters
   const [accountSearch, setAccountSearch] = useState('')
   const [accountSegmentFilter, setAccountSegmentFilter] = useState<string>('ALL')
+
+  // Account Team Report (Monthly Pack) State
+  const [packMonth, setPackMonth] = useState<string>(defaultAccountReportMonth)
+  const isValidPackMonth = /^\d{4}-\d{2}$/.test(packMonth)
 
   // Report Distribution Form State
   const [distRecipient, setDistRecipient] = useState('accounts@youthnic.com')
@@ -51,6 +74,52 @@ export function Analytics() {
       toast.toast('error', err.message || 'Failed to distribute report')
     },
   })
+
+  const packChecksQuery = useQuery({
+    queryKey: ['pack-checks', packMonth],
+    queryFn: () => getPackChecks(packMonth),
+    enabled: activeTab === 'account-team' && isValidPackMonth,
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  const packZipMutation = useMutation({
+    mutationFn: () => downloadPack(packMonth),
+    onSuccess: () => toast.toast('success', `Downloaded Account Team Report ZIP for ${packMonth}.`),
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+
+  const packFileMutation = useMutation({
+    mutationFn: (fileNumber: number) => downloadPackFile(packMonth, fileNumber),
+    onSuccess: (_data, fileNumber) => {
+      toast.toast('success', `Downloaded ${PACK_FILE_NAMES[fileNumber - 1]}-${packMonth}.xlsx`)
+    },
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+
+  const sendPackMutation = useMutation({
+    mutationFn: (force: boolean) => sendPack(packMonth, force),
+    onSuccess: (res) => {
+      toast.toast(
+        res.held ? 'error' : 'success',
+        res.held
+          ? `Checks failed: pack held and sent to ${res.sentTo.join(', ')} for review.`
+          : `Account Team Report sent to ${res.sentTo.join(', ')}${res.ccTo.length ? ` (CC ${res.ccTo.join(', ')})` : ''}.`
+      )
+      queryClient.invalidateQueries({ queryKey: ['pack-checks', packMonth] })
+    },
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+
+  const confirmSendPack = () => {
+    const packData = packChecksQuery.data
+    if (!packData) return
+    const failed = packData.checks.filter((c) => !c.passed).length
+    const msg = failed
+      ? `${failed} check(s) failed for ${packData.label}. Send to the accounts team anyway (marked "sent with failed checks")?`
+      : `Send the ${packData.label} Account Team Report ZIP to ${packData.recipients.to.join(', ')}${packData.recipients.cc.length ? ` (CC ${packData.recipients.cc.join(', ')})` : ''}?`
+    if (window.confirm(msg)) sendPackMutation.mutate(failed > 0)
+  }
 
   // Filtered states for Geographic tab
   const filteredStates = useMemo(() => {
@@ -364,18 +433,22 @@ export function Analytics() {
             <button
               type="button"
               className="btn-export"
+              disabled={activeTab === 'account-team' && (!isValidPackMonth || packZipMutation.isPending)}
               onClick={() => {
                 if (activeTab === 'monthly') exportMonthlyCsv()
                 else if (activeTab === 'courier') exportCourierCsv()
                 else if (activeTab === 'state') exportStateCsv()
                 else if (activeTab === 'accounts') exportAccountsCsv()
+                else if (activeTab === 'account-team') packZipMutation.mutate()
                 else refetchHistory()
               }}
-              title="Download active report as CSV"
+              title={activeTab === 'account-team' ? 'Download Account Team Report ZIP for the selected month' : 'Download active report as CSV'}
             >
               <Icon name="download" size={15} />
               <span>
-                Export {activeTab === 'monthly' ? 'P&L' : activeTab === 'courier' ? 'Courier' : activeTab === 'state' ? 'State' : activeTab === 'accounts' ? 'Accounts' : 'Logs'} CSV
+                {activeTab === 'account-team'
+                  ? (packZipMutation.isPending ? 'Preparing ZIP…' : 'Download Account Team ZIP')
+                  : `Export ${activeTab === 'monthly' ? 'P&L' : activeTab === 'courier' ? 'Courier' : activeTab === 'state' ? 'State' : activeTab === 'accounts' ? 'Accounts' : 'Logs'} CSV`}
               </span>
             </button>
             <button
@@ -385,12 +458,13 @@ export function Analytics() {
               onClick={() => {
                 refetch()
                 if (activeTab === 'distribution') refetchHistory()
+                if (activeTab === 'account-team' && isValidPackMonth) packChecksQuery.refetch()
               }}
-              disabled={isFetching}
+              disabled={isFetching || (activeTab === 'account-team' && packChecksQuery.isFetching)}
               title="Refresh live metrics from database"
             >
               <Icon name="refresh" size={15} />
-              <span>{isFetching ? 'Refreshing…' : 'Refresh'}</span>
+              <span>{isFetching || (activeTab === 'account-team' && packChecksQuery.isFetching) ? 'Refreshing…' : 'Refresh'}</span>
             </button>
           </div>
         }
@@ -486,6 +560,15 @@ export function Analytics() {
         >
           <Icon name="mail" size={16} />
           <span>Report Distribution & Audit Trail</span>
+        </button>
+
+        <button
+          type="button"
+          className={`analytics-tab-btn ${activeTab === 'account-team' ? 'active' : ''}`}
+          onClick={() => setActiveTab('account-team')}
+        >
+          <Icon name="package" size={16} />
+          <span>Account Team Report</span>
         </button>
       </div>
 
@@ -1284,6 +1367,179 @@ export function Analytics() {
           </Panel>
         </div>
       )}
+
+      {/* TAB 6: Account Team Report (Monthly Pack ZIP & Checks) */}
+      {activeTab === 'account-team' && (() => {
+        const packData = packChecksQuery.data
+        const failedCount = packData ? packData.checks.filter((c) => !c.passed).length : 0
+        const rollRows = packData
+          ? ([
+              ['Opening outstanding', packData.roll.opening],
+              ['+ Sales (delivered)', packData.roll.sales],
+              ['− Returns', packData.roll.returns],
+              ['− Deductions from payouts', packData.roll.deductions],
+              ['− Payments received (net of refunds)', packData.roll.receipts],
+              ['= Closing outstanding', packData.roll.closing],
+            ] as Array<[string, number]>)
+          : []
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <Panel>
+              <PanelHeading
+                eyebrow={`Account Team Report · Scheduled ${packData?.reportDay ?? 12}th of every month (09:00 IST)`}
+                title={packData ? `Monthly Accounts Pack · ${packData.label}` : `Monthly Accounts Pack · ${packMonth || 'Select Month'}`}
+                action={
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                    <FormField label="Select month" htmlFor="account-team-report-month">
+                      <input
+                        id="account-team-report-month"
+                        type="month"
+                        placeholder="YYYY-MM"
+                        value={packMonth}
+                        onChange={(e) => setPackMonth(e.target.value)}
+                      />
+                    </FormField>
+                    <Button
+                      type="button"
+                      className="button-primary"
+                      loading={packZipMutation.isPending}
+                      disabled={!isValidPackMonth}
+                      onClick={() => packZipMutation.mutate()}
+                    >
+                      <Icon name="download" size={14} />
+                      <span>Download ZIP</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      className="button-secondary"
+                      loading={sendPackMutation.isPending}
+                      disabled={!isValidPackMonth || !packData}
+                      onClick={confirmSendPack}
+                    >
+                      <Icon name="mail" size={14} />
+                      <span>Send to Account Team</span>
+                    </Button>
+                  </div>
+                }
+              />
+
+              {!isValidPackMonth && (
+                <ErrorBox message="Select a valid month in YYYY-MM format to preview checks and download the Account Team Report ZIP." />
+              )}
+              {isValidPackMonth && packChecksQuery.isLoading && (
+                <LoadingState label={`Building the five reports and running reconciliation checks for ${packMonth}…`} />
+              )}
+              {isValidPackMonth && packChecksQuery.isError && (
+                <ErrorBox
+                  message={apiError(packChecksQuery.error)}
+                  onRetry={() => packChecksQuery.refetch()}
+                />
+              )}
+
+              {packData && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          background: packData.passed ? 'var(--tone-success-bg)' : 'var(--tone-danger-bg)',
+                          color: packData.passed ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)',
+                        }}
+                      >
+                        {packData.passed ? 'All 7 checks passed' : `${failedCount} check(s) failed`}
+                      </span>
+                      <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                        {packData.counts.sales} sales · {packData.counts.returns} returns · {packData.counts.charges} charges
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                      File: <code>Youthnic-Accounts-Pack-{packData.month}.zip</code>
+                    </span>
+                  </div>
+
+                  <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '6px', fontSize: '13px' }}>
+                    {packData.checks.map((c) => (
+                      <li key={c.id} style={{ display: 'flex', gap: '8px', alignItems: 'baseline' }}>
+                        <strong style={{ color: c.passed ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)', minWidth: '40px' }}>
+                          {c.passed ? 'PASS' : 'FAIL'}
+                        </strong>
+                        <span>
+                          {c.name}
+                          <span style={{ color: 'var(--muted)' }}> · {c.detail}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {packData.warnings.length > 0 && (
+                    <ul style={{ margin: '4px 0 0', paddingLeft: '18px', fontSize: '12px', color: 'var(--muted)' }}>
+                      {packData.warnings.map((w) => <li key={w}>{w}</li>)}
+                    </ul>
+                  )}
+
+                  <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted)' }}>
+                    {packData.status.sent
+                      ? `Sent to the accounts team on ${formatDate(packData.status.sent.sentAt)} (${packData.status.sent.to.join(', ')})${packData.status.sent.forced ? ', with failed checks' : ''}.`
+                      : packData.status.held
+                        ? `Held on ${formatDate(packData.status.held.heldAt)}: sent to ${packData.status.held.to.join(', ')} for review, not to the accounts team.`
+                        : `Not sent yet. Goes out automatically on the ${packData.reportDay}th at 09:00 IST to ${packData.recipients.to.join(', ')}${packData.recipients.cc.length ? ` (CC ${packData.recipients.cc.join(', ')})` : ''}; if a check fails it is held and sent to ${packData.recipients.hold.join(', ')} only.`}
+                  </p>
+                </div>
+              )}
+            </Panel>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+              <Panel>
+                <PanelHeading eyebrow="Individual Reports" title="Download one Excel file (.xlsx)" />
+                <div style={{ display: 'grid', gap: '10px' }}>
+                  {PACK_FILE_NAMES.map((name, i) => (
+                    <div key={name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                      <span>{String(i + 1).padStart(2, '0')} · {PACK_FILE_LABELS[i]}</span>
+                      <Button
+                        type="button"
+                        className="button-secondary button-small"
+                        disabled={!isValidPackMonth}
+                        loading={packFileMutation.isPending && packFileMutation.variables === i + 1}
+                        onClick={() => packFileMutation.mutate(i + 1)}
+                      >
+                        <Icon name="download" size={13} />
+                        <span>.xlsx</span>
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+
+              <Panel>
+                <PanelHeading eyebrow="Reconciliation" title="Roll-forward summary" />
+                {packData ? (
+                  <table className="data-table">
+                    <tbody>
+                      {rollRows.map(([label, value]) => (
+                        <tr key={label}>
+                          <td style={{ fontWeight: label.startsWith('=') ? 700 : 400 }}>{label}</td>
+                          <td className="amount-cell" style={{ fontWeight: label.startsWith('=') ? 700 : 400 }}>{formatMoney(value, 'INR')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p style={{ fontSize: '13px', color: 'var(--muted)', margin: 0 }}>
+                    {isValidPackMonth ? 'Waiting for the monthly reconciliation checks…' : 'Select a valid month to view roll-forward totals.'}
+                  </p>
+                )}
+              </Panel>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Modal to Preview Sent HTML if needed */}
       {previewLogHtml && (

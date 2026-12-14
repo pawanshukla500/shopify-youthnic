@@ -2126,7 +2126,7 @@ function saveBlob(data: BlobPart, fileName: string) {
 
 export const PACK_FILE_NAMES = ['01-Sales-Statewise', '02-Returns-Statewise', '03-Other-Charges', '04-Order-Level', '05-Reconciliation'] as const
 
-/** The whole pack as a ZIP: exactly what the 15th email carries. */
+/** The whole pack as a ZIP: exactly what the 12th email carries. */
 export async function downloadPack(month: string): Promise<void> {
   const response = await api.get('/api/accounts/pack', { params: { month }, responseType: 'blob' })
   saveBlob(response.data, `Youthnic-Accounts-Pack-${month}.zip`)

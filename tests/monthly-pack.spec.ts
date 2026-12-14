@@ -34,6 +34,7 @@ import {
   zipFiles,
   type PackData,
 } from '../src/modules/accounts/monthly-pack.service';
+import { config } from '../src/config';
 import { renderPackWorkbooks } from '../src/modules/accounts/monthly-pack.workbooks';
 
 const NOW = new Date('2026-11-15T05:00:00Z'); // 15 Nov 10:30 IST
@@ -228,11 +229,13 @@ describe('sending the pack', () => {
     expect((prismaStub.setting.upsert.mock.calls as any[])[0][0].where.key).toBe('accounts_pack_sent:2026-10');
   });
 
-  it('only sends on or after the 15th at 09:00 IST', async () => {
+  it('only sends on or after the 12th at 09:00 IST', async () => {
+    expect(config.accounts.reportDayOfMonth).toBe(12);
+    expect(config.accounts.reportCron).toBe('0 9 12 * *');
     prismaStub.order.findMany.mockResolvedValue([] as any);
-    expect(await sendDueMonthlyPack(new Date('2026-11-14T10:00:00Z'))).toBeNull();
-    expect(await sendDueMonthlyPack(new Date('2026-11-15T03:00:00Z'))).toBeNull(); // 08:30 IST
+    expect(await sendDueMonthlyPack(new Date('2026-11-11T10:00:00Z'))).toBeNull();
+    expect(await sendDueMonthlyPack(new Date('2026-11-12T03:00:00Z'))).toBeNull(); // 08:30 IST
     expect(resendStub.sendInternalEmail).not.toHaveBeenCalled();
-    expect(await sendDueMonthlyPack(new Date('2026-11-15T03:30:00Z'))).toMatchObject({ month: '2026-10' });
+    expect(await sendDueMonthlyPack(new Date('2026-11-12T03:30:00Z'))).toMatchObject({ month: '2026-10' });
   });
 });

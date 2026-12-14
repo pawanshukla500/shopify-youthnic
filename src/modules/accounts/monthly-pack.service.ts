@@ -1,5 +1,5 @@
 /**
- * Monthly Accounts Pack: five Excel reports zipped and emailed on the 15th.
+ * Monthly Accounts Pack: five Excel reports zipped and emailed on the 12th.
  *
  *   01 Sales (state-wise)    orders placed in the month and delivered, plus late deliveries
  *   02 Returns (state-wise)  customer returns initiated in the month; cancellations, RTOs, exchanges listed, not deducted

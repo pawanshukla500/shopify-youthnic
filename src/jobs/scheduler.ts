@@ -108,7 +108,7 @@ class Scheduler {
           logger.error('[CRON] Pending refund details sync error', { error: error.message });
         }
         // Accounts: fill delivery dates, close orders that reached Payment
-        // Received, and send last month's accounts pack if the 15th was missed.
+        // Received, and send last month's accounts pack if the 12th was missed.
         try {
           await runAccountsMaintenance();
         } catch (error: any) {
@@ -122,7 +122,7 @@ class Scheduler {
       })
     );
 
-    // 5. Monthly accounts pack: last month's five reports zipped, emailed on the 15th (IST); held if checks fail.
+    // 5. Monthly accounts pack: last month's five reports zipped, emailed on the 12th (IST); held if checks fail.
     this.jobs.push(
       cron.schedule(
         config.accounts.reportCron,

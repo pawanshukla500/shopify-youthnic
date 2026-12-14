@@ -323,7 +323,7 @@ function ProviderBillsTab({ month }: { month: string }) {
 
 const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
 
-/** The monthly accounts pack: checks, downloads (same as the 15th email) and send. */
+/** The monthly accounts pack: checks, downloads (same as the 12th email) and send. */
 function MonthlyReportsTab({ month }: { month: string }) {
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -656,7 +656,7 @@ export default function AccountsPage() {
         <div style={{ display: 'grid', gap: '16px' }}>
           <MonthlyReportsTab month={month} />
           <Panel>
-            <PanelHeading eyebrow="Recipients" title="Who gets the pack on the 15th" />
+            <PanelHeading eyebrow="Recipients" title="Who gets the pack on the 12th" />
             <FormField label="To" hint="Accounts team">
               <input value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="accounts2@vbexports.co.in" />
             </FormField>

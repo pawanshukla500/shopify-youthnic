@@ -12,7 +12,7 @@
  *   GET  /provider-bills?month=    Easebuzz/PhonePe/Velocity/Delhivery bill vs charges in our books
  *   POST /provider-bills           { provider, period, invoiceNumber, invoiceDate, taxableAmount, igst, cgst, sgst, totalAmount }
  *   DELETE /provider-bills/:id
- *   GET  /pack?month=              monthly accounts pack (.zip of the 5 reports, same as the 15th email)
+ *   GET  /pack?month=              monthly accounts pack (.zip of the 5 reports, same as the 12th email)
  *   GET  /pack/file?month=&file=1  one report of the pack (.xlsx), file 1-5
  *   GET  /pack/checks?month=       pack checks, warnings, roll-forward and send status
  *   POST /pack/email               { month, force? } send it (held for review when checks fail, unless force)

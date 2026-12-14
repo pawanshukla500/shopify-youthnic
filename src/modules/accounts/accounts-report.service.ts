@@ -2,7 +2,7 @@
  * Monthly accounts closing report (Excel) & State-Wise Tally Ledger Matrix.
  *
  * Downloadable and emailed on request. The automatic monthly email is the accounts pack
- * (five reports zipped) on the 15th: see monthly-pack.service.ts.
+ * (five reports zipped) on the 12th: see monthly-pack.service.ts.
  *
  * Accounting formula:
  *   State-wise Monthly Sales - Returns Deducted - Payment Received = Net Outstanding

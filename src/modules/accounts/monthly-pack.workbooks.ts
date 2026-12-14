@@ -1,5 +1,5 @@
 /**
- * Renders the monthly pack as five separate Excel files, each opening on an Analytics tab.
+ * Renders the monthly pack as six separate Excel files, each opening on an Analytics tab.
  * The channel sheets keep the accounts team's exact "Shopify format" columns for Tally upload.
  */
 import { istDay, money, monthRange, sum } from './accounts-report.service';
@@ -50,13 +50,21 @@ function formatRows(items: Taxed[], channel: RegisterChannel | null, prefix: str
     g.qty += it.qty;
     byState.set(key, g);
   }
-  return [...byState.keys()].sort().map((state, i) => {
+  return [...byState.keys()].sort().reduce<Array<Record<string, any>>>((rows, state) => {
     const g = byState.get(state)!;
-    return {
-      srNo: i + 1, state, taxable: money(g.taxable), igst: money(g.igst), cgst: money(g.cgst), sgst: money(g.sgst), gross: money(g.gross),
-      qty: g.qty, voucherNo: channel ? `${prefix}${VOUCHER_CODE[channel]}/${yymm}/${String(i + 1).padStart(2, '0')}` : '', date, skus: skuText(g.titles),
-    };
-  });
+    const taxable = money(g.taxable)!;
+    const igst = money(g.igst)!;
+    const cgst = money(g.cgst)!;
+    const sgst = money(g.sgst)!;
+    const gross = money(g.gross)!;
+    // Skip states where returns completely cancelled out sales for this channel+month
+    if (taxable === 0 && igst === 0 && cgst === 0 && sgst === 0 && gross === 0 && g.qty === 0) return rows;
+    rows.push({
+      srNo: rows.length + 1, state, taxable, igst, cgst, sgst, gross,
+      qty: g.qty, voucherNo: channel ? `${prefix}${VOUCHER_CODE[channel]}/${yymm}/${String(rows.length + 1).padStart(2, '0')}` : '', date, skus: skuText(g.titles),
+    });
+    return rows;
+  }, []);
 }
 
 const total = <T>(rows: T[], f: (r: T) => number) => sum(rows.map(f));
@@ -65,11 +73,26 @@ const share = (part: number, whole: number) => (whole ? part / whole : 0);
 const subtitle = (pack: MonthlyPack) => `${pack.label} · generated ${pack.generatedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`;
 const status = (pack: MonthlyPack) => ({
   ok: pack.passed,
-  text: pack.passed ? 'All reconciliation checks passed' : `HOLD: ${pack.checks.filter((c) => !c.passed).length} check(s) failed (see 05-Reconciliation)`,
+  text: pack.passed ? 'All reconciliation checks passed' : `HOLD: ${pack.checks.filter((c) => !c.passed).length} check(s) failed (see 06-Reconciliation)`,
 });
 const deductible = (f: MonthFigures) => f.returns.filter((r) => r.deducted);
 
-function byChannelTable(rows: Array<{ channel: RegisterChannel; value: number; qty: number }>, valueLabel: string) {
+type NetTaxedRow = { channel: RegisterChannel; state: string; value: number; qty: number; lines: GstLine[] | null; countDelta: number; orderNo?: string; gstError?: string };
+
+function netSalesRows(f: MonthFigures): NetTaxedRow[] {
+  const negateLines = (lines: GstLine[] | null): GstLine[] | null =>
+    lines ? lines.map((l) => ({ ...l, amount: -l.amount, taxable: -l.taxable, igst: -l.igst, cgst: -l.cgst, sgst: -l.sgst })) : null;
+  return [
+    ...f.sales.map((s) => ({
+      channel: s.channel, state: s.state, value: s.value, qty: s.qty, lines: s.lines, countDelta: 1, orderNo: s.orderNo, gstError: s.gstError,
+    })),
+    ...deductible(f).map((r) => ({
+      channel: r.channel, state: r.state, value: -r.value, qty: -r.qty, lines: negateLines(r.lines), countDelta: -1, orderNo: r.orderNo, gstError: r.gstError,
+    })),
+  ];
+}
+
+function byChannelTable(rows: Array<{ channel: RegisterChannel; value: number; qty: number; countDelta?: number }>, valueLabel: string) {
   const all = total(rows, (r) => r.value);
   return {
     heading: 'By channel',
@@ -79,13 +102,13 @@ function byChannelTable(rows: Array<{ channel: RegisterChannel; value: number; q
     ],
     rows: REGISTER_CHANNELS.map((c) => {
       const part = rows.filter((r) => r.channel === c);
-      return { channel: c, count: part.length, qty: total(part, (r) => r.qty), value: total(part, (r) => r.value), share: share(total(part, (r) => r.value), all) };
+      return { channel: c, count: total(part, (r) => r.countDelta ?? 1), qty: total(part, (r) => r.qty), value: total(part, (r) => r.value), share: share(total(part, (r) => r.value), all) };
     }),
     barKey: 'value',
   };
 }
 
-function byStateTable(rows: Array<{ state: string; value: number; qty: number; lines: GstLine[] | null }>, valueLabel: string) {
+function byStateTable(rows: Array<{ state: string; value: number; qty: number; lines: GstLine[] | null; countDelta?: number }>, valueLabel: string) {
   const all = total(rows, (r) => r.value);
   const states = new Map<string, typeof rows>();
   for (const r of rows) states.set(r.state.toUpperCase(), [...(states.get(r.state.toUpperCase()) || []), r]);
@@ -97,7 +120,7 @@ function byStateTable(rows: Array<{ state: string; value: number; qty: number; l
       { header: valueLabel, key: 'value', type: 'money' as const }, { header: 'Share', key: 'share', type: 'pct' as const },
     ],
     rows: [...states.entries()].map(([state, part]) => ({
-      state, count: part.length, qty: total(part, (r) => r.qty), taxable: lineSum(part, 'taxable'),
+      state, count: total(part, (r) => r.countDelta ?? 1), qty: total(part, (r) => r.qty), taxable: lineSum(part, 'taxable'),
       gst: sum([lineSum(part, 'igst'), lineSum(part, 'cgst'), lineSum(part, 'sgst')]), value: total(part, (r) => r.value), share: share(total(part, (r) => r.value), all),
     })).sort((a, b) => b.value - a.value),
     barKey: 'value',
@@ -184,7 +207,7 @@ async function returnsWorkbook(pack: MonthlyPack): Promise<Buffer> {
     notes: [
       'Customer returns count in the month they were initiated, whatever the order date. Value: refund paid, else the returned items\' share of the order, else the order value.',
       'Cancellations and RTOs were never delivered, so they were never sales; they are listed here with their value and freight but not deducted.',
-      'Exchanges swap an item: the original sale stays, nothing is deducted, the replacement is not a sale. Only their freight counts (03-Other-Charges).',
+      'Exchanges swap an item: the original sale stays, nothing is deducted, the replacement is not a sale. Only their freight counts (04-Other-Charges).',
     ],
   });
   for (const c of REGISTER_CHANNELS) addDataSheet(wb, c, FORMAT_COLUMNS, formatRows(cur, c, 'CN-', pack.month), { exact: true });
@@ -195,6 +218,43 @@ async function returnsWorkbook(pack: MonthlyPack): Promise<Buffer> {
   addDataSheet(wb, 'RTO', eventColumns, kinds(pack.current, 'RTO').map(asDated), { totals: ['value', 'charges'] });
   addDataSheet(wb, 'Exchanges', [...eventColumns.slice(0, 7), { header: 'Exchange Freight (₹)', key: 'charges', type: 'money' }, { header: 'Reason', key: 'reason', width: 30 }],
     kinds(pack.current, 'Exchange').map(asDated), { totals: ['charges'] });
+  const review = cur.filter((r) => !r.lines);
+  if (review.length) addDataSheet(wb, 'GST Review', reviewColumns, review);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// ─── 03 Net Sales (Sale − Return) ──────────────────────────
+async function netSalesWorkbook(pack: MonthlyPack): Promise<Buffer> {
+  const wb = newWorkbook();
+  const cur = netSalesRows(pack.current);
+  const prev = netSalesRows(pack.previous);
+  const gst = (rows: NetTaxedRow[]) => sum([lineSum(rows, 'igst'), lineSum(rows, 'cgst'), lineSum(rows, 'sgst')]);
+  const curSalesVal = total(pack.current.sales, (s) => s.value);
+  const curRetVal = total(deductible(pack.current), (r) => r.value);
+  const prevSalesVal = total(pack.previous.sales, (s) => s.value);
+  const prevRetVal = total(deductible(pack.previous), (r) => r.value);
+
+  addAnalyticsSheet(wb, {
+    title: 'Monthly Net Sales Report (state-wise)', subtitle: subtitle(pack), status: status(pack),
+    kpis: [
+      { label: 'Gross sales (₹)', value: curSalesVal, previous: prevSalesVal, type: 'money' },
+      { label: 'Returns deducted (₹)', value: curRetVal, previous: prevRetVal, type: 'money' },
+      { label: 'Net taxable value (₹)', value: lineSum(cur, 'taxable'), previous: lineSum(prev, 'taxable'), type: 'money' },
+      { label: 'Net GST (₹)', value: gst(cur), previous: gst(prev), type: 'money' },
+      { label: 'Net sales (₹)', value: total(cur, (r) => r.value), previous: total(prev, (r) => r.value), type: 'money' },
+      { label: 'Net quantity', value: total(cur, (r) => r.qty), previous: total(prev, (r) => r.qty), type: 'int' },
+      { label: 'Net orders (Sales − Returns)', value: pack.current.sales.length - deductible(pack.current).length, previous: pack.previous.sales.length - deductible(pack.previous).length, type: 'int' },
+      { label: 'Returns as % of sales', value: share(curRetVal, curSalesVal), previous: prevSalesVal ? share(prevRetVal, prevSalesVal) : null, type: 'pct' },
+    ],
+    tables: [byChannelTable(cur, 'Net sales (₹)'), byStateTable(cur, 'Net sales (₹)')],
+    notes: [
+      'Net sales = Delivered sales (01-Sales-Statewise) minus Customer returns (02-Returns-Statewise) for each channel and state.',
+      'Cancellations, RTOs and exchange replacements are excluded from both Sales and Returns, so they do not affect Net Sales.',
+      'If a state has returns in a channel with no sales during the month, its Net Sales row carries the negative (credit) balance so totals tie identically to Sales − Returns.',
+    ],
+  });
+  for (const c of REGISTER_CHANNELS) addDataSheet(wb, c, FORMAT_COLUMNS, formatRows(cur, c, 'NET-', pack.month), { exact: true });
+  addDataSheet(wb, 'All Channels', FORMAT_COLUMNS.slice(0, 8), formatRows(cur, null, '', pack.month), { totals: ['taxable', 'igst', 'cgst', 'sgst', 'gross', 'qty'] });
   const review = cur.filter((r) => !r.lines);
   if (review.length) addDataSheet(wb, 'GST Review', reviewColumns, review);
   return Buffer.from(await wb.xlsx.writeBuffer());
@@ -250,7 +310,7 @@ async function chargesWorkbook(pack: MonthlyPack): Promise<Buffer> {
       },
     ],
     notes: [
-      'Only actual billed figures are totalled; estimates and missing charges are listed on the Detail tab (Actual = No) and in 05-Reconciliation → Data Gaps.',
+      'Only actual billed figures are totalled; estimates and missing charges are listed on the Detail tab (Actual = No) and in 06-Reconciliation → Data Gaps.',
       'Gateway: Easebuzz (GoKwik) fee + GST per settled order from the settlement files, by settlement date (this matched the Easebuzz Oct-2026 invoice exactly); PhonePe fee recorded on each settled order. Freight: per AWB, forward by manifest date, RTO by first RTO scan, reverse and exchange by return date. GST on freight split at 18%.',
       'COD charges: Delhivery and Velocity include them in the per-AWB freight and do not itemise them, so they sit inside forward shipping.',
       'Courier freight is paid from the prepaid wallet, so it is an expense and not a deduction from COD remittances.',
@@ -400,10 +460,11 @@ async function reconciliationWorkbook(pack: MonthlyPack): Promise<Buffer> {
     { line: 'Opening outstanding', amount: r.opening, note: 'Order-level outstanding at the end of the previous month' },
     { line: '+ Sales (delivered)', amount: r.sales, note: '01-Sales total' },
     { line: '− Returns (customer returns)', amount: r.returns, note: '02-Returns total (cancellations and RTOs are not sales)' },
+    { line: '= Net sales (Sales − Returns)', amount: money(r.sales - r.returns)!, note: '03-Net-Sales total' },
     { line: '− Deductions from payouts', amount: r.deductions, note: 'Gateway fees on settlements dated this month; COD remittance shortfalls' },
     { line: '− Payments received (net of refunds paid)', amount: r.receipts, note: 'Settlements and COD remittances dated this month, less refund debits' },
     { line: '= Closing outstanding', amount: r.closing, note: 'Must equal the sum of order-level outstanding (check 1)' },
-    { line: 'Memo: courier freight paid from wallet', amount: r.walletFreight, note: '03-Other-Charges, freight categories (actual)' },
+    { line: 'Memo: courier freight paid from wallet', amount: r.walletFreight, note: '04-Other-Charges, freight categories (actual)' },
   ]);
   const checks = addDataSheet(wb, 'Checks', [
     { header: 'No', key: 'id', type: 'int', width: 5 }, { header: 'Check', key: 'name', width: 52 }, { header: 'Result', key: 'result', width: 9 }, { header: 'Detail', key: 'detail', width: 90 },
@@ -423,10 +484,17 @@ async function reconciliationWorkbook(pack: MonthlyPack): Promise<Buffer> {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-export const PACK_FILES = ['01-Sales-Statewise', '02-Returns-Statewise', '03-Other-Charges', '04-Order-Level', '05-Reconciliation'] as const;
+export const PACK_FILES = [
+  '01-Sales-Statewise',
+  '02-Returns-Statewise',
+  '03-Net-Sales-Statewise',
+  '04-Other-Charges',
+  '05-Order-Level',
+  '06-Reconciliation',
+] as const;
 
 export async function renderPackWorkbooks(pack: MonthlyPack): Promise<Array<{ name: string; buffer: Buffer }>> {
-  const builders = [salesWorkbook, returnsWorkbook, chargesWorkbook, orderLevelWorkbook, reconciliationWorkbook];
+  const builders = [salesWorkbook, returnsWorkbook, netSalesWorkbook, chargesWorkbook, orderLevelWorkbook, reconciliationWorkbook];
   const buffers = await Promise.all(builders.map((b) => b(pack)));
   return PACK_FILES.map((name, i) => ({ name: `${name}-${pack.month}.xlsx`, buffer: buffers[i] }));
 }

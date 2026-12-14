@@ -343,7 +343,7 @@ function ProviderBillsTab({ month }: { month: string }) {
   )
 }
 
-const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
+const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Net sales (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
 
 /** The monthly accounts pack: checks, downloads (same as the 12th email) and send. */
 function MonthlyReportsTab({ month }: { month: string }) {
@@ -401,7 +401,7 @@ function MonthlyReportsTab({ month }: { month: string }) {
             </div>
           }
         />
-        {checks.isLoading && <LoadingState label="Building the five reports and running the checks…" />}
+        {checks.isLoading && <LoadingState label="Building the six reports and running the checks…" />}
         {checks.isError && <ErrorBox message={apiError(checks.error)} />}
         {d && (
           <>
@@ -423,7 +423,7 @@ function MonthlyReportsTab({ month }: { month: string }) {
                 ? `Sent to the accounts team on ${formatDate(d.status.sent.sentAt)} (${d.status.sent.to.join(', ')})${d.status.sent.forced ? ', with failed checks' : ''}.`
                 : d.status.held
                   ? `Held on ${formatDate(d.status.held.heldAt)}: sent to ${d.status.held.to.join(', ')} for review, not to the accounts team.`
-                  : `Not sent yet. Goes out automatically on the ${d.reportDay}th at 09:00 IST to ${d.recipients.to.join(', ')}; if a check fails it is held and sent to ${d.recipients.hold.join(', ')} only.`}
+                  : `Not sent yet. Goes out automatically on the ${d.reportDay}th at 09:00 IST to ${d.recipients.to.join(', ')}${d.recipients.cc.length ? ` (CC ${d.recipients.cc.join(', ')})` : ''}; if a check fails it is held and sent to ${d.recipients.hold.join(', ')} only.`}
             </p>
           </>
         )}

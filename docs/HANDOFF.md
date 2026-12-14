@@ -193,6 +193,10 @@ cmd.exe /c "cd frontend && npm run build"
 - Hooks: Shopify import/webhook, post-dispatch AWB, tracking PICKED_UP/IN_TRANSIT, cron `CRON_OMSGURU_SYNC`, API `GET/POST /api/orders/:id/omsguru`.
 - Live baseline `#26YOU6825`: OMS Guru **New** on VB EXPORT - Shopify / DEFAULT 33299. Public API has no pack/RTS/external-AWB write for existing Shopify orders — marked `BLOCKED_WRITE`. Spec: `docs/OMSGURU_SYNC.md`.
 
+### 2026-12-14 — Monthly Pack Net Sales Workbook (`03-Net-Sales-Statewise`)
+- Added `03-Net-Sales-Statewise-<month>.xlsx` (`Sale - Return = Net Sale`) to `renderPackWorkbooks` and the monthly accounts pack ZIP using the exact same `Analytics` + channel (`Delivery-COD`, `Velocity-COD`, `EaseBuzz-Prepaid`, `PhonePe-Prepaid`, `All Channels`) format (`FORMAT_COLUMNS`, `NET-*` vouchers).
+- Updated `GET /api/accounts/pack/file` (`file=1..6`), frontend `PACK_FILE_NAMES`/`PACK_FILE_LABELS` (`Analytics.tsx`, `Accounts.tsx`), email body, and Playwright/Vitest verification; confirmed 12th-of-month `09:00 IST` schedule (`CRON_ACCOUNTS_REPORT = 0 9 12 * *`) with `to` + `cc` recipients (`accounts2@vbexports.co.in`, CC `returnorders@vbexports.co.in, vaibhav@vbexports.co.in, accounts@vbexports.co.in`).
+
 ### 2026-12-14 — Easebuzz & Velocity Automated Bill Sync + TDR/GST & COD Credit Fixes
 - Added `src/modules/accounts/provider-bill-sync.service.ts` (`syncProviderBillsFromGmail`, `parseEasebuzzGstInvoicePdf`, `parseVelocityInvoiceEmailAndXlsx`) + `POST /api/accounts/provider-bills/sync` + cron hook in `scheduler.ts` + UI button (`Fetch Easebuzz & Velocity bills (API)`) in `frontend/src/pages/Accounts.tsx`.
 - Fixed Easebuzz CSV parsing in `reconciliation.service.ts` (`GatewaySettlementOrder.transactionAmount` stores gross Transaction Amount rather than net Settlement Amount) & `monthly-pack.service.ts` (attributes Easebuzz fee month by payout `GatewaySettlementBatch.settlementDate` so Nov 30 payout batches credited Dec 1 match Easebuzz GST Invoice `₹6,345.46` with zero variance).

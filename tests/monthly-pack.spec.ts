@@ -219,11 +219,16 @@ describe('monthly pack', () => {
     expect(pack.gaps.some((g) => g.area === 'RTO charge')).toBe(true);
   });
 
-  it('renders five separate workbooks, each opening on Analytics, with the exact Shopify-format channel sheets', async () => {
+  it('renders six separate workbooks including Net Sales (Sale - Return), each opening on Analytics, with the exact Shopify-format channel sheets', async () => {
     const { data: d } = october();
     const files = await renderPackWorkbooks(buildMonthlyPack(d, '2026-10', NOW));
     expect(files.map((f) => f.name)).toEqual([
-      '01-Sales-Statewise-2026-10.xlsx', '02-Returns-Statewise-2026-10.xlsx', '03-Other-Charges-2026-10.xlsx', '04-Order-Level-2026-10.xlsx', '05-Reconciliation-2026-10.xlsx',
+      '01-Sales-Statewise-2026-10.xlsx',
+      '02-Returns-Statewise-2026-10.xlsx',
+      '03-Net-Sales-Statewise-2026-10.xlsx',
+      '04-Other-Charges-2026-10.xlsx',
+      '05-Order-Level-2026-10.xlsx',
+      '06-Reconciliation-2026-10.xlsx',
     ]);
     const books = await Promise.all(files.map(async (f) => {
       const wb = new ExcelJS.Workbook();
@@ -231,13 +236,51 @@ describe('monthly pack', () => {
       return wb;
     }));
     for (const wb of books) expect(wb.worksheets[0].name).toBe('Analytics');
-    expect(books[0].worksheets.map((w) => w.name)).toEqual(['Analytics', 'Delivery-COD', 'Velocity-COD', 'EaseBuzz-Prepaid', 'PhonePe-Prepaid', 'All Channels']);
-    expect((books[0].getWorksheet('Delivery-COD')!.getRow(1).values as any[]).slice(1)).toEqual([
-      'Sr No', 'State', 'Taxable Amt', 'Sum of IGST', 'Sum of CGST', 'Sum of SGST', 'Gross Sales (₹)', 'Sum of QTY', 'Voucher No', 'Date', 'Skus',
-    ]);
+
+    const expectedChannelTabs = ['Analytics', 'Delivery-COD', 'Velocity-COD', 'EaseBuzz-Prepaid', 'PhonePe-Prepaid', 'All Channels'];
+    expect(books[0].worksheets.map((w) => w.name)).toEqual(expectedChannelTabs);
+    expect(books[1].worksheets.map((w) => w.name)).toEqual([...expectedChannelTabs, 'Customer Returns', 'Cancellations', 'RTO', 'Exchanges']);
+    expect(books[2].worksheets.map((w) => w.name)).toEqual(expectedChannelTabs);
+
+    const expectedCols = ['Sr No', 'State', 'Taxable Amt', 'Sum of IGST', 'Sum of CGST', 'Sum of SGST', 'Gross Sales (₹)', 'Sum of QTY', 'Voucher No', 'Date', 'Skus'];
+    expect((books[0].getWorksheet('Delivery-COD')!.getRow(1).values as any[]).slice(1)).toEqual(expectedCols);
+    expect((books[2].getWorksheet('Delivery-COD')!.getRow(1).values as any[]).slice(1)).toEqual(expectedCols);
     expect(books[0].getWorksheet('Delivery-COD')!.getRow(2).getCell(9).value).toBe('DLCOD/2610/01');
-    expect(books[3].worksheets.map((w) => w.name)).toEqual(['Analytics', 'A Delivered (Sales)', 'B Returns', 'C AWB-Charges-Payment']);
-    expect(books[4].worksheets.map((w) => w.name)).toEqual(['Analytics', 'Roll-forward', 'Checks', 'Warnings', 'Data Gaps', 'Order Outstanding']);
+    expect(books[2].getWorksheet('Delivery-COD')!.getRow(2).getCell(9).value).toBe('NET-DLCOD/2610/01');
+
+    // Verify Net Sales = Sales - Returns across All Channels and per-channel Gujarat/Maharashtra rows
+    const sumCols = (ws: ExcelJS.Worksheet, excludeLastTotalRow = true) => {
+      const last = excludeLastTotalRow ? ws.rowCount - 1 : ws.rowCount;
+      const out = { taxable: 0, igst: 0, cgst: 0, sgst: 0, gross: 0, qty: 0 };
+      for (let r = 2; r <= last; r++) {
+        out.taxable += Number(ws.getRow(r).getCell(3).value || 0);
+        out.igst += Number(ws.getRow(r).getCell(4).value || 0);
+        out.cgst += Number(ws.getRow(r).getCell(5).value || 0);
+        out.sgst += Number(ws.getRow(r).getCell(6).value || 0);
+        out.gross += Number(ws.getRow(r).getCell(7).value || 0);
+        out.qty += Number(ws.getRow(r).getCell(8).value || 0);
+      }
+      return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, Math.round(v * 100) / 100]));
+    };
+
+    const sAll = sumCols(books[0].getWorksheet('All Channels')!);
+    const rAll = sumCols(books[1].getWorksheet('All Channels')!);
+    const nAll = sumCols(books[2].getWorksheet('All Channels')!);
+    for (const k of ['taxable', 'igst', 'cgst', 'sgst', 'gross', 'qty'] as const) {
+      expect(nAll[k]).toBe(Math.round((sAll[k] - rAll[k]) * 100) / 100);
+    }
+
+    for (const ch of ['Delivery-COD', 'Velocity-COD', 'EaseBuzz-Prepaid', 'PhonePe-Prepaid'] as const) {
+      const s = sumCols(books[0].getWorksheet(ch)!, false);
+      const r = sumCols(books[1].getWorksheet(ch)!, false);
+      const n = sumCols(books[2].getWorksheet(ch)!, false);
+      for (const k of ['taxable', 'igst', 'cgst', 'sgst', 'gross', 'qty'] as const) {
+        expect(n[k]).toBe(Math.round((s[k] - r[k]) * 100) / 100);
+      }
+    }
+
+    expect(books[4].worksheets.map((w) => w.name)).toEqual(['Analytics', 'A Delivered (Sales)', 'B Returns', 'C AWB-Charges-Payment']);
+    expect(books[5].worksheets.map((w) => w.name)).toEqual(['Analytics', 'Roll-forward', 'Checks', 'Warnings', 'Data Gaps', 'Order Outstanding']);
     const zip = await zipFiles(files);
     expect(zip.subarray(0, 2).toString()).toBe('PK');
   });
@@ -277,14 +320,26 @@ describe('sending the pack', () => {
     expect((prismaStub.setting.upsert.mock.calls as any[])[0][0].where.key).toBe('accounts_pack_sent:2026-10');
   });
 
-  it('only sends on or after the 12th at 09:00 IST', async () => {
+  it('only sends on or after the 12th at 09:00 IST with CC recipients and 6-file ZIP on subsequent months', async () => {
     expect(config.accounts.reportDayOfMonth).toBe(12);
     expect(config.accounts.reportCron).toBe('0 9 12 * *');
     prismaStub.order.findMany.mockResolvedValue([] as any);
     expect(await sendDueMonthlyPack(new Date('2026-11-11T10:00:00Z'))).toBeNull();
     expect(await sendDueMonthlyPack(new Date('2026-11-12T03:00:00Z'))).toBeNull(); // 08:30 IST
     expect(resendStub.sendInternalEmail).not.toHaveBeenCalled();
-    expect(await sendDueMonthlyPack(new Date('2026-11-12T03:30:00Z'))).toMatchObject({ month: '2026-10' });
+
+    const sent = await sendDueMonthlyPack(new Date('2027-01-12T03:30:00Z')); // 12 Jan 2027 09:00 IST -> Dec 2026 pack
+    expect(sent).toMatchObject({
+      month: '2026-12',
+      held: false,
+      sentTo: ['accounts2@vbexports.co.in'],
+      ccTo: ['returnorders@vbexports.co.in', 'vaibhav@vbexports.co.in', 'accounts@vbexports.co.in'],
+      zipName: 'Youthnic-Accounts-Pack-2026-12.zip',
+    });
+    const mail = (resendStub.sendInternalEmail.mock.calls as any[])[0][0];
+    expect(mail.to).toEqual(['accounts2@vbexports.co.in']);
+    expect(mail.cc).toEqual(['returnorders@vbexports.co.in', 'vaibhav@vbexports.co.in', 'accounts@vbexports.co.in']);
+    expect(mail.html).toContain('03 Net sales (state-wise)');
   });
 
   it('attributes Easebuzz fee by payout batch date when bank credit lands the next morning (e.g. Nov 30 -> Dec 1)', () => {

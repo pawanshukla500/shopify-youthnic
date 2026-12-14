@@ -173,6 +173,8 @@ def run():
                 expect(page.get_by_text("All 7 checks passed")).to_be_visible()
                 expect(page.get_by_text("Monthly Accounts Pack · October 2026")).to_be_visible()
                 expect(page.get_by_text("Youthnic-Accounts-Pack-2026-10.zip")).to_be_visible()
+                expect(page.get_by_text("03 · Net sales (state-wise)")).to_be_visible()
+                expect(page.get_by_role("button", name=".xlsx")).to_have_count(6)
 
                 with page.expect_download() as dl_zip:
                     page.get_by_role("button", name="Download ZIP").click()

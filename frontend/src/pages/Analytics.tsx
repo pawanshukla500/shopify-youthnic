@@ -18,7 +18,7 @@ import type { CustomerAccountItem } from '../types'
 
 type ActiveTab = 'monthly' | 'courier' | 'state' | 'accounts' | 'distribution' | 'account-team'
 
-const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
+const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Net sales (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
 
 function defaultAccountReportMonth(): string {
   const ist = new Date(Date.now() + 5.5 * 3600 * 1000)
@@ -1429,7 +1429,7 @@ export function Analytics() {
                 <ErrorBox message="Select a valid month in YYYY-MM format to preview checks and download the Account Team Report ZIP." />
               )}
               {isValidPackMonth && packChecksQuery.isLoading && (
-                <LoadingState label={`Building the five reports and running reconciliation checks for ${packMonth}…`} />
+                <LoadingState label={`Building the six reports and running reconciliation checks for ${packMonth}…`} />
               )}
               {isValidPackMonth && packChecksQuery.isError && (
                 <ErrorBox

@@ -322,7 +322,7 @@ router.post('/provider-bills/sync', async (req: AuthenticatedRequest, res: Respo
   try {
     const month = typeof req.body?.month === 'string' && req.body.month ? requestedMonth(req.body.month) : undefined;
     const sync = await syncProviderBillsFromGmail({
-      period: req.body?.allMonths ? undefined : undefined,
+      period: req.body?.onlyMonth && month ? month : undefined,
       maxMessages: parsePositiveInt(req.body?.maxMessages) || 12,
       syncVelocityApiCharges: req.body?.syncVelocityApiCharges !== false,
     });

@@ -101,9 +101,9 @@ export function parseDateLoose(value?: string | null): Date | null {
   if (m) return istDate(+m[1], +m[2], +m[3], timePart);
   m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
   if (m) return istDate(+m[3], +m[2], +m[1], timePart);
-  m = text.match(/^(\d{1,2})[-\s/]([a-z]{3,4})[a-z]*[-\s/,]+(\d{2,4})/i);
+  m = text.match(/^(\d{1,2})[-\s/]([a-z]{3})[a-z]*[-\s/,]+(\d{2,4})/i);
   if (m && MONTHS[m[2].toLowerCase()]) return istDate(+m[3], MONTHS[m[2].toLowerCase()], +m[1], timePart);
-  m = text.match(/^([a-z]{3,4})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/i);
+  m = text.match(/^([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/i);
   if (m && MONTHS[m[1].toLowerCase()]) return istDate(+m[3], MONTHS[m[1].toLowerCase()], +m[2], timePart);
   if (/^\d{5}(\.\d+)?$/.test(text)) {
     // Excel serial date (days since 1899-12-30).

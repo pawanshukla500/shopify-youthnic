@@ -233,23 +233,23 @@ export class GatewayExpenseService {
    */
   public parseEasebuzzRows(rows: any[], batchId: string, settlementDate: Date, bankUtr?: string): RawGatewaySettlementRow[] {
     return rows.map((r) => {
-      const gross = parseFloat(r['Gross Amount'] || r['amount'] || r['Order Amount'] || '0');
-      const fee = parseFloat(r['MDR'] || r['Fee'] || r['Service Charge'] || '0');
+      const gross = parseFloat(r['Transaction Amount'] || r['Gross Amount'] || r['amount'] || r['Order Amount'] || '0');
+      const fee = parseFloat(r['Service Charge'] || r['MDR'] || r['Fee'] || '0');
       const gst = parseFloat(r['GST'] || r['Service Tax'] || '0');
-      const net = parseFloat(r['Net Amount'] || r['Settlement Amount'] || '0') || (gross - fee - gst);
-      const orderRef = String(r['Merchant Ref'] || r['Order ID'] || r['txnid'] || '').trim();
+      const net = parseFloat(r['Settlement Amount'] || r['Net Amount'] || '0') || (gross - fee - gst);
+      const orderRef = String(r['Merchant Trxn ID'] || r['Merchant Ref'] || r['Order ID'] || r['txnid'] || '').trim();
 
       return {
         orderReference: orderRef,
         gateway: 'EASEBUZZ' as const,
-        transactionId: String(r['Easebuzz ID'] || r['Transaction ID'] || r['easepayid'] || orderRef),
+        transactionId: String(r['Easebuzz Trxn ID'] || r['Easebuzz ID'] || r['Transaction ID'] || r['easepayid'] || orderRef),
         paymentId: String(r['Payment ID'] || ''),
         grossAmount: gross,
         mdrFee: fee,
         gstOnFee: gst,
         netCredit: net,
         batchId,
-        bankUtr: String(r['UTR'] || r['Bank UTR'] || bankUtr || '').trim() || undefined,
+        bankUtr: String(r['Settlement UTR'] || r['UTR'] || r['Bank UTR'] || bankUtr || '').trim() || undefined,
         settlementDate,
       };
     }).filter((r) => r.grossAmount > 0 && Boolean(r.orderReference));

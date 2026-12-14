@@ -181,6 +181,9 @@ class Scheduler {
                   matchedOrders: res.matchedOrdersCount,
                   refundsDebited: res.refundsDebitedCount,
                 });
+                const { syncProviderBillsFromGmail } = await import('../modules/accounts/provider-bill-sync.service');
+                const billRes = await syncProviderBillsFromGmail().catch((err: any) => ({ error: err.message }));
+                logger.info('[CRON] Provider bills Gmail sync finished', billRes);
               } else {
                 logger.debug('[CRON] Gmail settlement sync skipped: credentials not set');
               }

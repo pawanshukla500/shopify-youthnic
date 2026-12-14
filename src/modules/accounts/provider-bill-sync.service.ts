@@ -1,0 +1,624 @@
+/**
+ * Automated Provider Monthly Tax Invoice Sync (Easebuzz & Velocity)
+ *
+ * Fetches vendor monthly GST tax invoices directly via Gmail API:
+ * - Easebuzz: `from:info@easebuzz.com "GST Invoice" has:attachment`
+ *   Parses Invoice No, Date, Base Amount, IGST/CGST/SGST & Total directly from the
+ *   compressed Easebuzz PDF tax invoice using pure Node zlib + ToUnicode CMap decoding.
+ * - Velocity: `from:velocity.in ("New Invoice" OR "itemised_bill") has:attachment`
+ *   Parses Invoice No, Date & Amount from the invoice email and computes exact
+ *   taxable/GST totals from the attached `itemised_bill_*.xlsx` (Shipping Charges +
+ *   VAS Charges + Platform Fee + Early COD), resolving service month from AWB dates.
+ */
+
+import axios, { AxiosInstance } from 'axios';
+import ExcelJS from 'exceljs';
+import zlib from 'node:zlib';
+import { config } from '../../config';
+import prisma from '../../database/prisma';
+import logger from '../../utils/logger';
+import { monthRange } from './accounts-report.service';
+import gmailSettlementService from './gmail-settlement.service';
+import { shiftMonth } from './monthly-pack.service';
+import { ProviderCode, validateProviderInvoice } from './provider-invoice.service';
+import { parseDateLoose } from './spreadsheet';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const MONTH_MAP: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+export interface ParsedProviderBill {
+  provider: ProviderCode;
+  period: string;
+  invoiceNumber: string;
+  invoiceDate: string; // YYYY-MM-DD
+  taxableAmount: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  totalAmount: number;
+  note: string;
+}
+
+export interface ProviderBillSyncResult {
+  success: boolean;
+  configured: boolean;
+  scanned: number;
+  imported: number;
+  updated: number;
+  skippedClosed: number;
+  skippedHistorical: number;
+  velocityChargesSynced?: number;
+  bills: Array<{
+    provider: ProviderCode;
+    period: string;
+    invoiceNumber: string;
+    totalAmount: number;
+    status: 'IMPORTED' | 'UPDATED' | 'SKIPPED_CLOSED';
+  }>;
+  errors: string[];
+}
+
+function toIstYmd(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Extract readable text from PDF streams (supports FlateDecode compression,
+ * literal strings, kerning-spaced TJ arrays, and ToUnicode CMap hex glyphs).
+ */
+export function extractPdfText(buf: Buffer): string {
+  const raw = buf.toString('latin1');
+  const streams: string[] = [];
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let m: RegExpExecArray | null;
+  while ((m = streamRe.exec(raw)) !== null) {
+    let chunk = Buffer.from(m[1], 'latin1');
+    try {
+      chunk = zlib.inflateSync(chunk);
+    } catch {
+      // Uncompressed stream; inspect as-is
+    }
+    const txt = chunk.toString('latin1');
+    if (txt.includes('beginbfchar') || txt.includes('beginbfrange') || txt.includes('BT')) {
+      streams.push(txt);
+    }
+  }
+
+  const cmap = new Map<string, string>();
+  for (const s of streams) {
+    let bm: RegExpExecArray | null;
+    const bfchar = /beginbfchar([\s\S]*?)endbfchar/g;
+    while ((bm = bfchar.exec(s)) !== null) {
+      const pairRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+      let pm: RegExpExecArray | null;
+      while ((pm = pairRe.exec(bm[1])) !== null) {
+        let str = '';
+        for (let i = 0; i < pm[2].length; i += 4) {
+          str += String.fromCharCode(parseInt(pm[2].slice(i, i + 4), 16));
+        }
+        cmap.set(pm[1].toUpperCase(), str);
+      }
+    }
+    const bfrange = /beginbfrange([\s\S]*?)endbfrange/g;
+    while ((bm = bfrange.exec(s)) !== null) {
+      const rangeRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+      let rm: RegExpExecArray | null;
+      while ((rm = rangeRe.exec(bm[1])) !== null) {
+        const start = parseInt(rm[1], 16);
+        const end = parseInt(rm[2], 16);
+        const pad = rm[1].length;
+        let dst = parseInt(rm[3], 16);
+        for (let c = start; c <= end; c++, dst++) {
+          cmap.set(c.toString(16).toUpperCase().padStart(pad, '0'), String.fromCharCode(dst));
+        }
+      }
+    }
+  }
+
+  const decodeHex = (hex: string): string => {
+    if (!cmap.size) return '';
+    let out = '';
+    const step = cmap.has(hex.slice(0, 4).toUpperCase()) ? 4 : 2;
+    for (let i = 0; i < hex.length; i += step) {
+      out += cmap.get(hex.slice(i, i + step).toUpperCase()) ?? '';
+    }
+    return out;
+  };
+
+  const decoded: string[] = [];
+  for (const s of streams) {
+    if (!s.includes('BT')) continue;
+    const tokenRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|')|<([0-9a-fA-F]+)>\s*(?:Tj|')|\[([\s\S]*?)\]\s*TJ/g;
+    let tm: RegExpExecArray | null;
+    const lineTokens: string[] = [];
+    while ((tm = tokenRe.exec(s)) !== null) {
+      if (tm[1] !== undefined) {
+        const clean = tm[1].replace(/\\([()\\])/g, '$1').replace(/[^\x20-\x7E]/g, '').trim();
+        if (clean) lineTokens.push(clean);
+      } else if (tm[2] !== undefined) {
+        const out = decodeHex(tm[2]).trim();
+        if (out) lineTokens.push(out);
+      } else if (tm[3] !== undefined) {
+        const innerRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9a-fA-F]+)>|(-?\d+(?:\.\d+)?)/g;
+        let im: RegExpExecArray | null;
+        let piece = '';
+        while ((im = innerRe.exec(tm[3])) !== null) {
+          if (im[1] !== undefined) piece += im[1].replace(/\\([()\\])/g, '$1').replace(/[^\x20-\x7E]/g, '');
+          else if (im[2] !== undefined) piece += decodeHex(im[2]);
+          else if (im[3] !== undefined && Number(im[3]) < -120) piece += ' ';
+        }
+        if (piece.trim()) lineTokens.push(piece.trim());
+      }
+    }
+    if (lineTokens.length) decoded.push(lineTokens.join(' '));
+  }
+  return decoded.join('\n').replace(/[^\x20-\x7E\n]/g, ' ');
+}
+
+/** Parse Easebuzz's monthly "GST Invoice - <Month>-<Year>" PDF attachment into a ProviderInvoice payload. */
+export function parseEasebuzzGstInvoicePdf(
+  pdfBuffer: Buffer,
+  emailMeta: { subject?: string } = {}
+): ParsedProviderBill {
+  const txt = extractPdfText(pdfBuffer);
+  const invMatch = txt.match(/INVOICE NO\.?\s*:\s*([A-Z0-9/-]+)/i);
+  const dateMatch = txt.match(/DATE\s*:\s*([A-Za-z]+\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}[-/][A-Za-z0-9]{2,4}[-/]\d{4})/i);
+  if (!invMatch || !dateMatch) {
+    throw new Error(`Could not extract Easebuzz invoice number/date (${emailMeta.subject || 'PDF'}).`);
+  }
+
+  const normalizedDateStr = dateMatch[1].replace(/\./g, '');
+  const parsedDate = parseDateLoose(normalizedDateStr);
+  if (!parsedDate) {
+    throw new Error(`Unrecognized Easebuzz invoice date "${dateMatch[1]}" on ${invMatch[1]}.`);
+  }
+  const invoiceDate = toIstYmd(parsedDate);
+
+  let period = invoiceDate.slice(0, 7);
+  const subjPeriodMatch = (emailMeta.subject || '').match(/([A-Za-z]+)[\s-]+(20\d{2})/);
+  if (subjPeriodMatch && MONTH_MAP[subjPeriodMatch[1].toLowerCase()]) {
+    period = `${subjPeriodMatch[2]}-${MONTH_MAP[subjPeriodMatch[1].toLowerCase()]}`;
+  }
+
+  const summaryBlock =
+    txt.match(/Invoice Summary[\s\S]*?Invoice Amount\s+([\s\S]*?)Invoiced Amount/i)?.[1] || '';
+  const nums = (summaryBlock.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number);
+
+  // Invoice Summary table has 6 numbers: [Base, IGST, CGST, SGST, TaxTotal, InvoiceTotal]
+  if (nums.length < 6) {
+    throw new Error(`Could not extract summary totals from Easebuzz GST Invoice ${invMatch[1]}.`);
+  }
+  const [taxableAmount, igst, cgst, sgst, , totalAmount] = nums;
+
+  return {
+    provider: 'EASEBUZZ',
+    period,
+    invoiceNumber: invMatch[1].trim(),
+    invoiceDate,
+    taxableAmount: round2(taxableAmount),
+    igst: round2(igst),
+    cgst: round2(cgst),
+    sgst: round2(sgst),
+    totalAmount: round2(totalAmount),
+    note: 'Fetched automatically from Easebuzz GST Invoice PDF (Gmail API)',
+  };
+}
+
+/** Parse Velocity invoice email + itemised_bill_*.xlsx attachment into a ProviderInvoice payload. */
+export async function parseVelocityInvoiceEmailAndXlsx(params: {
+  subject?: string;
+  emailBody: string;
+  xlsxBuffer?: Buffer | null;
+  resolvePeriodForAwbs?: (awbs: string[]) => Promise<string | null>;
+  sellerStateCode?: string;
+  velocityStateCode?: string;
+}): Promise<ParsedProviderBill & { awbs: string[] }> {
+  const { subject = '', emailBody } = params;
+  const invNo =
+    subject.match(/#([A-Z0-9/-]+)/i)?.[1] ||
+    emailBody.match(/Invoice Number\s+([A-Z0-9/-]+)/i)?.[1];
+  const dateRaw = emailBody.match(/Invoice Date\s+(\d{1,2}[-/][A-Za-z0-9]{2,9}[-/]\d{4})/i)?.[1];
+  const amountRaw = emailBody.match(/Invoice Amount\s*(?:₹|INR|Rs\.?)?\s*([0-9,]+(?:\.\d+)?)/i)?.[1];
+
+  if (!invNo || !dateRaw) {
+    throw new Error(`Could not extract Velocity invoice number/date from "${subject}".`);
+  }
+  const parsedDate = parseDateLoose(dateRaw);
+  if (!parsedDate) {
+    throw new Error(`Unrecognized Velocity invoice date "${dateRaw}" on ${invNo}.`);
+  }
+  const invoiceDate = toIstYmd(parsedDate);
+  const emailAmount = amountRaw ? round2(Number(amountRaw.replace(/,/g, ''))) : null;
+
+  let taxableAmount = 0;
+  let totalGst = 0;
+  let totalAmount = 0;
+  const awbs: string[] = [];
+  const vasMonths: string[] = [];
+  const sheetNotes: string[] = [];
+
+  if (params.xlsxBuffer) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(params.xlsxBuffer as any);
+
+    const readSheetRows = (ws: ExcelJS.Worksheet) => {
+      const headers: string[] = [];
+      for (let c = 1; c <= ws.columnCount; c++) {
+        headers.push(String(ws.getRow(1).getCell(c).value || '').trim());
+      }
+      const out: Record<string, any>[] = [];
+      for (let r = 2; r <= ws.rowCount; r++) {
+        const rec: Record<string, any> = {};
+        let nonEmpty = false;
+        for (let c = 1; c <= ws.columnCount; c++) {
+          const val = ws.getRow(r).getCell(c).value;
+          if (val !== null && val !== undefined && val !== '') nonEmpty = true;
+          rec[headers[c - 1]] = val;
+        }
+        if (nonEmpty) out.push(rec);
+      }
+      return out;
+    };
+
+    const shipSheet = wb.getWorksheet('Shipping Charges');
+    if (shipSheet) {
+      let sGst = 0;
+      let sTotal = 0;
+      for (const r of readSheetRows(shipSheet)) {
+        const awb = String(r['AWB Code'] || r['AWB'] || '').trim();
+        if (awb) awbs.push(awb);
+        sGst += Number(r['GST'] || 0) || 0;
+        sTotal += Number(r['Billing Amount (Inclusive GST)'] || 0) || 0;
+      }
+      if (sTotal !== 0 || sGst !== 0) {
+        taxableAmount += sTotal - sGst;
+        totalGst += sGst;
+        totalAmount += sTotal;
+        sheetNotes.push(`Shipping ₹${round2(sTotal).toFixed(2)}`);
+      }
+    }
+
+    const vasSheet = wb.getWorksheet('VAS Charges');
+    if (vasSheet) {
+      let vTaxable = 0;
+      let vGst = 0;
+      let vTotal = 0;
+      for (const r of readSheetRows(vasSheet)) {
+        vTaxable += Number(r['Amount (Exclusive GST)'] || 0) || 0;
+        vGst += Number(r['GST'] || 0) || 0;
+        vTotal += Number(r['Total Amount (Inclusive GST)'] || 0) || 0;
+        const dt = r['Transaction Date'] ? parseDateLoose(String(r['Transaction Date'])) : null;
+        if (dt) vasMonths.push(toIstYmd(dt).slice(0, 7));
+      }
+      if (vTotal !== 0 || vGst !== 0) {
+        taxableAmount += vTaxable;
+        totalGst += vGst;
+        totalAmount += vTotal;
+        sheetNotes.push(`VAS ₹${round2(vTotal).toFixed(2)}`);
+      }
+    }
+
+    for (const [sheetName, colCandidates] of [
+      ['Platform Fee', ['Platform Fee (Inclusive of GST)', 'Total Amount', 'Amount']],
+      ['Early COD', ['COD Charges', 'Total Amount', 'Amount']],
+    ] as const) {
+      const extra = wb.getWorksheet(sheetName);
+      if (!extra) continue;
+      let extraTotal = 0;
+      let extraGst = 0;
+      for (const r of readSheetRows(extra)) {
+        const tot = Number(colCandidates.map((k) => r[k]).find((v) => v !== undefined && v !== '') || 0) || 0;
+        const explicitGst = r['GST'] !== undefined && r['GST'] !== '' ? Number(r['GST']) || 0 : null;
+        extraTotal += tot;
+        extraGst += explicitGst !== null ? explicitGst : tot - tot / 1.18;
+      }
+      if (extraTotal !== 0) {
+        taxableAmount += extraTotal - extraGst;
+        totalGst += extraGst;
+        totalAmount += extraTotal;
+        sheetNotes.push(`${sheetName} ₹${round2(extraTotal).toFixed(2)}`);
+      }
+    }
+
+    taxableAmount = round2(taxableAmount);
+    totalGst = round2(totalGst);
+    totalAmount = round2(totalAmount);
+
+    if (emailAmount !== null && Math.abs(totalAmount - emailAmount) > 1.0) {
+      throw new Error(
+        `Velocity invoice ${invNo}: itemised XLSX total ₹${totalAmount} differs from email ₹${emailAmount}.`
+      );
+    }
+  } else if (emailAmount !== null) {
+    // Fallback when XLSX is missing: 18% GST inclusive split
+    totalAmount = emailAmount;
+    taxableAmount = round2(emailAmount / 1.18);
+    totalGst = round2(emailAmount - taxableAmount);
+    sheetNotes.push('18% GST split from email total');
+  } else {
+    throw new Error(`Velocity invoice ${invNo} has neither itemised XLSX nor email amount.`);
+  }
+
+  // White Wizard Technologies Pvt Ltd GSTIN state is Karnataka (29); Youthnic is Gujarat (24) -> IGST
+  const sellerState = (params.sellerStateCode || config.company?.gstin || '24').slice(0, 2);
+  const vendorState = (params.velocityStateCode || '29').slice(0, 2);
+  const isInterState = sellerState !== vendorState;
+  const igst = isInterState ? totalGst : 0;
+  const cgst = isInterState ? 0 : round2(totalGst / 2);
+  const sgst = isInterState ? 0 : round2(totalGst - cgst);
+
+  // Determine service month: resolved AWB manifest dates -> VAS dates -> early-month previous month -> invoice month
+  let period: string | null = null;
+  if (params.resolvePeriodForAwbs && awbs.length > 0) {
+    period = await params.resolvePeriodForAwbs([...new Set(awbs)]);
+  }
+  if (!period && vasMonths.length > 0) {
+    const counts = new Map<string, number>();
+    for (const m of vasMonths) counts.set(m, (counts.get(m) || 0) + 1);
+    period = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  }
+  if (!period) {
+    const day = Number(invoiceDate.slice(8, 10));
+    period = day <= 10 ? shiftMonth(invoiceDate.slice(0, 7), -1) : invoiceDate.slice(0, 7);
+  }
+
+  return {
+    provider: 'VELOCITY',
+    period,
+    invoiceNumber: invNo.trim(),
+    invoiceDate,
+    taxableAmount,
+    igst,
+    cgst,
+    sgst,
+    totalAmount: emailAmount ?? totalAmount,
+    note: `Fetched automatically from Velocity Gmail (${sheetNotes.join(', ') || 'email'})`,
+    awbs: [...new Set(awbs)],
+  };
+}
+
+function extractBodyText(payload: any): string {
+  const parts: string[] = [];
+  const walk = (p: any) => {
+    if (!p) return;
+    if ((p.mimeType === 'text/plain' || p.mimeType === 'text/html') && p.body?.data) {
+      parts.push(Buffer.from(p.body.data.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    }
+    (p.parts || []).forEach(walk);
+  };
+  walk(payload);
+  return parts
+    .join('\n')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectAttachments(part: any): Array<{ filename: string; attachmentId: string }> {
+  const out: Array<{ filename: string; attachmentId: string }> = [];
+  if (part?.filename && part?.body?.attachmentId) {
+    out.push({ filename: part.filename, attachmentId: part.body.attachmentId });
+  }
+  if (Array.isArray(part?.parts)) {
+    for (const sub of part.parts) out.push(...collectAttachments(sub));
+  }
+  return out;
+}
+
+async function resolveServicePeriodFromDbAwbs(awbs: string[]): Promise<string | null> {
+  if (!awbs.length) return null;
+  const shipments = await prisma.shipment.findMany({
+    where: { waybillNumber: { in: awbs.slice(0, 500) } },
+    select: { omsManifestedAt: true, createdAt: true },
+  });
+  if (!shipments.length) return null;
+  const counts = new Map<string, number>();
+  for (const s of shipments) {
+    const dt = s.omsManifestedAt || s.createdAt;
+    if (!dt) continue;
+    const m = toIstYmd(dt).slice(0, 7);
+    counts.set(m, (counts.get(m) || 0) + 1);
+  }
+  if (!counts.size) return null;
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+async function saveSyncedBill(
+  parsed: ParsedProviderBill,
+  result: ProviderBillSyncResult
+): Promise<void> {
+  const validated = validateProviderInvoice(parsed);
+  const closed = await prisma.monthlyClosingSnapshot.findUnique({ where: { period: validated.period } });
+  if (closed?.status === 'CLOSED') {
+    result.skippedClosed++;
+    result.bills.push({
+      provider: validated.provider as ProviderCode,
+      period: validated.period,
+      invoiceNumber: validated.invoiceNumber,
+      totalAmount: Number(validated.totalAmount),
+      status: 'SKIPPED_CLOSED',
+    });
+    return;
+  }
+
+  const existing = await prisma.providerInvoice.findUnique({
+    where: { provider_invoiceNumber: { provider: validated.provider, invoiceNumber: validated.invoiceNumber } },
+  });
+  await prisma.providerInvoice.upsert({
+    where: { provider_invoiceNumber: { provider: validated.provider, invoiceNumber: validated.invoiceNumber } },
+    create: { ...validated, createdBy: 'gmail-bill-sync' },
+    update: validated,
+  });
+
+  if (existing) result.updated++;
+  else result.imported++;
+  result.bills.push({
+    provider: validated.provider as ProviderCode,
+    period: validated.period,
+    invoiceNumber: validated.invoiceNumber,
+    totalAmount: Number(validated.totalAmount),
+    status: existing ? 'UPDATED' : 'IMPORTED',
+  });
+}
+
+/**
+ * Scan Gmail via API for Easebuzz & Velocity monthly tax invoices and upsert them into ProviderInvoice.
+ * Optionally re-syncs Velocity shipping charges via Shazam API so shipment debits/credits stay current.
+ */
+export async function syncProviderBillsFromGmail(options: {
+  period?: string;
+  maxMessages?: number;
+  syncVelocityApiCharges?: boolean;
+} = {}): Promise<ProviderBillSyncResult> {
+  if (!gmailSettlementService.isConfigured()) {
+    return {
+      success: false,
+      configured: false,
+      scanned: 0,
+      imported: 0,
+      updated: 0,
+      skippedClosed: 0,
+      skippedHistorical: 0,
+      bills: [],
+      errors: ['Gmail API credentials are not configured (GMAIL_CLIENT_ID / GMAIL_REFRESH_TOKEN).'],
+    };
+  }
+
+  if (options.period) monthRange(options.period); // validate YYYY-MM
+
+  const startDate = config.gmail.startDate ? new Date(config.gmail.startDate) : new Date('2026-09-24');
+  // Operational live accounts start at the full month following a late-month launch (e.g. 2026-09-24 -> 2026-10)
+  const startMonth = toIstYmd(startDate).slice(0, 7);
+  const minAutoPeriod = Number(toIstYmd(startDate).slice(8, 10)) >= 15 ? shiftMonth(startMonth, 1) : startMonth;
+
+  const result: ProviderBillSyncResult = {
+    success: true,
+    configured: true,
+    scanned: 0,
+    imported: 0,
+    updated: 0,
+    skippedClosed: 0,
+    skippedHistorical: 0,
+    bills: [],
+    errors: [],
+  };
+
+  const token = await gmailSettlementService.getAccessToken();
+  const userEmail = config.gmail.userEmail || 'me';
+  const client: AxiosInstance = axios.create({
+    baseURL: 'https://gmail.googleapis.com/gmail/v1/users',
+    headers: { Authorization: `Bearer ${token}` },
+    timeout: 30000,
+  });
+
+  const maxPerProvider = options.maxMessages || 12;
+  const collectedVelocityAwbs = new Set<string>();
+
+  const queries: Array<{ provider: 'EASEBUZZ' | 'VELOCITY'; q: string }> = [
+    { provider: 'EASEBUZZ', q: 'from:info@easebuzz.com "GST Invoice" has:attachment' },
+    { provider: 'VELOCITY', q: 'from:velocity.in ("New Invoice" OR "itemised_bill") has:attachment' },
+  ];
+
+  for (const { provider, q } of queries) {
+    try {
+      const listRes = await client.get(`/${userEmail}/messages`, { params: { q, maxResults: maxPerProvider } });
+      const msgs: Array<{ id: string }> = listRes.data?.messages || [];
+
+      for (const m of msgs) {
+        result.scanned++;
+        try {
+          const msgRes = await client.get(`/${userEmail}/messages/${m.id}`, { params: { format: 'full' } });
+          const payload = msgRes.data?.payload;
+          const headers: Array<{ name: string; value: string }> = payload?.headers || [];
+          const subject = headers.find((h) => h.name.toLowerCase() === 'subject')?.value || '';
+          const atts = collectAttachments(payload);
+
+          const fetchAttachmentBuffer = async (attachmentId: string): Promise<Buffer> => {
+            const attRes = await client.get(`/${userEmail}/messages/${m.id}/attachments/${attachmentId}`);
+            const raw = String(attRes.data?.data || '');
+            return Buffer.from(raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+          };
+
+          let parsed: ParsedProviderBill;
+          if (provider === 'EASEBUZZ') {
+            const pdfAtt = atts.find((a) => /\.pdf$/i.test(a.filename));
+            if (!pdfAtt) continue;
+            parsed = parseEasebuzzGstInvoicePdf(await fetchAttachmentBuffer(pdfAtt.attachmentId), { subject });
+          } else {
+            const xlsxAtt = atts.find((a) => /\.xlsx$/i.test(a.filename));
+            const xlsxBuf = xlsxAtt ? await fetchAttachmentBuffer(xlsxAtt.attachmentId) : null;
+            const body = extractBodyText(payload);
+            const vParsed = await parseVelocityInvoiceEmailAndXlsx({
+              subject,
+              emailBody: body,
+              xlsxBuffer: xlsxBuf,
+              resolvePeriodForAwbs: resolveServicePeriodFromDbAwbs,
+            });
+            vParsed.awbs.forEach((a) => collectedVelocityAwbs.add(a));
+            parsed = vParsed;
+          }
+
+          if (options.period && parsed.period !== options.period) continue;
+          if (!options.period && parsed.period < minAutoPeriod) {
+            result.skippedHistorical++;
+            continue;
+          }
+
+          await saveSyncedBill(parsed, result);
+        } catch (msgErr: any) {
+          result.errors.push(`${provider} message ${m.id}: ${msgErr.message}`);
+          logger.warn('Failed parsing provider invoice email', { provider, messageId: m.id, error: msgErr.message });
+        }
+      }
+    } catch (qErr: any) {
+      result.errors.push(`${provider} query failed: ${qErr.response?.data?.error?.message || qErr.message}`);
+    }
+  }
+
+  if (options.syncVelocityApiCharges && config.velocity.apiToken) {
+    try {
+      const { velocityFinancialSyncService } = await import('../velocity/velocity-financial-sync.service');
+      const syncRes = await velocityFinancialSyncService.syncVelocityFinancials(
+        collectedVelocityAwbs.size > 0
+          ? { awbs: Array.from(collectedVelocityAwbs) }
+          : { lookbackDays: 45, forceAll: true }
+      );
+      result.velocityChargesSynced = syncRes.chargesAudited;
+    } catch (velErr: any) {
+      result.errors.push(`Velocity API charge sync: ${velErr.message}`);
+      logger.warn('Velocity charge sync during provider bill sync failed', { error: velErr.message });
+    }
+  }
+
+  if (result.errors.length > 0 && result.imported === 0 && result.updated === 0 && result.bills.length === 0) {
+    result.success = false;
+  }
+  logger.info('Completed provider bills sync from Gmail/API', {
+    scanned: result.scanned,
+    imported: result.imported,
+    updated: result.updated,
+    skippedClosed: result.skippedClosed,
+    velocityChargesSynced: result.velocityChargesSynced,
+  });
+  return result;
+}

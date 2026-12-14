@@ -286,4 +286,49 @@ describe('sending the pack', () => {
     expect(resendStub.sendInternalEmail).not.toHaveBeenCalled();
     expect(await sendDueMonthlyPack(new Date('2026-11-12T03:30:00Z'))).toMatchObject({ month: '2026-10' });
   });
+
+  it('attributes Easebuzz fee by payout batch date when bank credit lands the next morning (e.g. Nov 30 -> Dec 1)', () => {
+    const o = order({
+      id: 901,
+      shopifyOrderName: '#26YOU6688',
+      shopifyCreatedAt: IST('2026-11-27'),
+      deliveredAt: IST('2026-11-30'),
+      paymentMethod: 'Pre-paid',
+      paymentGateway: 'Gokwik UPI',
+      paymentReceivedAt: new Date('2026-11-30T18:30:00.000Z'), // 2026-12-01 00:00 IST
+      paymentReceivedAmount: 827.37,
+      gatewayFee: 25.15,
+      totalAmount: 852.52,
+      shipment: null,
+    });
+    const d: PackData = {
+      orders: [o],
+      rtoStart: new Map(),
+      replacementShipments: new Map(),
+      settlementRows: [
+        {
+          id: 1,
+          orderId: 901,
+          status: 'MATCHED',
+          serviceCharge: 21.31,
+          gst: 3.84,
+          batch: { settlementDate: new Date('2026-11-30T00:00:00.000Z') }, // 2026-11-30 IST
+        },
+      ],
+      gatewayRefunds: [],
+      invoices: [],
+      sentAt: new Map(),
+    };
+
+    const novPack = buildMonthlyPack(d, '2026-11', new Date('2026-12-05T10:00:00Z'));
+    const decPack = buildMonthlyPack(d, '2026-12', new Date('2026-12-05T10:00:00Z'));
+    const ebNovBill = novPack.current.bills.find((b) => b.provider === 'EASEBUZZ')!;
+    const ebDecBill = decPack.current.bills.find((b) => b.provider === 'EASEBUZZ')!;
+
+    expect(ebNovBill.consumption).toMatchObject({ taxable: 21.31, gst: 3.84, total: 25.15, lines: 1 });
+    expect(ebDecBill.consumption.total).toBe(0);
+    // Cash receipt stays on Dec 1 bank credit date in Roll-forward
+    expect(novPack.roll.receipts).toBe(0);
+    expect(decPack.roll.receipts).toBe(827.37);
+  });
 });

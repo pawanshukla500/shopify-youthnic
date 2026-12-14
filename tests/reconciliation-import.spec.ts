@@ -605,5 +605,44 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       paymentReceivedSource: 'PHONEPE_SETTLEMENT',
     });
   });
+
+  it('stores gross Transaction Amount, net Settlement Amount, Service Charge and GST on Easebuzz settlement rows', async () => {
+    prismaStub.order.findMany.mockResolvedValue([
+      { id: 88, shopifyOrderName: '#26YOU6896', paymentMethod: 'Pre-paid', totalAmount: 529.22 },
+    ]);
+
+    const result = await importGatewaySettlement(
+      '2026-12-14-PTDG5FFRJJ-MID-159037.csv',
+      [
+        sheet('SETTLED TRANSACTIONS', [
+          ['Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Date', 'Transaction Amount', 'Service Charge', 'TDR', 'GST', 'Settlement Amount', 'Settlement Date', 'Settlement UTR'],
+          ['E2612111CHSRIQ', 'KWIK1NXLBAVR0670057MP', '2026-12-11', '529.22', '13.23', '2.5', '2.38', '513.61', '2026-12-14', 'HDFCH01473250566'],
+        ]),
+      ],
+      'gmail-settlement-automation',
+      'GOKWIK_SETTLEMENT'
+    );
+
+    expect(result.matchedCount).toBe(1);
+    expect(prismaStub.gatewaySettlementOrder.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            orderId: 88,
+            transactionAmount: 529.22,
+            serviceCharge: 13.23,
+            gst: 2.38,
+            netAmount: 513.61,
+            bankUtr: 'HDFCH01473250566',
+          }),
+        ],
+      })
+    );
+    expect(prismaStub.order.updateMany.mock.calls[0][0].data).toMatchObject({
+      paymentReceivedAmount: 513.61,
+      gatewayFee: 15.61,
+      paymentReceivedUtr: 'HDFCH01473250566',
+    });
+  });
 });
 

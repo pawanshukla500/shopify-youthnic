@@ -2091,6 +2091,27 @@ export async function deleteProviderBill(id: number): Promise<unknown> {
   return response.data
 }
 
+export interface ProviderBillSyncResponse {
+  month: string
+  rows: ProviderBillRow[]
+  sync: {
+    success: boolean
+    configured: boolean
+    scanned: number
+    imported: number
+    updated: number
+    skippedClosed: number
+    velocityChargesSynced?: number
+    bills: Array<{ provider: ProviderCode; period: string; invoiceNumber: string; totalAmount: number; status: string }>
+    errors: string[]
+  }
+}
+
+export async function syncProviderBills(payload?: { month?: string; syncVelocityApiCharges?: boolean }): Promise<ProviderBillSyncResponse> {
+  const response = await api.post('/api/accounts/provider-bills/sync', payload || {})
+  return response.data
+}
+
 export interface PackCheck { id: number; name: string; passed: boolean; detail: string }
 export interface PackGapItem { area: string; orderNo: string; reference: string; issue: string; amount: number | null }
 export interface PackChecks {

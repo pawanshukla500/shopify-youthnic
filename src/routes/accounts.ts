@@ -60,6 +60,7 @@ import { istDateRange } from '../modules/accounts/settlement-summary';
 import { financialEventService } from '../modules/accounts/financial-event.service';
 import { generateGstRegister } from '../modules/accounts/gst-register.service';
 import { getProviderReconciliation, validateProviderInvoice } from '../modules/accounts/provider-invoice.service';
+import { syncProviderBillsFromGmail } from '../modules/accounts/provider-bill-sync.service';
 import { generateMonthlyPack, packHoldRecipients, packStatus, sendMonthlyPack } from '../modules/accounts/monthly-pack.service';
 
 const router = Router();
@@ -314,6 +315,23 @@ router.delete('/provider-bills/:id', async (req: AuthenticatedRequest, res: Resp
     res.json({ deleted: id });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
+  }
+});
+
+router.post('/provider-bills/sync', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const month = typeof req.body?.month === 'string' && req.body.month ? requestedMonth(req.body.month) : undefined;
+    const sync = await syncProviderBillsFromGmail({
+      period: req.body?.allMonths ? undefined : undefined,
+      maxMessages: parsePositiveInt(req.body?.maxMessages) || 12,
+      syncVelocityApiCharges: req.body?.syncVelocityApiCharges !== false,
+    });
+    const targetMonth = month || previousMonth();
+    const rows = await getProviderReconciliation(targetMonth);
+    res.json({ sync, month: targetMonth, rows });
+  } catch (error: any) {
+    logger.error('Provider bills API sync failed', { error: error.message });
+    res.status(500).json({ error: error.message });
   }
 });
 

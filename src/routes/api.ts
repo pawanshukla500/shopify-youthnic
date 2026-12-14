@@ -4479,6 +4479,7 @@ router.post(['/velocity/remittance/sync', '/api/velocity/remittance/sync', '/vel
       endDate: req.body.endDate,
       awbs: req.body.awbs,
       lookbackDays: req.body.lookbackDays,
+      forceAll: Boolean(req.body.forceAll),
     });
     res.json({
       success: true,

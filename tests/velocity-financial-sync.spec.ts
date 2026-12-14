@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { VelocityFinancialSyncService } from '../src/modules/velocity/velocity-financial-sync.service';
+import { summarizeVelocityCharges, VelocityFinancialSyncService } from '../src/modules/velocity/velocity-financial-sync.service';
 
 vi.mock('../src/utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -517,6 +517,24 @@ describe('VelocityFinancialSyncService', () => {
       expect(overview.totalRemittance).toBe(35000);
       expect(overview.totalBilledCharges).toBe(1850);
       expect(overview.summaryReport.delivered.count).toBe(20);
+    });
+  });
+
+  describe('summarizeVelocityCharges', () => {
+    it('subtracts positive-amount shipment_cod_credit events instead of doubling COD fees on RTOs', () => {
+      const summary = summarizeVelocityCharges('78017526650', [
+        { eventType: 'shipment_debit', transactionType: 'debit', amountWithoutGst: 59, amountWithGst: 69.62 },
+        { eventType: 'shipment_cod_debit', transactionType: 'debit', amountWithoutGst: 40, amountWithGst: 47.2 },
+        { eventType: 'shipment_cod_credit', transactionType: 'credit', amountWithoutGst: 40, amountWithGst: 47.2 },
+        { eventType: 'shipment_rto_debit', transactionType: 'debit', amountWithoutGst: 59, amountWithGst: 69.62 },
+      ]);
+
+      expect(summary.debits).toBe(186.44);
+      expect(summary.credits).toBe(47.2);
+      expect(summary.forwardFreight).toBe(69.62);
+      expect(summary.rtoFreight).toBe(69.62);
+      expect(summary.netCost).toBe(139.24);
+      expect(summary.walletTransactions.map((t) => t.type)).toEqual(['debit', 'debit', 'credit', 'debit']);
     });
   });
 });

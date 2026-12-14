@@ -18,6 +18,7 @@ import {
   getProviderBills,
   saveProviderBill,
   deleteProviderBill,
+  syncProviderBills,
   downloadGstRegister,
   getPackChecks,
   downloadPack,
@@ -212,10 +213,31 @@ function ProviderBillsTab({ month }: { month: string }) {
     onError: (error) => toast.toast('error', apiError(error)),
   })
 
+  const syncBills = useMutation({
+    mutationFn: () => syncProviderBills({ month, syncVelocityApiCharges: true }),
+    onSuccess: ({ sync }) => {
+      const msg = sync.configured
+        ? `Synced via API: ${sync.imported} new, ${sync.updated} updated${sync.velocityChargesSynced ? `, ${sync.velocityChargesSynced} Velocity AWBs audited` : ''}.`
+        : 'Gmail API is not configured.'
+      toast.toast(sync.errors.length && !sync.imported && !sync.updated ? 'error' : 'success', msg)
+      queryClient.invalidateQueries({ queryKey: ['provider-bills'] })
+      queryClient.invalidateQueries({ queryKey: ['pack-checks'] })
+    },
+    onError: (error) => toast.toast('error', apiError(error)),
+  })
+
   return (
     <>
       <Panel style={{ marginBottom: '16px' }}>
-        <PanelHeading eyebrow={`Bills for ${month}`} title="Enter a provider's monthly tax invoice" />
+        <PanelHeading
+          eyebrow={`Bills for ${month}`}
+          title="Enter or fetch a provider's monthly tax invoice"
+          action={
+            <Button className="button-secondary" loading={syncBills.isPending} onClick={() => syncBills.mutate()}>
+              Fetch Easebuzz &amp; Velocity bills (API)
+            </Button>
+          }
+        />
         <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--muted)' }}>
           Copy the totals from the invoice PDF (e.g. Easebuzz: Base 4426.11, IGST 796.70, Total 5222.81). The month's Tally Excel then carries a
           Purchase voucher for the bill and a Journal that cancels it against the charges already deducted, so the provider ledger closes to zero.

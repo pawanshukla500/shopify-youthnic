@@ -165,6 +165,51 @@ describe('monthly pack', () => {
     expect(cod.today.outstanding).toBe(0);
   });
 
+  it('passes check 4 when a Velocity replacement has rtoCharge=0 (not null) and falls back to EX-FWD order when exchangeForwardAwb is stale', () => {
+    const parent1 = order({
+      shopifyOrderId: '1001',
+      shopifyOrderName: '#26YOU1001',
+      paymentReceivedAt: IST('2026-10-12'),
+      paymentReceivedAmount: 1050,
+      paymentReceivedUtr: 'UTR1',
+      returns: [{ id: 51, isExchange: true, returnStatus: 'RECEIVED', returnWaybillNumber: 'VELR1', shippingCharge: 118, shippingCostSource: 'ACTUAL', exchangeForwardAwb: 'VELP_LIVE', carrier: 'Velocity', createdAt: IST('2026-10-15'), items: [] }],
+    });
+    const parent2 = order({
+      shopifyOrderId: '1002',
+      shopifyOrderName: '#26YOU1002',
+      paymentReceivedAt: IST('2026-10-12'),
+      paymentReceivedAmount: 1050,
+      paymentReceivedUtr: 'UTR2',
+      returns: [{ id: 52, isExchange: true, returnStatus: 'RECEIVED', returnWaybillNumber: 'VELR2', shippingCharge: 118, shippingCostSource: 'ACTUAL', exchangeForwardAwb: 'OLD_CANCELLED_AWB', carrier: 'Velocity', createdAt: IST('2026-10-16'), items: [] }],
+    });
+    const rep2 = order({
+      shopifyOrderId: 'EX-FWD-1002',
+      shopifyOrderName: '26YOU1002-EX-FWD',
+      paymentMethod: 'EXCHANGE',
+      totalAmount: 0,
+      deliveredAt: IST('2026-10-20'),
+      items: [{ title: 'Kurta set', price: 0, quantity: 1 }],
+      shipment: { id: 902, courier: 'Velocity', waybillNumber: 'VELP_NEW_2', status: 'DELIVERED', forwardCharge: 53.1, rtoCharge: 0, shippingCostSource: 'ACTUAL', rtoChargeSource: null, createdAt: IST('2026-10-16'), omsManifestedAt: IST('2026-10-16') },
+    });
+
+    const d = data([parent1, parent2, rep2], {
+      replacementShipments: new Map([
+        ['VELP_LIVE', { id: 901, waybillNumber: 'VELP_LIVE', courier: 'Velocity', status: 'DELIVERED', forwardCharge: 37.76, rtoCharge: 0, shippingCostSource: 'ACTUAL', rtoChargeSource: null }],
+      ]),
+    });
+
+    const pack = buildMonthlyPack(d, '2026-10', NOW);
+    expect(pack.checks.find((c) => c.id === 4)!.passed).toBe(true);
+    expect(pack.gaps).toHaveLength(0);
+    const repCharges = pack.current.charges.filter((c) => c.category === 'Exchange' && c.reference.startsWith('Replacement '));
+    expect(repCharges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ orderNo: '#26YOU1001', reference: 'Replacement VELP_LIVE', total: 37.76, actual: true }),
+        expect.objectContaining({ orderNo: '#26YOU1002', reference: 'Replacement VELP_NEW_2', total: 53.1, actual: true }),
+      ])
+    );
+  });
+
   it('fails the charge check when a leg is only an estimate, and holds the pack', () => {
     const { data: d, orders } = october();
     orders.rto.shipment.rtoChargeSource = 'ESTIMATE';
@@ -217,6 +262,9 @@ describe('sending the pack', () => {
     expect(mail.to).toEqual(['returnorders@vbexports.co.in']);
     expect(mail.cc).toEqual([]);
     expect(mail.subject).toMatch(/^HOLD/);
+    expect(mail.html).toContain('Actionable Data Gaps');
+    expect(mail.html).toContain('Payments &amp; Remittance');
+    expect(mail.html).toContain('Account Team Report');
     expect(mail.attachments[0].filename).toBe('Youthnic-Accounts-Pack-2026-10.zip');
     expect((prismaStub.setting.upsert.mock.calls as any[])[0][0].where.key).toBe('accounts_pack_held:2026-10');
   });

@@ -240,6 +240,7 @@ router.get('/pack/checks', async (req: AuthenticatedRequest, res: Response): Pro
       checks: pack.checks,
       warnings: pack.warnings,
       gaps: pack.gaps.length,
+      gapItems: pack.gaps,
       roll: pack.roll,
       counts: {
         sales: pack.current.sales.length,

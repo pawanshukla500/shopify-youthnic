@@ -1,6 +1,6 @@
 import prisma from '../../database/prisma';
 import { config } from '../../config';
-import { pickupActionState } from '../returns/return-tracking';
+import { pickupActionState, syncExchangeForwardAwbForReplacement } from '../returns/return-tracking';
 import shopifyService from '../shopify/shopify.service';
 import delhiveryService from '../delhivery/delhivery.service';
 import velocityService from '../velocity/velocity.service';
@@ -575,6 +575,7 @@ await shopifyService.syncOrderToDb(order);
               dispatchedAt: order.dispatchedAt || new Date(),
             },
           });
+          await syncExchangeForwardAwbForReplacement(order, awb).catch(() => undefined);
 
           if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
             try {
@@ -854,6 +855,7 @@ await shopifyService.syncOrderToDb(order);
               dispatchedAt: order.dispatchedAt || new Date(),
             },
           });
+          await syncExchangeForwardAwbForReplacement(order, awb).catch(() => undefined);
 
           if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
             try {
@@ -1239,6 +1241,8 @@ await shopifyService.syncOrderToDb(order);
         `Order ${order.shopifyOrderName} was cancelled while it was being dispatched. AWB ${waybillNumber} ${outcome === 'cancelled' ? `was cancelled at ${chosenCourier}` : `could NOT be cancelled at ${chosenCourier}; cancel it in ${chosenCourier} One`}.`
       );
     }
+
+    await syncExchangeForwardAwbForReplacement(order, waybillNumber).catch(() => undefined);
 
     await recordAccountTrailEvent({
       orderId, eventType: 'SHIPMENT_MANIFESTED', actorType: actor ? 'USER' : 'SYSTEM', actor,

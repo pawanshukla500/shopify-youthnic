@@ -177,19 +177,46 @@ export async function attachExchangeForwardFreight(returns: any[]): Promise<void
   const shipments = await prisma.shipment.findMany({
     where: { waybillNumber: { in: [...new Set(exchanges.map((r) => r.exchangeForwardAwb as string))] } },
     select: {
-      waybillNumber: true, forwardCharge: true, rtoCharge: true, shippingCostSource: true, rtoChargeSource: true,
+      waybillNumber: true, forwardCharge: true, rtoCharge: true, shippingCostSource: true, rtoChargeSource: true, status: true,
       order: { select: { shopifyOrderName: true } },
     },
   });
   const byAwb = new Map(shipments.map((s) => [s.waybillNumber, s]));
+  const missingParentIds = [...new Set(
+    exchanges
+      .filter((r) => !byAwb.has(r.exchangeForwardAwb) && r.order?.shopifyOrderId)
+      .map((r) => `EX-FWD-${r.order.shopifyOrderId}`)
+  )];
+  const byParentOrderId = new Map<string, any>();
+  if (missingParentIds.length && typeof prisma.order?.findMany === 'function') {
+    const repOrders = await prisma.order.findMany({
+      where: { shopifyOrderId: { in: missingParentIds } },
+      select: {
+        shopifyOrderId: true,
+        shopifyOrderName: true,
+        shipment: {
+          select: { waybillNumber: true, forwardCharge: true, rtoCharge: true, shippingCostSource: true, rtoChargeSource: true, status: true },
+        },
+      },
+    });
+    for (const ro of repOrders) {
+      if (ro.shipment) {
+        byParentOrderId.set(ro.shopifyOrderId.slice('EX-FWD-'.length), {
+          ...ro.shipment,
+          order: { shopifyOrderName: ro.shopifyOrderName },
+        });
+      }
+    }
+  }
   for (const r of exchanges) {
-    const s = byAwb.get(r.exchangeForwardAwb);
+    const s = byAwb.get(r.exchangeForwardAwb) || (r.order?.shopifyOrderId ? byParentOrderId.get(r.order.shopifyOrderId) : null);
     if (!s) continue;
     r.exchangeOrderName = s.order?.shopifyOrderName || '';
     if (s.forwardCharge !== null || s.rtoCharge !== null) {
       r.exchangeForwardCharge = (s.forwardCharge || 0) + (s.rtoCharge || 0);
-      const legs = [[s.forwardCharge, s.shippingCostSource], [s.rtoCharge, s.rtoChargeSource]].filter(([v]) => v !== null);
-      r.exchangeForwardCostSource = legs.every(([, src]) => src === 'ACTUAL') ? 'ACTUAL' : 'ESTIMATE';
+      const isRto = /^RTO/.test(String(s.status || ''));
+      const rtoActual = (!isRto && !Number(s.rtoCharge)) || s.rtoChargeSource === 'ACTUAL';
+      r.exchangeForwardCostSource = s.shippingCostSource === 'ACTUAL' && rtoActual ? 'ACTUAL' : 'ESTIMATE';
     }
   }
 }

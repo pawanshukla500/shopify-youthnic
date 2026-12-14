@@ -222,7 +222,19 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
   const charges: ChargeLine[] = [];
   const inTransit: any[] = [];
   const realOrders = data.orders.filter((o) => !isExchangeReplacement(o));
-  const byId = new Map<number, any>(data.orders.map((o) => [o.id, o]));
+  const replacementByParentId = new Map<string, any>();
+  const replacementByParentName = new Map<string, any>();
+  for (const o of data.orders) {
+    if (!isExchangeReplacement(o) || !o.shipment) continue;
+    if (typeof o.shopifyOrderId === 'string' && o.shopifyOrderId.startsWith('EX-FWD-')) {
+      replacementByParentId.set(o.shopifyOrderId.slice('EX-FWD-'.length), o.shipment);
+    }
+    if (typeof o.shopifyOrderName === 'string') {
+      const baseName = o.shopifyOrderName.replace(/^#/, '').replace(/-EX-FWD$/i, '').trim().toUpperCase();
+      if (baseName) replacementByParentName.set(baseName, o.shipment);
+    }
+  }
+  const usedReplacementIds = new Set<number>();
 
   for (const o of realOrders) {
     const channel = registerChannel(o);
@@ -254,7 +266,14 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
         refundDate: r.refundProcessedAt || null, awb: r.returnWaybillNumber || '',
       };
       if (r.isExchange) {
-        const rep = r.exchangeForwardAwb ? data.replacementShipments.get(r.exchangeForwardAwb) : null;
+        let rep = r.exchangeForwardAwb ? data.replacementShipments.get(r.exchangeForwardAwb) : null;
+        if (!rep && r.exchangeForwardAwb) {
+          const parentNameKey = String(o.shopifyOrderName || '').replace(/^#/, '').trim().toUpperCase();
+          const fallback = (o.shopifyOrderId ? replacementByParentId.get(o.shopifyOrderId) : null) || (parentNameKey ? replacementByParentName.get(parentNameKey) : null);
+          if (fallback && (!fallback.id || !usedReplacementIds.has(fallback.id))) rep = fallback;
+        }
+        if (rep?.id) usedReplacementIds.add(rep.id);
+        const repAwb = rep?.waybillNumber || r.exchangeForwardAwb;
         const repCharge = rep && (rep.forwardCharge !== null || rep.rtoCharge !== null) ? n(rep.forwardCharge) + n(rep.rtoCharge) : null;
         returns.push({
           ...base, kind: 'Exchange', value: 0, deducted: false, valueBasis: 'Exchange: item swapped, no sale reversal', qty: 0, lines: null,
@@ -265,11 +284,12 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
           date: r.createdAt, ...split18(n(r.shippingCharge)), total: money(n(r.shippingCharge))!, actual: r.shippingCostSource === 'ACTUAL',
           basis: r.shippingCharge === null ? 'No charge recorded' : r.shippingCostSource || 'No source',
         });
-        if (r.exchangeForwardAwb) {
-          const repActual = Boolean(rep) && rep.shippingCostSource === 'ACTUAL' && (rep.rtoCharge === null || rep.rtoChargeSource === 'ACTUAL');
+        if (repAwb) {
+          const repIsRto = /^RTO/.test(String(rep?.status || ''));
+          const repActual = Boolean(rep) && rep.shippingCostSource === 'ACTUAL' && ((!repIsRto && !n(rep.rtoCharge)) || rep.rtoChargeSource === 'ACTUAL');
           charges.push({
             category: 'Exchange', provider: rep ? freightProvider(rep.courier, rep.labelUrl, rep.waybillNumber) : returnProvider(r.carrier),
-            orderNo: o.shopifyOrderName, reference: `Replacement ${r.exchangeForwardAwb}`, date: r.createdAt,
+            orderNo: o.shopifyOrderName, reference: `Replacement ${repAwb}`, date: r.createdAt,
             ...split18(n(repCharge)), total: money(n(repCharge))!, actual: repActual,
             basis: repCharge === null ? 'No charge recorded' : repActual ? 'ACTUAL' : 'ESTIMATE',
           });
@@ -583,6 +603,12 @@ function packEmailHtml(pack: MonthlyPack, held: boolean): string {
   ] as Array<[string, number]>).map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0">${k}</td><td style="padding:4px 0;text-align:right">${inr(v)}</td></tr>`).join('');
   const checks = pack.checks.map((c) => `<li style="color:${c.passed ? '#15803d' : '#b91c1c'}">${c.passed ? 'PASS' : 'FAIL'} · ${esc(c.name)}: ${esc(c.detail)}</li>`).join('');
   const warnings = pack.warnings.map((w) => `<li>${esc(w)}</li>`).join('');
+  const gapRows = held && pack.gaps.length
+    ? pack.gaps.slice(0, 25).map((g) => `<tr><td style="padding:3px 8px;border-bottom:1px solid #e2e8f0">${esc(g.area)}</td><td style="padding:3px 8px;border-bottom:1px solid #e2e8f0">${esc(g.orderNo)}</td><td style="padding:3px 8px;border-bottom:1px solid #e2e8f0">${esc(g.reference)}</td><td style="padding:3px 8px;border-bottom:1px solid #e2e8f0">${esc(g.issue)}</td></tr>`).join('')
+    : '';
+  const gapsBlock = gapRows
+    ? `<p style="margin-top:16px"><b>Actionable Data Gaps (${pack.gaps.length}${pack.gaps.length > 25 ? ', showing first 25' : ''})</b></p><table style="border-collapse:collapse;font-size:12px"><thead><tr style="background:#f8fafc;text-align:left"><th style="padding:4px 8px;border-bottom:1px solid #cbd5e1">Area</th><th style="padding:4px 8px;border-bottom:1px solid #cbd5e1">Order</th><th style="padding:4px 8px;border-bottom:1px solid #cbd5e1">Reference</th><th style="padding:4px 8px;border-bottom:1px solid #cbd5e1">Issue</th></tr></thead><tbody>${gapRows}</tbody></table>`
+    : '';
   return `<div style="font-family:Calibri,Arial,sans-serif;font-size:14px;color:#334155">
   <p>${held ? '<b style="color:#b91c1c">HELD: not sent to the accounts team because some checks failed.</b><br>' : ''}
   Monthly accounts pack for <b>${esc(pack.label)}</b>, generated ${pack.generatedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.</p>
@@ -590,7 +616,8 @@ function packEmailHtml(pack: MonthlyPack, held: boolean): string {
   <table style="border-collapse:collapse">${rows}</table>
   <p style="margin-top:16px"><b>Checks</b></p><ul>${checks}</ul>
   ${warnings ? `<p><b>Warnings</b></p><ul>${warnings}</ul>` : ''}
-  ${held ? '<p>Fix the failed checks (upload the missing source files on the Payments &amp; Accounts page), then use <b>Monthly Reports → Send to accounts team</b>.</p>' : ''}
+  ${gapsBlock}
+  ${held ? '<p style="margin-top:16px">Fix the failed checks (upload missing Delhivery Wallet / PhonePe settlement reports on <b>Payments &amp; Remittance</b>), then review &amp; resend from <b>Reports &amp; Analytics → Account Team Report</b>.</p>' : ''}
 </div>`;
 }
 

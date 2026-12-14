@@ -219,7 +219,7 @@ router.get('/pack', async (req: AuthenticatedRequest, res: Response): Promise<vo
 router.get('/pack/file', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const index = parsePositiveInt(req.query.file);
-    if (!index || index > 5) throw new Error('file must be 1-5');
+    if (!index || index > 6) throw new Error('file must be 1-6');
     const { files } = await generateMonthlyPack(requestedMonth(req.query.month));
     const file = files[index - 1];
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

@@ -628,7 +628,7 @@ function packEmailHtml(pack: MonthlyPack, held: boolean): string {
   return `<div style="font-family:Calibri,Arial,sans-serif;font-size:14px;color:#334155">
   <p>${held ? '<b style="color:#b91c1c">HELD: not sent to the accounts team because some checks failed.</b><br>' : ''}
   Monthly accounts pack for <b>${esc(pack.label)}</b>, generated ${pack.generatedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.</p>
-  <p>The ZIP holds five Excel files: 01 Sales (state-wise), 02 Returns (state-wise), 03 Other charges, 04 Order level, 05 Reconciliation. Each opens on an Analytics tab.</p>
+  <p>The ZIP holds six Excel files: 01 Sales (state-wise), 02 Returns (state-wise), 03 Net sales (state-wise), 04 Other charges, 05 Order level, 06 Reconciliation. Each opens on an Analytics tab.</p>
   <table style="border-collapse:collapse">${rows}</table>
   <p style="margin-top:16px"><b>Checks</b></p><ul>${checks}</ul>
   ${warnings ? `<p><b>Warnings</b></p><ul>${warnings}</ul>` : ''}

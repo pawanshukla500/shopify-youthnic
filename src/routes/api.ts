@@ -2234,25 +2234,31 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     }
 
     const prepaid = isPrepaidOrder(order);
-    const tagSet = new Set(currentTags.split(',').map((t) => t.trim()).filter(Boolean));
-    tagSet.add('#CONFIRMED');
-    tagSet.add(DISPATCH_THIS_TAG);
+    const baseTagSet = new Set(currentTags.split(',').map((t) => t.trim()).filter(Boolean));
+    baseTagSet.add('#CONFIRMED');
     if (!prepaid) {
-      tagSet.add('COD_CONFIRMED');
-      tagSet.add('Confirmed');
+      baseTagSet.add('COD_CONFIRMED');
+      baseTagSet.add('Confirmed');
     }
-    const updatedTags = Array.from(tagSet).join(', ');
+    const shopifyTagSet = new Set(baseTagSet);
+    shopifyTagSet.add(DISPATCH_THIS_TAG);
 
-    // Push tag update to Shopify
+    // Push tag update to Shopify first; only persist #DISPATCH_THIS locally when Shopify accepts
+    // so a transient Shopify failure can still be retried by backfill/cron.
+    let shopifyDispatchTagSynced = false;
     try {
-      await shopifyService.updateOrderTags(order.shopifyOrderId, Array.from(tagSet));
+      const tagRes = await shopifyService.updateOrderTags(order.shopifyOrderId, Array.from(shopifyTagSet));
+      shopifyDispatchTagSynced = tagRes === undefined || (tagRes as any)?.success !== false;
     } catch (shopifyErr: any) {
-      logger.warn('Failed to update tags on Shopify directly, continuing with DB update', {
+      logger.warn('Failed to update tags on Shopify directly, continuing with DB confirmation without #DISPATCH_THIS', {
         orderId,
         orderName: order.shopifyOrderName,
         error: shopifyErr.message,
       });
     }
+
+    const updatedTags = Array.from(shopifyDispatchTagSynced ? shopifyTagSet : baseTagSet).join(', ');
+    const tagsAdded = shopifyDispatchTagSynced ? ['#CONFIRMED', DISPATCH_THIS_TAG] : ['#CONFIRMED'];
 
     // Update in database
     const claimed = await prisma.order.updateMany({
@@ -2274,12 +2280,12 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
       source: 'OMS_UI',
       status: 'COMPLETED',
       note: prepaid
-        ? `Prepaid order manually confirmed (#CONFIRMED & ${DISPATCH_THIS_TAG}) for dispatch.`
-        : `COD order approved (#CONFIRMED & ${DISPATCH_THIS_TAG}) for dispatch.`,
+        ? `Prepaid order manually confirmed (${tagsAdded.join(' & ')}) for dispatch.`
+        : `COD order approved (${tagsAdded.join(' & ')}) for dispatch.`,
       metadata: {
         previousStatus: order.status,
         tagAdded: '#CONFIRMED',
-        tagsAdded: ['#CONFIRMED', DISPATCH_THIS_TAG],
+        tagsAdded,
         paymentMethod: order.paymentMethod,
       },
     }).catch((auditError: any) => {
@@ -2294,17 +2300,18 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     invalidateDashboardStatsCache();
     // Mirror Ready to Dispatch -> OMS Guru Packed (read-back / blocked-write audit).
     omsGuruSyncService.enqueue(orderId, 'ready_to_dispatch');
-    logger.info('Order manually confirmed (#CONFIRMED & #DISPATCH_THIS) and moved to dispatch queue', {
+    logger.info('Order manually confirmed and moved to dispatch queue', {
       orderId,
       orderName: order.shopifyOrderName,
+      tagsAdded,
       paymentMethod: order.paymentMethod,
       approvedBy: req.user?.email,
     });
     res.json({
       success: true,
       tagAdded: '#CONFIRMED',
-      tagsAdded: ['#CONFIRMED', DISPATCH_THIS_TAG],
-      message: `Order ${order.shopifyOrderName} confirmed (#CONFIRMED & ${DISPATCH_THIS_TAG})! Moved to Ready to Dispatch.`,
+      tagsAdded,
+      message: `Order ${order.shopifyOrderName} confirmed (${tagsAdded.join(' & ')})! Moved to Ready to Dispatch.`,
       order: updated,
     });
   } catch (error: any) {
@@ -3761,10 +3768,12 @@ router.post(['/delhivery/shipment/:waybill/cancel', '/api/shipments/:waybill/can
           },
         }),
       ]);
-      const resetOrder = await prisma.order.findUnique({
-        where: { id: shipment.orderId },
-        include: { shipment: true, returns: true },
-      }).catch(() => null);
+      const resetOrder = await Promise.resolve(
+        prisma.order.findUnique({
+          where: { id: shipment.orderId },
+          include: { shipment: true, returns: true },
+        })
+      ).catch(() => null);
       if (resetOrder) {
         await orderService.ensureDispatchThisTag(resetOrder).catch(() => undefined);
       }

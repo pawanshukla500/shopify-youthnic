@@ -537,10 +537,12 @@ class DelhiveryService {
     });
 
     try {
-      const freshOrder = await prisma.order.findUnique({
-        where: { id: order.id },
-        include: { shipment: true, returns: true },
-      }).catch(() => null);
+      const freshOrder = await Promise.resolve(
+        prisma.order.findUnique({
+          where: { id: order.id },
+          include: { shipment: true, returns: true },
+        })
+      ).catch(() => null);
       const { default: os } = await import('../orders/order.service');
       await os.ensureDispatchThisTag?.(
         freshOrder || ({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null } as any)

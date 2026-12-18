@@ -109,6 +109,8 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     expect(appendOrderTagString('GoKwik, Prepaid', DISPATCH_THIS_TAG, '#dispatch_this')).toBe(
       'GoKwik, Prepaid, #DISPATCH_THIS'
     );
+    expect(appendOrderTagString('dispatch_this', DISPATCH_THIS_TAG)).toBe('dispatch_this');
+    expect(appendOrderTagString('#DISPATCH THIS', DISPATCH_THIS_TAG)).toBe('#DISPATCH THIS');
 
     const prepaidTagged = {
       status: 'DISPATCH_PENDING',
@@ -313,18 +315,66 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     });
     expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 611 } }));
 
-    // Older ineligible order must not block newer eligible order when limit = 1
+    // Older ineligible order must not block newer eligible order when limit = 1, and concurrent DB tags stay preserved
     addTagSpy.mockResolvedValueOnce({ success: true, tags: ['#DISPATCH_THIS'] });
     prismaStub.order.findMany.mockResolvedValueOnce([
       withOpenReturn,
       eligibleOldestIneligibleFirst,
     ]);
+    prismaStub.order.findUnique.mockResolvedValueOnce({ tags: 'Prepaid, #CONFIRMED, VIP_PRIORITY' });
     const bounded = await orderService.backfillDispatchThisTags(1);
     expect(bounded).toEqual({ scanned: 2, updated: 1, shopifySynced: 1 });
+    expect(prismaStub.order.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
     expect(prismaStub.order.update).toHaveBeenCalledWith({
       where: { id: 611 },
-      data: { tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS' },
+      data: { tags: 'Prepaid, #CONFIRMED, VIP_PRIORITY, #DISPATCH_THIS' },
     });
+  });
+
+  it('POST /api/orders/:id/confirm keeps DB free of #DISPATCH_THIS when Shopify push fails so backfill retries later', async () => {
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+    vi.spyOn(shopifyService, 'updateOrderTags').mockRejectedValueOnce(new Error('Shopify 503'));
+    prismaStub.order.findUnique
+      .mockResolvedValueOnce({
+        id: 750,
+        shopifyOrderId: '6200000000750',
+        shopifyOrderName: '#26YOU7750',
+        status: 'NEW',
+        paymentMethod: 'Pre-paid',
+        financialStatus: 'paid',
+        tags: 'GoKwik, Prepaid',
+        shipment: null,
+      })
+      .mockResolvedValueOnce({
+        id: 750,
+        shopifyOrderId: '6200000000750',
+        shopifyOrderName: '#26YOU7750',
+        status: 'DISPATCH_PENDING',
+        tags: 'GoKwik, Prepaid, #CONFIRMED',
+      });
+
+    const apiRouter = (await import('../src/routes/api')).default;
+    const confirmHandler = routeHandler(apiRouter, 'post', '/orders/:id/confirm');
+    const resConfirm: any = {
+      statusCode: 200,
+      body: null as any,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await confirmHandler({ params: { id: '750' }, user: { uid: 'op-1' } }, resConfirm);
+    expect(resConfirm.statusCode).toBe(200);
+    expect(resConfirm.body.tagsAdded).toEqual(['#CONFIRMED']);
+    expect(prismaStub.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { tags: 'GoKwik, Prepaid, #CONFIRMED', status: 'DISPATCH_PENDING' },
+      })
+    );
   });
 
   it('POST /api/orders/sync-dispatch-tags triggers backfill and POST /api/shipments/:waybill/cancel ensures #DISPATCH_THIS on reset', async () => {

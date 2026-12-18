@@ -69,7 +69,7 @@ export function isDispatchNeeded(order: Order): boolean {
   return classifyOrderTab(order) === 'dispatch'
 }
 
-export function ShopifyTagList({ tags }: { tags?: string | null }) {
+export function ShopifyTagList({ tags, hideDispatchThis = false }: { tags?: string | null; hideDispatchThis?: boolean }) {
   if (!tags) return null
   const tagList = tags
     .split(',')
@@ -83,6 +83,7 @@ export function ShopifyTagList({ tags }: { tags?: string | null }) {
       if (lower === 'cod' || lower === 'prepaid' || lower === 'pre-paid') return false
       if (lower === 'cod_confirmed' || lower === 'cod confirmed' || lower === 'confirmed') return false
       if (lower === 'kc_abc') return false
+      if (hideDispatchThis && hasDispatchThisTag(t)) return false
       return true
     })
   if (!tagList.length) return null
@@ -1608,7 +1609,7 @@ export function Orders() {
                           ) : null}
                           <div className="order-cell-extras">
                             {renderRtoRiskBadge(order)}
-                            <ShopifyTagList tags={order.tags} />
+                            <ShopifyTagList tags={order.tags} hideDispatchThis={needsDispatch} />
                           </div>
                         </div>
                       </td>

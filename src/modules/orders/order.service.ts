@@ -1324,12 +1324,11 @@ await shopifyService.syncOrderToDb(order);
       return { updated: false, shopifySynced: false, tags: order.tags ?? null };
     }
 
-    const updatedTags = appendOrderTagString(order.tags, DISPATCH_THIS_TAG);
-    let shopifySynced = false;
     const shopifyId = String(order.shopifyOrderId || '').trim();
     const shouldPushShopify = Boolean(
       shopifyId && !/^EX[-_]/i.test(shopifyId) && typeof shopifyService.addOrderTags === 'function'
     );
+    let shopifySynced = false;
 
     if (shouldPushShopify) {
       try {
@@ -1353,6 +1352,16 @@ await shopifyService.syncOrderToDb(order);
       }
     }
 
+    // Re-read current tags after the awaited Shopify call so concurrent updates are not overwritten.
+    const latestRow = await Promise.resolve(
+      prisma.order.findUnique({ where: { id: order.id }, select: { tags: true } })
+    ).catch(() => null);
+    const baseTags = latestRow?.tags !== undefined ? latestRow.tags : order.tags;
+    if (hasDispatchThisTag(baseTags)) {
+      return { updated: false, shopifySynced, tags: baseTags ?? null };
+    }
+    const updatedTags = appendOrderTagString(baseTags, DISPATCH_THIS_TAG);
+
     await prisma.order.update({
       where: { id: order.id },
       data: { tags: updatedTags },
@@ -1368,59 +1377,67 @@ await shopifyService.syncOrderToDb(order);
 
   /**
    * Backfill `#DISPATCH_THIS` onto existing Ready to Dispatch (`DISPATCH_PENDING`) orders
-   * so legacy queue items and onward arrivals carry the same Shopify/OMS tag.
+   * using bounded cursor pagination so ineligible rows cannot starve newer orders or load unbounded tables.
    */
   async backfillDispatchThisTags(limit: number = 250): Promise<{
     scanned: number;
     updated: number;
     shopifySynced: number;
   }> {
-    const candidates = await prisma.order.findMany({
-      where: {
-        status: 'DISPATCH_PENDING',
-        OR: [{ fulfillmentStatus: null }, { fulfillmentStatus: { not: 'fulfilled' } }],
-        AND: [
-          {
-            OR: [
-              { shipment: null },
-              { shipment: { waybillNumber: null } },
-              { shipment: { status: { in: ['ERROR', 'CANCELLED'] } } },
-            ],
-          },
-        ],
-      },
-      include: { shipment: true, returns: true },
-      orderBy: { shopifyCreatedAt: 'asc' },
-    });
-
-    if (!candidates.length) {
-      return { scanned: 0, updated: 0, shopifySynced: 0 };
-    }
-
-    const eligible = candidates
-      .filter((order) => classifyOrderTab(order as any) === 'dispatch' && !hasDispatchThisTag(order.tags))
-      .slice(0, limit);
-
+    const pageSize = Math.min(Math.max(limit * 2, 100), 250);
+    let lastId: number | undefined;
+    let scanned = 0;
     let updated = 0;
     let shopifySynced = 0;
-    for (const order of eligible) {
-      try {
-        const res = await this.ensureDispatchThisTag(order);
-        if (res.updated) updated++;
-        if (res.shopifySynced) shopifySynced++;
-      } catch (err: any) {
-        logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
-          orderId: order.id,
-          orderName: order.shopifyOrderName,
-          error: err.message,
-        });
+
+    while (updated < limit) {
+      const batch = await prisma.order.findMany({
+        where: {
+          status: 'DISPATCH_PENDING',
+          OR: [{ fulfillmentStatus: null }, { fulfillmentStatus: { not: 'fulfilled' } }],
+          AND: [
+            {
+              OR: [
+                { shipment: null },
+                { shipment: { waybillNumber: null } },
+                { shipment: { status: { in: ['ERROR', 'CANCELLED'] } } },
+              ],
+            },
+            ...(lastId ? [{ id: { gt: lastId } }] : []),
+          ],
+        },
+        include: { shipment: true, returns: true },
+        orderBy: { id: 'asc' },
+        take: pageSize,
+      });
+
+      if (!batch.length) break;
+      scanned += batch.length;
+      lastId = batch[batch.length - 1].id;
+
+      for (const order of batch) {
+        if (updated >= limit) break;
+        if (classifyOrderTab(order as any) !== 'dispatch' || hasDispatchThisTag(order.tags)) continue;
+        try {
+          const res = await this.ensureDispatchThisTag(order);
+          if (res.updated) updated++;
+          if (res.shopifySynced) shopifySynced++;
+        } catch (err: any) {
+          logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
+            orderId: order.id,
+            orderName: order.shopifyOrderName,
+            error: err.message,
+          });
+        }
       }
+
+      if (batch.length < pageSize) break;
     }
 
     if (updated > 0) {
       this.clearTabCountsCache();
     }
-    return { scanned: candidates.length, updated, shopifySynced };
+    return { scanned, updated, shopifySynced };
   }
 
   /**

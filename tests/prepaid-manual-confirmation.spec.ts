@@ -216,7 +216,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     await handler({ params: { id: '402' }, user: { uid: 'op-1', email: 'ops@youthnic.in' } }, res);
 
     expect(res.statusCode).toBe(200);
-    expect(tagSpy).toHaveBeenCalledWith('6200000000402', ['COD', '#CONFIRMED', '#DISPATCH_THIS', 'COD_CONFIRMED', 'Confirmed']);
+    expect(tagSpy).toHaveBeenCalledWith('6200000000402', ['COD', '#CONFIRMED', 'COD_CONFIRMED', 'Confirmed', '#DISPATCH_THIS']);
     expect(trailStub.recordAccountTrailEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         orderId: 402,

@@ -246,20 +246,22 @@ export function hasDispatchThisTag(tags?: string | null): boolean {
   return orderTagTokens(tags).includes('dispatch_this');
 }
 
-/** Append one or more tags to a comma-separated Shopify tag string without case-insensitive duplicates. */
+/** Append one or more tags to a comma-separated Shopify tag string without normalized duplicate variants. */
 export function appendOrderTagString(existingTags?: string | null, ...tagsToAdd: string[]): string {
+  const normalizeKey = (raw: string) =>
+    raw.trim().replace(/^#+/, '').toLowerCase().replace(/[\s-]+/g, '_');
   const list = (existingTags || '')
     .split(',')
     .map((t) => t.trim())
     .filter(Boolean);
-  const seen = new Set(list.map((t) => t.toLowerCase()));
+  const seen = new Set(list.map(normalizeKey).filter(Boolean));
   for (const raw of tagsToAdd) {
     const clean = String(raw || '').trim();
     if (!clean) continue;
-    const lower = clean.toLowerCase();
-    if (!seen.has(lower)) {
+    const key = normalizeKey(clean);
+    if (key && !seen.has(key)) {
       list.push(clean);
-      seen.add(lower);
+      seen.add(key);
     }
   }
   return list.join(', ');

@@ -1623,6 +1623,10 @@ export interface OmsGuruOrderSyncState {
 export async function getOrderOmsGuruStatus(orderId: number): Promise<{
   success: boolean
   enabled: boolean
+  velocityEnabled?: boolean
+  shopifyOrderNumber?: number | string | null
+  shopifyFulfillmentStatus?: string
+  awbGenerated?: boolean
   omsGuru: OmsGuruOrderSyncState | null
 }> {
   const response = await api.get(`/api/orders/${orderId}/omsguru`)

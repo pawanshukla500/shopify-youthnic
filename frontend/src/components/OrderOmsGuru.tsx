@@ -113,6 +113,28 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
 
           <dl className="omsguru-facts-grid">
             <div>
+              <dt>Shopify & order ID link</dt>
+              <dd>
+                {order.shopifyOrderName}
+                {view?.shopifyOrderNumber && !order.shopifyOrderName.includes(String(view.shopifyOrderNumber))
+                  ? ` (#${view.shopifyOrderNumber})`
+                  : ''}{' '}
+                · {(view?.shopifyFulfillmentStatus || order.fulfillmentStatus) === 'fulfilled' ? 'Fulfilled' : 'Unfulfilled'}
+              </dd>
+            </div>
+            <div>
+              <dt>AWB generation state</dt>
+              <dd>
+                {(view?.awbGenerated ?? Boolean(localAwb))
+                  ? `Generated (${isVel ? 'Velocity' : order.shipment?.courier || 'Courier'})`
+                  : guruAwb
+                  ? 'Generated in OMS Guru (syncing)'
+                  : view?.velocityEnabled
+                  ? 'Not generated yet (Velocity & OMS Guru ready)'
+                  : 'Not generated yet'}
+              </dd>
+            </div>
+            <div>
               <dt>Youthnic order stage</dt>
               <dd>{labelize(order.status)}</dd>
             </div>

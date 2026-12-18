@@ -1172,6 +1172,8 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
         id: true,
         shopifyOrderName: true,
         shopifyOrderId: true,
+        shopifyOrderNumber: true,
+        fulfillmentStatus: true,
         status: true,
         additionalDetails: true,
         shipment: { select: { waybillNumber: true, courier: true, status: true } },
@@ -1182,12 +1184,19 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
       return;
     }
     const link = omsGuruSyncService.getLinkFromOrder(order);
+    const awbGenerated = Boolean(
+      order.shipment?.waybillNumber && !['ERROR', 'CANCELLED'].includes(order.shipment.status)
+    );
     res.json({
       success: true,
       enabled: omsGuruSyncService.isEnabled(),
+      velocityEnabled: Boolean(config.velocity.apiToken),
       orderId: order.id,
       shopifyOrderName: order.shopifyOrderName,
       shopifyOrderId: order.shopifyOrderId,
+      shopifyOrderNumber: order.shopifyOrderNumber,
+      shopifyFulfillmentStatus: order.fulfillmentStatus || 'unfulfilled',
+      awbGenerated,
       appStatus: order.status,
       shipment: order.shipment
         ? {
@@ -2512,7 +2521,7 @@ router.post('/orders/sync-channel', async (_req: Request, res: Response): Promis
     const syncedCount = await orderService.syncOrdersFromShopify();
     res.json({
       success: true,
-      message: `Synchronized ${syncedCount} channel orders from Shopify & Delhivery One`,
+      message: `Synchronized ${syncedCount} channel orders from Shopify, OMS Guru, Velocity & Delhivery ONE`,
       syncedCount,
     });
   } catch (error: any) {

@@ -312,6 +312,36 @@ export interface VelocityCodRemittanceEntry {
  * - Shipping rate calculation
  * - Webhook HMAC verification
  */
+/** Extract every Velocity order identifier variant (display_id, external_id, order_id, etc.) from a shipment item. */
+export function extractVelocityShipmentOrderIds(attr: any): string[] {
+  if (!attr || typeof attr !== 'object') return [];
+  const candidates = [
+    attr.order?.display_id,
+    attr.order?.external_id,
+    attr.order?.order_id,
+    attr.order?.reference_id,
+    attr.display_id,
+    attr.external_id,
+    attr.order_id,
+    attr.channel_order_id,
+    attr.reference_number,
+    attr.reference_id,
+  ];
+  return Array.from(new Set(candidates.map((v) => String(v || '').trim()).filter(Boolean)));
+}
+
+/** True when a Velocity tracking payload has real scan events or an explicit carrier status (not synthetic fallback). */
+export function hasRealVelocityTrackingData(tracked?: VelocityTrackingResult | null): boolean {
+  if (!tracked) return false;
+  if (Array.isArray(tracked.activities) && tracked.activities.length > 0) return true;
+  const rawTrack: any = tracked.raw || {};
+  const rawMain: any = (Array.isArray(rawTrack.shipment_track) ? rawTrack.shipment_track[0] : null) || {};
+  const explicitStatus = String(
+    rawTrack.shipment_status || rawMain.current_status || rawTrack.current_status || rawTrack.status || ''
+  ).trim();
+  return Boolean(explicitStatus) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(explicitStatus);
+}
+
 export class VelocityService {
   private client: AxiosInstance;
 
@@ -594,6 +624,10 @@ export class VelocityService {
    * Unlike findExistingShipment, this ALSO matches shipments already in terminal delivery/RTO
    * states, checks direct AWB order-details/tracking, and searches multiple candidate order IDs.
    */
+  hasRealTrackingData(tracked?: VelocityTrackingResult | null): boolean {
+    return hasRealVelocityTrackingData(tracked);
+  }
+
   async findShipmentForReconciliation(params: {
     candidateOrderIds: string[];
     shopifyOrderName: string;
@@ -667,18 +701,17 @@ export class VelocityService {
           const itemStatus = String(attr.status || attr.shipment_status || item.status || '').toUpperCase();
           if (['CANCELLED', 'CANCELED'].includes(itemStatus)) return false;
           if (knownAwb && itemAwb.toLowerCase() === knownAwb.toLowerCase()) return true;
-          const dId = String(attr.order?.display_id || attr.order?.external_id || attr.order_id || '')
-            .replace(/^#/, '')
-            .trim()
-            .toLowerCase();
-          return Boolean(dId && normalizedTargets.has(dId));
+          return extractVelocityShipmentOrderIds(attr).some((rawId) =>
+            normalizedTargets.has(rawId.replace(/^#/, '').toLowerCase())
+          );
         });
         if (match) {
           const attr = match.attributes || match;
           const awb = String(attr.tracking_number || attr.awb_code || attr.awb).trim();
           const itemStatus = String(attr.status || attr.shipment_status || match.status || 'READY_FOR_PICKUP').toUpperCase();
+          const matchedOrderId = extractVelocityShipmentOrderIds(attr)[0] || cleanName;
           return {
-            orderId: String(attr.order?.display_id || attr.order?.external_id || cleanName),
+            orderId: matchedOrderId,
             shipmentId: String(attr.shipment_id || attr.id || ''),
             awbCode: awb,
             courierName: 'Velocity',
@@ -704,16 +737,13 @@ export class VelocityService {
           rawTrack.shipment_status || rawMain.current_status || rawTrack.current_status || rawTrack.status || ''
         ).trim();
         const statusStr = String(explicitStatus || tracked?.shipmentStatus || tracked?.currentStatus || '').trim();
-        const hasRealScan =
-          (Array.isArray(tracked?.activities) && tracked.activities.length > 0) ||
-          (Boolean(explicitStatus) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(explicitStatus));
-        if (hasRealScan) {
+        if (hasRealVelocityTrackingData(tracked)) {
           return {
             orderId: cleanName,
             shipmentId: '',
             awbCode: knownAwb,
             courierName: 'Velocity',
-            labelUrl: '',
+            labelUrl: rawTrack.label_url || '',
             raw: tracked,
             status: statusStr.toUpperCase() || 'IN_TRANSIT',
           };

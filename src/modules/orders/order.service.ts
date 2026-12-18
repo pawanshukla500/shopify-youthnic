@@ -3,7 +3,7 @@ import { config } from '../../config';
 import { pickupActionState, syncExchangeForwardAwbForReplacement } from '../returns/return-tracking';
 import shopifyService from '../shopify/shopify.service';
 import delhiveryService from '../delhivery/delhivery.service';
-import velocityService from '../velocity/velocity.service';
+import velocityService, { extractVelocityShipmentOrderIds } from '../velocity/velocity.service';
 import shippingRouterService, { CourierChoice } from '../shipping/shipping-router.service';
 import { isVelocityCourier, isDelhiveryCourier, getTrackingUrl, normalizeCourierName } from '../../utils/courier';
 import notificationEngine from '../notifications/notification.service';
@@ -388,11 +388,19 @@ await shopifyService.syncOrderToDb(order);
         paymentMethod: true,
         fulfillmentStatus: true,
         dispatchedAt: true,
+        additionalDetails: true,
       },
       take: 100,
     });
 
     if (!ordersPendingAwb.length) return 0;
+
+    const markOrderFulfilled = async (orderId: number) => {
+      await prisma.order.update({
+        where: { id: orderId },
+        data: { fulfillmentStatus: 'fulfilled' },
+      }).catch(() => undefined);
+    };
 
     const refIds = Array.from(
       new Set(
@@ -407,6 +415,7 @@ await shopifyService.syncOrderToDb(order);
 
     const packages = await delhiveryService.fetchPackagesByRefIds(refIds);
 
+    const matchedOrderIds = new Set<number>();
     let reconciledCount = 0;
     for (const pkg of packages) {
       const shipment = pkg.Shipment;
@@ -429,6 +438,8 @@ await shopifyService.syncOrderToDb(order);
       if (!order) continue;
 
       const awb = shipment.AWB;
+      const isVelAWB = isVelocityCourier((order as any).courierPartner, (order as any).shipment?.labelUrl, awb);
+      const courierToSave = isVelAWB ? 'Velocity' : 'Delhivery';
       const statusDesc = shipment.Status?.Status || 'Manifested';
       const statusType = shipment.Status?.StatusType || 'UD';
       const instructions = shipment.Status?.Instructions || '';
@@ -446,7 +457,7 @@ await shopifyService.syncOrderToDb(order);
         create: {
           orderId: order.id,
           waybillNumber: awb,
-          courier: 'Delhivery',
+          courier: courierToSave,
           paymentMode: order.paymentMethod === 'COD' ? 'COD' : 'Prepaid',
           codAmount: order.paymentMethod === 'COD' ? order.totalAmount : 0,
           declaredValue: order.totalAmount,
@@ -457,13 +468,21 @@ await shopifyService.syncOrderToDb(order);
         },
         update: {
           waybillNumber: awb,
-          courier: 'Delhivery',
+          courier: courierToSave,
           status: mappedStatus === 'DELIVERED' ? 'DELIVERED' : mappedStatus === 'CANCELLED' ? 'CANCELLED' : 'CREATED',
           trackingStatus: isSellerCancelled ? 'Not Picked (Seller cancelled)' : statusDesc,
           trackingLocation: shipment.Status?.StatusLocation || null,
           trackingUpdatedAt: new Date(),
         },
       });
+
+      if (isSellerCancelled) {
+        logger.info('Skipping seller-cancelled Delhivery AWB during channel reconcile so replacement AWB can link', {
+          orderId: order.id,
+          awb,
+        });
+        continue;
+      }
 
       // Orders that are Manifested or Not Picked remain DISPATCH_PENDING (with AWB recorded)
       // They are only marked IN_TRANSIT or DELIVERED once physically picked up by Delhivery
@@ -485,12 +504,12 @@ await shopifyService.syncOrderToDb(order);
       // Push fulfillment to Shopify if Shopify does not have it yet
       if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
         try {
-          const isVelAWB = isVelocityCourier((order as any).courierPartner, (order as any).shipment?.labelUrl, awb);
           if (isVelAWB) {
             await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, awb, 'Velocity', `https://www.velocityshipping.in/track/${awb}`);
           } else {
             await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, awb, 'Delhivery');
           }
+          await markOrderFulfilled(order.id);
           logger.info('Synced Delhivery ONE fulfillment back to Shopify', {
             orderId: order.id,
             shopifyOrderId: order.shopifyOrderId,
@@ -508,13 +527,13 @@ await shopifyService.syncOrderToDb(order);
         .then(({ default: ts }) => ts.syncShipmentTracking(awb))
         .catch((e) => logger.warn('Background tracking sync failed after channel reconcile', { error: e.message }));
 
+      matchedOrderIds.add(order.id);
       reconciledCount++;
     }
 
     // Also reconcile against Velocity Shipping Aggregator (paginating up to 5 pages)
     if (config.velocity.apiToken) {
       try {
-        const matchedOrderIds = new Set<number>();
         let page = 1;
         let hasMore = true;
         const maxPages = 5;
@@ -525,30 +544,35 @@ await shopifyService.syncOrderToDb(order);
           if (!items.length) break;
 
           for (const item of items) {
-          const attr = item?.attributes || {};
-          const awb = attr.tracking_number;
+          const attr = item?.attributes || item || {};
+          const awb = String(attr.tracking_number || attr.awb_code || attr.awb || '').trim();
           if (!awb) continue;
+          const velStatusRaw = String(attr.status || attr.shipment_status || item?.status || 'ready_for_pickup').trim();
+          if (['CANCELLED', 'CANCELED'].includes(velStatusRaw.toUpperCase())) continue;
 
-          const dId = (attr.order?.display_id || attr.order?.external_id || '').trim();
-          if (!dId) continue;
+          const velCandidateIds = extractVelocityShipmentOrderIds(attr).map((v) => v.replace('#', '').trim().toLowerCase());
+          if (!velCandidateIds.length) continue;
 
           const order = ordersPendingAwb.find((o) => {
-            const nameClean = o.shopifyOrderName.replace('#', '').trim().toLowerCase();
-            const rawName = o.shopifyOrderName.trim().toLowerCase();
-            const orderId = (o.shopifyOrderId || '').trim().toLowerCase();
-            const orderNum = String(o.shopifyOrderNumber || '').trim().toLowerCase();
-            const target = dId.replace('#', '').trim().toLowerCase();
-            return (
-              target === nameClean ||
-              target === rawName ||
-              target === orderId ||
-              target === orderNum
-            );
+            if (matchedOrderIds.has(o.id)) return false;
+            const guru = (o as any).additionalDetails?.omsGuru;
+            const localIds = [
+              o.shopifyOrderName,
+              o.shopifyOrderName.replace('#', ''),
+              o.shopifyOrderId,
+              String(o.shopifyOrderNumber || ''),
+              guru?.channelOrderId,
+              guru?.lastId,
+              ...(Array.isArray(guru?.channelSubOrderIds) ? guru.channelSubOrderIds : []),
+            ]
+              .map((v) => String(v || '').replace('#', '').trim().toLowerCase())
+              .filter(Boolean);
+            return velCandidateIds.some((t) => localIds.includes(t));
           });
           if (!order) continue;
 
           const carrierName = 'Velocity';
-          const mapped = velocityService.mapTrackingToShipmentStatus(attr.status || 'ready_for_pickup');
+          const mapped = velocityService.mapTrackingToShipmentStatus(velStatusRaw);
 
           await prisma.shipment.upsert({
             where: { orderId: order.id },
@@ -591,6 +615,7 @@ await shopifyService.syncOrderToDb(order);
                 'Velocity',
                 `https://www.velocityshipping.in/track/${encodeURIComponent(String(awb).trim())}`
               );
+              await markOrderFulfilled(order.id);
             } catch (shopErr: any) {
               logger.debug('Shopify fulfillment sync skipped during Velocity reconciliation', {
                 orderId: order.id,
@@ -600,12 +625,12 @@ await shopifyService.syncOrderToDb(order);
           }
 
           // Hydrate full Velocity tracking scan logs, delivery dates, shipping charges, and COD remittance
-          import('../velocity/velocity-financial-sync.service')
+          await import('../velocity/velocity-financial-sync.service')
             .then(({ velocityFinancialSyncService }) =>
               velocityFinancialSyncService.syncSingleOrderVelocityDetails(order.id)
             )
             .catch((e) =>
-              logger.debug('Background Velocity detail sync skipped after channel reconcile', {
+              logger.debug('Velocity detail sync skipped after channel reconcile', {
                 orderId: order.id,
                 error: e.message,
               })
@@ -632,23 +657,19 @@ await shopifyService.syncOrderToDb(order);
     }
   }
 
-    // Reconcile any remaining pending orders processed externally in OMS Guru (including via Velocity API)
-    if (omsGuruSyncService.isEnabled()) {
-      for (const order of ordersPendingAwb) {
-        try {
-          const guru = await omsGuruSyncService.syncOrder(order.id, 'cron_retry');
-          if (guru?.shipmentTracker?.trim()) {
-            const res = await this.fetchAndReconcileOrderFulfillment(order.id);
-            if (res.found && res.source !== 'existing') {
-              reconciledCount++;
-            }
-          }
-        } catch (guruErr: any) {
-          logger.debug('OMS Guru channel reconciliation skipped for order', {
-            orderId: order.id,
-            error: guruErr.message,
-          });
+    // Reconcile any remaining unmatched recent pending orders across OMS Guru, Shopify live fulfillments, and Velocity order-details
+    const remainingOrders = ordersPendingAwb.filter((o) => !matchedOrderIds.has(o.id)).slice(0, 25);
+    for (const order of remainingOrders) {
+      try {
+        const res = await this.fetchAndReconcileOrderFulfillment(order.id);
+        if (res.found && res.source !== 'existing') {
+          reconciledCount++;
         }
+      } catch (reconcileErr: any) {
+        logger.debug('Remaining channel reconciliation skipped for order', {
+          orderId: order.id,
+          error: reconcileErr.message,
+        });
       }
     }
 
@@ -945,6 +966,10 @@ await shopifyService.syncOrderToDb(order);
               } else {
                 await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, awb, 'Delhivery');
               }
+              await prisma.order.update({
+                where: { id: order.id },
+                data: { fulfillmentStatus: 'fulfilled' },
+              }).catch(() => undefined);
               logger.info('Synced Delhivery ONE direct fulfillment to Shopify', {
                 orderId: order.id,
                 shopifyOrderId: order.shopifyOrderId,
@@ -984,8 +1009,13 @@ await shopifyService.syncOrderToDb(order);
       });
     }
 
+    const hasLiveLocalAwb =
+      Boolean(order.shipment?.waybillNumber) && !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
+    const staleLocalAwb =
+      !hasLiveLocalAwb && order.shipment?.waybillNumber ? String(order.shipment.waybillNumber).trim() : null;
+
     // Step 2.5: Check Velocity Shipping Aggregator (including orders processed externally in OMS Guru via Velocity API)
-    if (config.velocity.apiToken && (!order.shipment || !order.shipment.waybillNumber)) {
+    if (config.velocity.apiToken && !hasLiveLocalAwb) {
       try {
         const velMatch = await velocityService.findShipmentForReconciliation({
           candidateOrderIds: candidateIds,
@@ -993,7 +1023,7 @@ await shopifyService.syncOrderToDb(order);
           knownAwb: omsGuruAwb,
         });
 
-        if (velMatch && velMatch.awbCode) {
+        if (velMatch && velMatch.awbCode && (!staleLocalAwb || velMatch.awbCode.trim() !== staleLocalAwb)) {
           const awb = String(velMatch.awbCode).trim();
           const carrierName = 'Velocity';
           const mapped = velocityService.mapTrackingToShipmentStatus(velMatch.status || 'ready_for_pickup');
@@ -1053,6 +1083,10 @@ await shopifyService.syncOrderToDb(order);
                 'Velocity',
                 `https://www.velocityshipping.in/track/${encodeURIComponent(awb)}`
               );
+              await prisma.order.update({
+                where: { id: order.id },
+                data: { fulfillmentStatus: 'fulfilled' },
+              }).catch(() => undefined);
             } catch (shopErr: any) {
               logger.debug('Shopify fulfillment sync skipped during Velocity reconciliation', {
                 orderId: order.id,
@@ -1093,7 +1127,7 @@ await shopifyService.syncOrderToDb(order);
     }
 
     // Step 2.8: Direct OMS Guru shipment_tracker fallback (when OMS Guru has an AWB not yet on Shopify)
-    if (omsGuruAwb && (!order.shipment || !order.shipment.waybillNumber)) {
+    if (omsGuruAwb && !hasLiveLocalAwb && (!staleLocalAwb || omsGuruAwb !== staleLocalAwb)) {
       const normalizedCourier = isVelocityCourier(omsGuruCarrier, null, omsGuruAwb)
         ? 'Velocity'
         : normalizeCourierName(omsGuruCarrier, null, omsGuruAwb);
@@ -1158,6 +1192,10 @@ await shopifyService.syncOrderToDb(order);
         try {
           const trackUrl = getTrackingUrl(normalizedCourier, omsGuruAwb);
           await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, omsGuruAwb, normalizedCourier, trackUrl);
+          await prisma.order.update({
+            where: { id: order.id },
+            data: { fulfillmentStatus: 'fulfilled' },
+          }).catch(() => undefined);
         } catch (shopErr: any) {
           logger.debug('Shopify fulfillment sync skipped during OMS Guru AWB link', {
             orderId: order.id,
@@ -1184,8 +1222,8 @@ await shopifyService.syncOrderToDb(order);
       };
     }
 
-    // Step 3: If already has waybill in DB, refresh live tracking / Velocity details as well
-    if (order.shipment?.waybillNumber) {
+    // Step 3: If already has a live waybill in DB, refresh live tracking / Velocity details & ensure Shopify is synced
+    if (hasLiveLocalAwb && order.shipment?.waybillNumber) {
       const hydrated = await this.hydrateExternalShipmentDetails({
         orderId: order.id,
         shopifyOrderName: order.shopifyOrderName,
@@ -1194,6 +1232,19 @@ await shopifyService.syncOrderToDb(order);
         trackingUrlHint: order.shipment.labelUrl,
         candidateIds,
       });
+      if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
+        try {
+          const pushCourier = hydrated.courier || order.shipment.courier || 'Delhivery';
+          const trackUrl = getTrackingUrl(pushCourier, order.shipment.waybillNumber, order.shipment.labelUrl);
+          await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, order.shipment.waybillNumber, pushCourier, trackUrl);
+          await prisma.order.update({
+            where: { id: order.id },
+            data: { fulfillmentStatus: 'fulfilled' },
+          }).catch(() => undefined);
+        } catch {
+          // Non-fatal if Shopify already has fulfillment or API temporarily unavailable
+        }
+      }
       const refreshed =
         (await prisma.order.findUnique({
           where: { id: order.id },
@@ -1380,29 +1431,147 @@ await shopifyService.syncOrderToDb(order);
       preferredCourier
     );
 
+    // Pre-dispatch guard across Shopify, OMS Guru, Velocity API, and Delhivery ONE so orders
+    // already processed externally are adopted & synced rather than double-booked.
+    const cancelledLocalAwb =
+      ['CANCELLED', 'ERROR'].includes(verifiedOrder.shipment?.status || '') && verifiedOrder.shipment?.waybillNumber
+        ? String(verifiedOrder.shipment.waybillNumber).trim()
+        : null;
+    const candidateRefIds = Array.from(
+      new Set(
+        [
+          verifiedOrder.shopifyOrderId,
+          verifiedOrder.shopifyOrderName,
+          verifiedOrder.shopifyOrderName.replace(/^#/, ''),
+          verifiedOrder.shopifyOrderNumber ? String(verifiedOrder.shopifyOrderNumber) : '',
+        ].filter(Boolean)
+      )
+    );
+
+    let existingShipmentResult: any = null;
+    let externalFoundAwb = false;
+    let externalDetectedAwb: string | null = null;
+    let preDispatchGuruAwb: string | null = null;
+    if (omsGuruSyncService.isEnabled()) {
+      try {
+        const guruPre = await omsGuruSyncService.syncOrder(verifiedOrder.id, 'manual_retry');
+        const tr = guruPre?.shipmentTracker ? String(guruPre.shipmentTracker).trim() : '';
+        if (tr && tr !== cancelledLocalAwb) {
+          preDispatchGuruAwb = tr;
+          externalDetectedAwb = tr;
+          externalFoundAwb = true;
+        }
+        if (guruPre?.lastId) candidateRefIds.push(String(guruPre.lastId));
+        if (Array.isArray(guruPre?.channelSubOrderIds)) {
+          candidateRefIds.push(...guruPre.channelSubOrderIds.map((s) => String(s)).filter(Boolean));
+        }
+      } catch {
+        // Non-fatal OMS Guru pre-dispatch probe
+      }
+    }
+
+    if (!externalFoundAwb && typeof (shopifyService as any).fetchOrder === 'function') {
+      try {
+        const shopOrder = await shopifyService.fetchOrder(verifiedOrder.shopifyOrderId);
+        const activeF = ((shopOrder as any)?.fulfillments || []).filter((f: any) => f.status !== 'cancelled');
+        const latestF = activeF[activeF.length - 1];
+        const fAwb = String(latestF?.tracking_number || latestF?.tracking_numbers?.[0] || '').trim();
+        if (fAwb && fAwb !== cancelledLocalAwb) {
+          externalDetectedAwb = fAwb;
+          externalFoundAwb = true;
+        }
+      } catch {
+        // Non-fatal Shopify live fulfillment pre-dispatch probe
+      }
+    }
+
+    if (!externalFoundAwb && config.velocity.apiToken) {
+      if (chosenCourier === 'Velocity') {
+        try {
+          const velMatch = await velocityService.findExistingShipment(
+            verifiedOrder.shopifyOrderId,
+            verifiedOrder.shopifyOrderName
+          );
+          if (velMatch?.awbCode && String(velMatch.awbCode).trim() !== cancelledLocalAwb) {
+            existingShipmentResult = velMatch;
+          }
+        } catch (err: any) {
+          if (err.message && err.message.includes('temporarily unavailable')) {
+            throw err;
+          }
+          logger.warn('Non-fatal pre-dispatch Velocity search check failed', {
+            orderId: verifiedOrder.id,
+            error: err.message,
+          });
+        }
+      }
+      if (!existingShipmentResult?.awbCode && typeof velocityService.findShipmentForReconciliation === 'function') {
+        try {
+          const velReconcile = await velocityService.findShipmentForReconciliation({
+            candidateOrderIds: candidateRefIds,
+            shopifyOrderName: verifiedOrder.shopifyOrderName,
+            knownAwb: preDispatchGuruAwb,
+          });
+          if (velReconcile?.awbCode && velReconcile.awbCode.trim() !== cancelledLocalAwb) {
+            externalDetectedAwb = velReconcile.awbCode.trim();
+            externalFoundAwb = true;
+          }
+        } catch {
+          // Non-fatal Velocity pre-dispatch reconciliation probe
+        }
+      }
+    }
+
+    if (!externalFoundAwb && typeof (delhiveryService as any).fetchPackagesByRefIds === 'function') {
+      try {
+        const uniqueRefs = Array.from(new Set(candidateRefIds.map((v) => String(v || '').trim()).filter(Boolean)));
+        const normalizedRefs = new Set(uniqueRefs.map((v) => v.replace(/^#/, '').toLowerCase()).filter(Boolean));
+        const pkgs = await delhiveryService.fetchPackagesByRefIds(uniqueRefs);
+        const activePkg = pkgs.find((pkg: any) => {
+          const wb = String(pkg?.Shipment?.AWB || '').trim();
+          if (!wb || wb === cancelledLocalAwb) return false;
+          const instr = String(pkg?.Shipment?.Status?.Instructions || '').toLowerCase();
+          if (instr.includes('seller cancelled')) return false;
+          const refClean = String(pkg?.Shipment?.ReferenceNo || '').trim().replace(/^#/, '').toLowerCase();
+          return (
+            normalizedRefs.has(refClean) ||
+            Boolean(preDispatchGuruAwb && wb.toLowerCase() === preDispatchGuruAwb.toLowerCase())
+          );
+        });
+        if (activePkg?.Shipment?.AWB) {
+          externalDetectedAwb = String(activePkg.Shipment.AWB).trim();
+          externalFoundAwb = true;
+        }
+      } catch {
+        // Non-fatal Delhivery ONE pre-dispatch probe
+      }
+    }
+
+    if (externalFoundAwb) {
+      const reconciled = await this.fetchAndReconcileOrderFulfillment(verifiedOrder.id);
+      if (reconciled.found && reconciled.waybillNumber) {
+        logger.info('Adopted existing external fulfillment before dispatch instead of double-booking', {
+          orderId: verifiedOrder.id,
+          source: reconciled.source,
+          waybillNumber: reconciled.waybillNumber,
+          courier: reconciled.courier,
+        });
+        return {
+          waybillNumber: reconciled.waybillNumber,
+          ...(reconciled.courier ? { courier: reconciled.courier } : {}),
+        };
+      }
+      throw new Error(
+        `Existing external shipment (${externalDetectedAwb || 'detected'}) exists for ${verifiedOrder.shopifyOrderName}; refusing to double-book`
+      );
+    }
+
     let waybillNumber: string;
     let labelUrl: string | null = null;
     let courierNameForShopify = chosenCourier as string;
     let courierToSave = chosenCourier as string;
-    let existingShipmentResult: any = null;
 
     if (chosenCourier === 'Velocity') {
-      // Search Velocity first to link pre-synced order under youthnic2024 if already manifested with an AWB
-      try {
-        existingShipmentResult = await velocityService.findExistingShipment(
-          verifiedOrder.shopifyOrderId,
-          verifiedOrder.shopifyOrderName
-        );
-      } catch (err: any) {
-        if (err.message && err.message.includes('temporarily unavailable')) {
-          throw err;
-        }
-        logger.warn('Non-fatal pre-dispatch Velocity search check failed', {
-          orderId: verifiedOrder.id,
-          error: err.message,
-        });
-      }
-
       if (existingShipmentResult && existingShipmentResult.awbCode) {
         waybillNumber = existingShipmentResult.awbCode;
         labelUrl = existingShipmentResult.labelUrl || null;

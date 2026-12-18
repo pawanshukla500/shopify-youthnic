@@ -18,3 +18,6 @@ process.env.DELHIVERY_PICKUP_LOCATION ||= 'Test Warehouse';
 process.env.NODE_ENV ||= 'test';
 process.env.VELOCITY_API_TOKEN = '';
 process.env.VELOCITY_WEBHOOK_SECRET = '';
+process.env.OMSGURU_ENABLED = 'false';
+process.env.OMSGURU_TOKEN = '';
+process.env.OMSGURU_CID = '';

@@ -1,6 +1,6 @@
 import prisma from '../../database/prisma';
 import delhiveryService from '../delhivery/delhivery.service';
-import velocityService from '../velocity/velocity.service';
+import velocityService, { hasRealVelocityTrackingData, type VelocityTrackingResult } from '../velocity/velocity.service';
 import notificationEngine from '../notifications/notification.service';
 import returnService from '../returns/return.service';
 import resendService from '../email/resend.service';
@@ -219,7 +219,7 @@ class TrackingService {
       }
     }
 
-    // If Velocity Shipping is configured, poll active Velocity shipments
+    // If Velocity Shipping is configured, poll active Velocity shipments (including external OMS Guru / Shipfastt / SF...VE parcels)
     if (config.velocity.apiToken) {
       try {
         const activeVelocityShipments = await prisma.shipment.findMany({
@@ -232,8 +232,17 @@ class TrackingService {
               { courier: { contains: 'ekart', mode: 'insensitive' } },
               { courier: { contains: 'bluedart', mode: 'insensitive' } },
               { courier: { contains: 'shadowfax', mode: 'insensitive' } },
+              { courier: { contains: 'shipfastt', mode: 'insensitive' } },
               { labelUrl: { contains: 'velocity', mode: 'insensitive' } },
+              { labelUrl: { contains: 'shipfastt', mode: 'insensitive' } },
               { labelUrl: { contains: 'amazon', mode: 'insensitive' } },
+              { waybillNumber: { startsWith: 'VEL', mode: 'insensitive' } },
+              {
+                AND: [
+                  { waybillNumber: { startsWith: 'SF', mode: 'insensitive' } },
+                  { waybillNumber: { contains: 'VE', mode: 'insensitive' } },
+                ],
+              },
             ],
             status: { notIn: ['DELIVERED', 'CANCELLED', 'RTO_DELIVERED'] },
             ...(force
@@ -245,66 +254,43 @@ class TrackingService {
           take: batchLimit,
         });
 
-        for (const shipment of activeVelocityShipments) {
-          if (!shipment.waybillNumber) continue;
+        for (let offset = 0; offset < activeVelocityShipments.length; offset += 50) {
+          const chunk = activeVelocityShipments.slice(offset, offset + 50);
+          const chunkAwbs = chunk.map((s) => s.waybillNumber!.trim()).filter(Boolean);
+          let bulkMap: Record<string, VelocityTrackingResult> | null = null;
           try {
-            const vTracking = await velocityService.trackShipment(shipment.waybillNumber);
-            const mapped = velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus);
-            if (mapped.shipmentStatus !== shipment.status) {
-              await this.handleStatusChange(
-                shipment,
-                shipment.status,
-                mapped.shipmentStatus,
-                mapped.description,
-                vTracking.destination || vTracking.origin
-              );
-            }
+            bulkMap = await velocityService.trackShipmentsBulk(chunkAwbs);
+          } catch (bulkErr: any) {
+            logger.warn('Velocity batch tracking failed, falling back per AWB', {
+              count: chunkAwbs.length,
+              error: bulkErr.message,
+            });
+          }
 
-            if (vTracking.activities && vTracking.activities.length > 0) {
-              const existingLogs = await prisma.trackingLog.findMany({
-                where: { shipmentId: shipment.id },
-                select: { scannedAt: true, status: true },
-              });
-
-              const newScans: Array<{ status: string; location: string | null; remark: string | null; scannedAt: Date }> = [];
-              for (const act of vTracking.activities) {
-                const actDate = new Date(act.date);
-                const exists = existingLogs.some(
-                  (log) => log.status === act.activity && log.scannedAt.getTime() === actDate.getTime()
-                );
-                if (!exists) {
-                  newScans.push({
-                    status: act.activity,
-                    location: act.location || null,
-                    remark: null,
-                    scannedAt: actDate,
-                  });
-                }
+          for (const shipment of chunk) {
+            if (!shipment.waybillNumber) continue;
+            const wb = shipment.waybillNumber.trim();
+            try {
+              const vTracking = bulkMap?.[wb] ?? (await velocityService.trackShipment(wb));
+              if (!vTracking) {
+                await prisma.shipment.update({
+                  where: { id: shipment.id },
+                  data: { trackingUpdatedAt: new Date() },
+                }).catch(() => undefined);
+                continue;
               }
-              await this.saveNewTrackingLogs(shipment.id, newScans);
+              const res = await this.applyVelocityTrackingUpdate(shipment, vTracking);
+              if (res.progressed) updatedCount++;
+            } catch (velErr: any) {
+              logger.warn('Failed to sync Velocity tracking in cron', {
+                waybill: wb,
+                error: velErr.message,
+              });
+              await prisma.shipment.update({
+                where: { id: shipment.id },
+                data: { trackingUpdatedAt: new Date() },
+              }).catch(() => undefined);
             }
-
-            const freshLabel = vTracking.raw?.label_url;
-            await prisma.shipment.update({
-              where: { id: shipment.id },
-              data: {
-                trackingStatus: mapped.description,
-                trackingLocation: vTracking.destination || vTracking.origin || null,
-                trackingUpdatedAt: new Date(),
-                trackingHistory: vTracking.activities as any,
-                ...(freshLabel && !shipment.labelUrl ? { labelUrl: freshLabel } : {}),
-              },
-            });
-            updatedCount++;
-          } catch (velErr: any) {
-            logger.warn('Failed to sync Velocity tracking in cron', {
-              waybill: shipment.waybillNumber,
-              error: velErr.message,
-            });
-            await prisma.shipment.update({
-              where: { id: shipment.id },
-              data: { trackingUpdatedAt: new Date() },
-            }).catch(() => undefined);
           }
         }
       } catch (err: any) {
@@ -742,6 +728,132 @@ case 'IN_TRANSIT':
   }
 
   /**
+   * Shared Velocity tracking persistence for both cron batches and single-AWB sync.
+   * Ignores synthetic in_transit fallbacks when Velocity returns neither activities nor an explicit status.
+   */
+  private async applyVelocityTrackingUpdate(
+    shipment: any,
+    vTracking: VelocityTrackingResult
+  ): Promise<{ shipment: any; tracking: any; progressed: boolean }> {
+    const hasRealData = hasRealVelocityTrackingData(vTracking);
+    if (!hasRealData) {
+      const untouched = await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: { trackingUpdatedAt: new Date() },
+        include: { order: { include: { items: true } } },
+      }).catch(() => shipment);
+      return {
+        shipment: untouched,
+        tracking: {
+          status: shipment.trackingStatus || 'Label generated',
+          courier: 'Velocity',
+          waybill: shipment.waybillNumber,
+          trackUrl: vTracking.trackUrl,
+          history: [],
+        },
+        progressed: false,
+      };
+    }
+
+    const mapped = velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus || vTracking.currentStatus);
+    const terminalProtected = ['DELIVERED', 'RTO_DELIVERED'].includes(shipment.status);
+    const freshLabel = vTracking.raw?.label_url;
+    if (terminalProtected && mapped.shipmentStatus !== shipment.status) {
+      const untouched = await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          trackingUpdatedAt: new Date(),
+          ...(freshLabel && !shipment.labelUrl ? { labelUrl: freshLabel } : {}),
+        },
+        include: { order: { include: { items: true } } },
+      }).catch(() => shipment);
+      return {
+        shipment: untouched,
+        tracking: {
+          status: shipment.trackingStatus || mapped.description,
+          courier: 'Velocity',
+          waybill: shipment.waybillNumber,
+          trackUrl: vTracking.trackUrl,
+          history: Array.isArray(shipment.trackingHistory) ? shipment.trackingHistory : [],
+        },
+        progressed: false,
+      };
+    }
+
+    let progressed = false;
+
+    if (mapped.shipmentStatus !== shipment.status) {
+      await this.handleStatusChange(
+        shipment,
+        shipment.status,
+        mapped.shipmentStatus,
+        mapped.description,
+        vTracking.destination || vTracking.origin
+      );
+      progressed = true;
+    }
+
+    if (vTracking.activities && vTracking.activities.length > 0) {
+      const existingLogs = await prisma.trackingLog.findMany({
+        where: { shipmentId: shipment.id },
+        select: { scannedAt: true, status: true },
+      });
+
+      const newScans: Array<{ status: string; location: string | null; remark: string | null; scannedAt: Date }> = [];
+      for (const act of vTracking.activities) {
+        const actDate = new Date(act.date);
+        const exists = existingLogs.some(
+          (log) => log.status === act.activity && log.scannedAt.getTime() === actDate.getTime()
+        );
+        if (!exists) {
+          newScans.push({
+            status: act.activity,
+            location: act.location || null,
+            remark: null,
+            scannedAt: actDate,
+          });
+        }
+      }
+      await this.saveNewTrackingLogs(shipment.id, newScans);
+    }
+
+    const latestLoc =
+      vTracking.activities?.find((a) => Boolean(a.location))?.location ||
+      vTracking.destination ||
+      vTracking.origin ||
+      shipment.trackingLocation ||
+      null;
+    const updatedShipment = await prisma.shipment.update({
+      where: { id: shipment.id },
+      data: {
+        courier: 'Velocity',
+        trackingStatus: mapped.description,
+        trackingLocation: latestLoc,
+        trackingUpdatedAt: new Date(),
+        trackingHistory: vTracking.activities as any,
+        ...(freshLabel && !shipment.labelUrl ? { labelUrl: freshLabel } : {}),
+      },
+      include: { order: { include: { items: true } } },
+    });
+
+    return {
+      shipment: updatedShipment,
+      tracking: {
+        status: mapped.description,
+        courier: 'Velocity',
+        waybill: shipment.waybillNumber,
+        trackUrl: vTracking.trackUrl,
+        history: (vTracking.activities || []).map((a) => ({
+          status: a.activity,
+          dateTime: a.date,
+          location: a.location,
+        })),
+      },
+      progressed: progressed || (vTracking.activities?.length ?? 0) > 0,
+    };
+  }
+
+  /**
    * Sync tracking live from Delhivery for a single shipment (by shipment ID or waybill number),
    * updating DB fields, recording tracking logs, and triggering status transitions/notifications.
    */
@@ -765,67 +877,20 @@ case 'IN_TRANSIT':
 
     if (isVel) {
       const vTracking = await velocityService.trackShipment(shipment.waybillNumber);
-      const mapped = velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus);
+      const res = await this.applyVelocityTrackingUpdate(shipment, vTracking);
+      return { shipment: res.shipment, tracking: res.tracking };
+    }
 
-      if (mapped.shipmentStatus !== shipment.status) {
-        await this.handleStatusChange(
-          shipment,
-          shipment.status,
-          mapped.shipmentStatus,
-          mapped.description,
-          vTracking.destination || vTracking.origin
-        );
-      }
-
-      if (vTracking.activities && vTracking.activities.length > 0) {
-        const existingLogs = await prisma.trackingLog.findMany({
-          where: { shipmentId: shipment.id },
-          select: { scannedAt: true, status: true },
-        });
-
-        const newScans: Array<{ status: string; location: string | null; remark: string | null; scannedAt: Date }> = [];
-        for (const act of vTracking.activities) {
-          const actDate = new Date(act.date);
-          const exists = existingLogs.some(
-            (log) => log.status === act.activity && log.scannedAt.getTime() === actDate.getTime()
-          );
-          if (!exists) {
-            newScans.push({
-              status: act.activity,
-              location: act.location || null,
-              remark: null,
-              scannedAt: actDate,
-            });
-          }
+    if (!ours && config.velocity.apiToken) {
+      try {
+        const probeTracking = await velocityService.trackShipment(shipment.waybillNumber);
+        if (hasRealVelocityTrackingData(probeTracking)) {
+          const res = await this.applyVelocityTrackingUpdate(shipment, probeTracking);
+          return { shipment: res.shipment, tracking: res.tracking };
         }
-        await this.saveNewTrackingLogs(shipment.id, newScans);
+      } catch {
+        // Not Velocity-tracked; fall through to third-party summary below
       }
-
-      const updatedShipment = await prisma.shipment.update({
-        where: { id: shipment.id },
-        data: {
-          trackingStatus: mapped.description,
-          trackingLocation: vTracking.destination || vTracking.origin || null,
-          trackingUpdatedAt: new Date(),
-          trackingHistory: vTracking.activities as any,
-        },
-        include: { order: { include: { items: true } } },
-      });
-
-      return {
-        shipment: updatedShipment,
-        tracking: {
-          status: mapped.description,
-          courier: 'Velocity',
-          waybill: shipment.waybillNumber,
-          trackUrl: vTracking.trackUrl,
-          history: (vTracking.activities || []).map((a) => ({
-            status: a.activity,
-            dateTime: a.date,
-            location: a.location,
-          })),
-        },
-      };
     }
 
     if (!ours && !(shipment.status === 'ERROR' && !shipment.courier)) {

@@ -107,19 +107,21 @@ Script: `npx tsx scripts/process-26you6825.ts` (masks AWB). Shopify fulfillment 
 
 ## Inbound external OMS & Velocity reconciliation
 
-When an order is processed outside Youthnic OMS (for example via OMS Guru using Velocity API):
+When an order is processed outside Youthnic OMS (for example via Shopify Admin, OMS Guru, Velocity panel, or Delhivery ONE):
 
-1. `orderService.fetchAndReconcileOrderFulfillment` checks OMS Guru `order_details` (Step 0) alongside Shopify fulfillments (Step 1), Delhivery API (Step 2), and Velocity API via `velocityService.findShipmentForReconciliation` + `syncSingleOrderVelocityDetails` (Step 2.5) + OMS Guru `shipment_tracker` fallback (Step 2.8).
-2. `hydrateExternalShipmentDetails` backfills normalized courier (`Velocity` when Velocity/Shipfastt/`SF...VE` patterns match), signed `labelUrl`, live tracking scans (`trackingLogs`), `dispatchedAt` / `deliveredAt`, and freight charges without regressing return/refund statuses.
-3. `POST /api/orders/:id/omsguru/sync` automatically triggers external fulfillment reconciliation if OMS Guru exposes a tracker AWB not yet linked in Youthnic; `POST /api/orders/:id/track` probes Velocity tracking when courier/waybill is Velocity or non-Delhivery.
-4. `frontend/src/components/OrderOmsGuru.tsx` surfaces OMS Guru stage, remote tracker AWB, courier partner, and manual sync controls on both the **Shipment** and **Details** tabs of `OrderDetail`.
+1. `orderService.fetchAndReconcileOrderFulfillment` checks OMS Guru `order_details` (Step 0, including item-level `order_items[].shipment_tracker` / `shipping_company`) alongside Shopify fulfillments (Step 1), Delhivery API (Step 2), and Velocity API via `velocityService.findShipmentForReconciliation` + `syncSingleOrderVelocityDetails` (Step 2.5) + OMS Guru `shipment_tracker` fallback (Step 2.8), and pushes unfulfilled live local AWBs back to Shopify (Step 3). Live `CANCELLED` / `ERROR` local rows do not block adoption of a fresh external AWB.
+2. `orderService.reconcilePendingChannelOrders` matches open unlinked orders across Delhivery ONE, flat/JSON:API Velocity shipments (`extractVelocityShipmentOrderIds`: `display_id`, `external_id`, `order_id`, `channel_order_id`, `reference_number`, `reference_id`), and OMS Guru `lastId` / `channelSubOrderIds`, skips cancelled Velocity shipments, updates `fulfillmentStatus = 'fulfilled'` in Postgres, and runs per-order reconciliation on remaining unmatched orders.
+3. **Pre-dispatch external booking guard**: `orderService.dispatchClaimedOrder` checks OMS Guru (`syncOrder`), Shopify live fulfillments (`fetchOrder`), Velocity (`findExistingShipment` when courier is Velocity, plus `findShipmentForReconciliation` across all carriers), and Delhivery ONE (`fetchPackagesByRefIds`), adopting any existing external AWB rather than double-booking.
+4. **OMS Guru & Velocity tracking parity**: `omsGuruSyncService.retryPending()` continues polling open orders without a local `waybillNumber` even after `MATCHED` at `New (16)`, auto-triggering `fetchAndReconcileOrderFulfillment` when `shipmentTracker` appears. `trackingService.syncAllTracking()` polls active Velocity / `shipfastt` / `VEL*` / `SF*VE` shipments via chunked `trackShipmentsBulk` + `applyVelocityTrackingUpdate` (ignoring synthetic `in_transit` fallbacks via `hasRealVelocityTrackingData`), updating `Order.status`, `deliveredAt`, `codCollected`, `TrackingLog`, `labelUrl`, notifications, and OMS Guru `tracking_in_transit`.
+5. `GET /api/orders/:id/omsguru` exposes `shopifyOrderNumber`, `shopifyFulfillmentStatus`, `velocityEnabled`, and `awbGenerated` alongside OMS Guru stage/tracker fields, rendered in `frontend/src/components/OrderOmsGuru.tsx` on both **Shipment** and **Details** tabs of `OrderDetail`.
 
 ## Code
 
 - `src/modules/omsguru/omsguru.client.ts`
 - `src/modules/omsguru/omsguru-sync.service.ts`
 - `src/modules/omsguru/omsguru.types.ts`
-- `src/modules/orders/order.service.ts` (`fetchAndReconcileOrderFulfillment`, `hydrateExternalShipmentDetails`)
-- `src/modules/velocity/velocity.service.ts` (`findShipmentForReconciliation`)
+- `src/modules/orders/order.service.ts` (`reconcilePendingChannelOrders`, `fetchAndReconcileOrderFulfillment`, `dispatchClaimedOrder`, `hydrateExternalShipmentDetails`)
+- `src/modules/velocity/velocity.service.ts` (`extractVelocityShipmentOrderIds`, `hasRealVelocityTrackingData`, `findShipmentForReconciliation`)
+- `src/modules/tracking/tracking.service.ts` (`syncAllTracking`, `applyVelocityTrackingUpdate`, `syncShipmentTracking`)
 - `frontend/src/components/OrderOmsGuru.tsx`
-- Tests: `tests/omsguru-sync.spec.ts`, `tests/external-fulfillment-reconciliation.spec.ts`
+- Tests: `tests/omsguru-sync.spec.ts`, `tests/external-fulfillment-reconciliation.spec.ts`, `tests/anywhere-sync-and-velocity-tracking.spec.ts`

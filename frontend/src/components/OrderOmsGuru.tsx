@@ -63,6 +63,9 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
   const link = view?.omsGuru
   const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber)
   const localAwb = order.shipment?.waybillNumber || null
+  const hasLiveLocalAwb = Boolean(
+    localAwb && !['ERROR', 'CANCELLED'].includes(String(order.shipment?.status || ''))
+  )
   const guruAwb = link?.shipmentTracker || null
   const outcomeTone =
     link?.lastOutcome === 'VERIFIED' || link?.lastOutcome === 'MATCHED'
@@ -105,13 +108,37 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
             <span className="omsguru-summary-note">
               {link?.pendingReason ||
                 link?.lastError ||
-                (localAwb
+                (hasLiveLocalAwb
                   ? `Local shipment linked (${isVel ? 'Velocity' : order.shipment?.courier || 'Carrier'}: ${localAwb}).`
                   : 'Reconciles external shipments created via OMS Guru or Velocity API and pulls live tracking scans.')}
             </span>
           </div>
 
           <dl className="omsguru-facts-grid">
+            <div>
+              <dt>Shopify & order ID link</dt>
+              <dd>
+                {order.shopifyOrderName}
+                {view?.shopifyOrderNumber && !order.shopifyOrderName.includes(String(view.shopifyOrderNumber))
+                  ? ` (#${view.shopifyOrderNumber})`
+                  : ''}{' '}
+                · {(view?.shopifyFulfillmentStatus || order.fulfillmentStatus) === 'fulfilled' ? 'Fulfilled' : 'Unfulfilled'}
+              </dd>
+            </div>
+            <div>
+              <dt>AWB generation state</dt>
+              <dd>
+                {(view?.awbGenerated ?? hasLiveLocalAwb)
+                  ? `Generated (${isVel ? 'Velocity' : order.shipment?.courier || 'Courier'})`
+                  : guruAwb
+                  ? 'Generated in OMS Guru (syncing)'
+                  : view?.enabled && view?.velocityEnabled
+                  ? 'Not generated yet (Velocity & OMS Guru ready)'
+                  : view?.velocityEnabled
+                  ? 'Not generated yet (Velocity ready)'
+                  : 'Not generated yet'}
+              </dd>
+            </div>
             <div>
               <dt>Youthnic order stage</dt>
               <dd>{labelize(order.status)}</dd>

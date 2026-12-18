@@ -96,8 +96,28 @@ function channelOk(details: OmsGuruOrderDetails): boolean {
   return /shopify/.test(ch) || /shopify/.test(co) || /vb\s*export/.test(co);
 }
 
+function extractTrackerFromDetails(details: OmsGuruOrderDetails): string | null {
+  const items = Array.isArray(details.order_items) ? details.order_items : [];
+  const raw =
+    details.shipment_tracker ||
+    (details as any).tracking_number ||
+    (details as any).awb ||
+    (details as any).awb_number ||
+    items.map((i: any) => i?.shipment_tracker || i?.tracking_number || i?.awb || i?.awb_number).find(Boolean);
+  return raw ? String(raw).trim() || null : null;
+}
+
+function extractShippingCompanyFromDetails(details: OmsGuruOrderDetails): string | null {
+  const items = Array.isArray(details.order_items) ? details.order_items : [];
+  const raw =
+    details.shipping_company ||
+    (details as any).courier ||
+    items.map((i: any) => i?.shipping_company || i?.courier).find(Boolean);
+  return raw ? String(raw).trim() || null : null;
+}
+
 function awbConflict(details: OmsGuruOrderDetails, awb?: string | null): string | null {
-  const remote = String(details.shipment_tracker || '').trim();
+  const remote = extractTrackerFromDetails(details) || '';
   const local = String(awb || '').trim();
   if (!remote || !local) return null;
   if (remote.toLowerCase() === local.toLowerCase()) return null;
@@ -195,6 +215,8 @@ class OmsGuruSyncService {
     }
 
     const observed = observedFromDetails(details);
+    const remoteTracker = extractTrackerFromDetails(details);
+    const remoteCarrier = extractShippingCompanyFromDetails(details);
     const conflict = awbConflict(details, extras?.awb || order.shipment?.waybillNumber);
     const baseMatch: OmsGuruLinkState = {
       matched: true,
@@ -207,8 +229,8 @@ class OmsGuruSyncService {
       company: details.company ? String(details.company) : null,
       observedStatus: observed.statusText,
       observedStatusCode: observed.statusCode,
-      shippingCompany: details.shipping_company ? String(details.shipping_company) : null,
-      shipmentTracker: details.shipment_tracker ? String(details.shipment_tracker) : null,
+      shippingCompany: remoteCarrier,
+      shipmentTracker: remoteTracker,
       blockedCapabilities: [...BLOCKED_WRITE_CAPABILITIES],
     };
 
@@ -218,7 +240,7 @@ class OmsGuruSyncService {
         lastOutcome: 'CONFLICT',
         lastError: conflict,
         lastTransition: this.transitionFor(trigger),
-      }, trigger, extras?.awb || order.shipment?.waybillNumber || null, details.shipment_tracker ? String(details.shipment_tracker) : null, extras?.awb);
+      }, trigger, extras?.awb || order.shipment?.waybillNumber || null, remoteTracker, extras?.awb);
     }
 
     // Import match: stay New (16).
@@ -452,7 +474,11 @@ class OmsGuruSyncService {
 
     for (const order of orders) {
       const link = readLink(order.additionalDetails);
+      const hasLocalAwb = Boolean(order.shipment?.waybillNumber);
+      // Keep checking open orders without a local AWB even if previously matched at New (16)
+      // so shipments created later inside OMS Guru (using Velocity API, etc.) are picked up promptly.
       const needs =
+        !hasLocalAwb ||
         !link ||
         !link.matched ||
         link.lastOutcome === 'PENDING_MATCH' ||
@@ -479,6 +505,10 @@ class OmsGuruSyncService {
           awb: order.shipment?.waybillNumber || undefined,
           courier: order.shipment?.courier || undefined,
         });
+        if (!hasLocalAwb && result.shipmentTracker) {
+          const { default: orderService } = await import('../orders/order.service');
+          await orderService.fetchAndReconcileOrderFulfillment(order.id).catch(() => undefined);
+        }
         if (result.matched && result.lastOutcome !== 'PENDING_MATCH' && result.lastOutcome !== 'ERROR') matched++;
         else stillPending++;
       } catch {

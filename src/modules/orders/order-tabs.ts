@@ -241,14 +241,9 @@ export function hasConfirmedTag(tags?: string | null): boolean {
     .some((tag) => tag.trim().toUpperCase() === '#CONFIRMED');
 }
 
-/** True when the raw tag list carries #DISPATCH_THIS (or DISPATCH_THIS, case-insensitive). */
+/** True when the raw tag list carries #DISPATCH_THIS (or DISPATCH_THIS / dispatch-this, case-insensitive). */
 export function hasDispatchThisTag(tags?: string | null): boolean {
-  return (tags || '')
-    .split(',')
-    .some((tag) => {
-      const upper = tag.trim().toUpperCase();
-      return upper === DISPATCH_THIS_TAG || upper === 'DISPATCH_THIS';
-    });
+  return orderTagTokens(tags).includes('dispatch_this');
 }
 
 /** Append one or more tags to a comma-separated Shopify tag string without case-insensitive duplicates. */

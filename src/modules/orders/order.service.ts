@@ -1299,8 +1299,12 @@ await shopifyService.syncOrderToDb(order);
     shopifyOrderName?: string | null;
     tags?: string | null;
     status?: string | null;
+    paymentMethod?: string | null;
+    paymentGateway?: string | null;
+    financialStatus?: string | null;
     fulfillmentStatus?: string | null;
     shipment?: { waybillNumber?: string | null; status?: string | null } | null;
+    returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
   }): Promise<{ updated: boolean; shopifySynced: boolean; tags: string | null }> {
     const hasLiveAwb =
       Boolean(order.shipment?.waybillNumber) &&
@@ -1310,7 +1314,8 @@ await shopifyService.syncOrderToDb(order);
       order.status !== 'DISPATCH_PENDING' ||
       hasLiveAwb ||
       order.fulfillmentStatus === 'fulfilled' ||
-      isHighRtoCancel(order)
+      isHighRtoCancel(order) ||
+      classifyOrderTab(order as any) !== 'dispatch'
     ) {
       return { updated: false, shopifySynced: false, tags: order.tags ?? null };
     }
@@ -1320,25 +1325,38 @@ await shopifyService.syncOrderToDb(order);
     }
 
     const updatedTags = appendOrderTagString(order.tags, DISPATCH_THIS_TAG);
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { tags: updatedTags },
-    });
-
     let shopifySynced = false;
     const shopifyId = String(order.shopifyOrderId || '').trim();
-    if (shopifyId && !/^EX[-_]/i.test(shopifyId) && typeof shopifyService.addOrderTags === 'function') {
+    const shouldPushShopify = Boolean(
+      shopifyId && !/^EX[-_]/i.test(shopifyId) && typeof shopifyService.addOrderTags === 'function'
+    );
+
+    if (shouldPushShopify) {
       try {
         const res = await shopifyService.addOrderTags(shopifyId, [DISPATCH_THIS_TAG]);
-        shopifySynced = res?.success !== false;
+        shopifySynced = Boolean(res?.success);
       } catch (err: any) {
-        logger.warn('Non-fatal #DISPATCH_THIS Shopify push failed', {
+        logger.warn('Shopify #DISPATCH_THIS push failed; leaving DB untagged for retry', {
           orderId: order.id,
           orderName: order.shopifyOrderName,
           error: err.message,
         });
+        return { updated: false, shopifySynced: false, tags: order.tags ?? null };
+      }
+
+      if (!shopifySynced) {
+        logger.warn('Shopify #DISPATCH_THIS push returned failure; leaving DB untagged for retry', {
+          orderId: order.id,
+          orderName: order.shopifyOrderName,
+        });
+        return { updated: false, shopifySynced: false, tags: order.tags ?? null };
       }
     }
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { tags: updatedTags },
+    });
 
     logger.info('Added #DISPATCH_THIS tag to Ready to Dispatch order', {
       orderId: order.id,
@@ -1369,28 +1387,23 @@ await shopifyService.syncOrderToDb(order);
               { shipment: { status: { in: ['ERROR', 'CANCELLED'] } } },
             ],
           },
-          {
-            OR: [
-              { tags: null },
-              { NOT: { tags: { contains: DISPATCH_THIS_TAG, mode: 'insensitive' } } },
-            ],
-          },
         ],
       },
       include: { shipment: true, returns: true },
       orderBy: { shopifyCreatedAt: 'asc' },
-      take: limit,
     });
 
     if (!candidates.length) {
       return { scanned: 0, updated: 0, shopifySynced: 0 };
     }
 
+    const eligible = candidates
+      .filter((order) => classifyOrderTab(order as any) === 'dispatch' && !hasDispatchThisTag(order.tags))
+      .slice(0, limit);
+
     let updated = 0;
     let shopifySynced = 0;
-    for (const order of candidates) {
-      if (classifyOrderTab(order as any) !== 'dispatch') continue;
-      if (hasDispatchThisTag(order.tags)) continue;
+    for (const order of eligible) {
       try {
         const res = await this.ensureDispatchThisTag(order);
         if (res.updated) updated++;

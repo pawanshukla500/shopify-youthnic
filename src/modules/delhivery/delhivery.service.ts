@@ -512,29 +512,44 @@ class DelhiveryService {
         },
       });
 
-      const leaveAsIs = [
-        'CANCELLED',
-        'RTO_INITIATED',
-        'RTO_DELIVERED',
-        'RETURN_REQUESTED',
-        'RETURN_DISPATCHED',
-        'RETURN_RECEIVED',
-        'DELIVERED',
-        'REFUNDED',
-      ];
-      if (!leaveAsIs.includes(order.status)) {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'DISPATCH_PENDING' },
-        });
-        import('../orders/order.service')
-          .then(({ default: os }) =>
-            os.ensureDispatchThisTag?.({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null })
-          )
-          .catch(() => undefined);
-      }
+      await this.markResetToDispatchPending(order);
 
       throw error;
+    }
+  }
+
+  private async markResetToDispatchPending(order: Order): Promise<void> {
+    const leaveAsIs = [
+      'CANCELLED',
+      'RTO_INITIATED',
+      'RTO_DELIVERED',
+      'RETURN_REQUESTED',
+      'RETURN_DISPATCHED',
+      'RETURN_RECEIVED',
+      'DELIVERED',
+      'REFUNDED',
+    ];
+    if (leaveAsIs.includes(order.status)) return;
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'DISPATCH_PENDING' },
+    });
+
+    try {
+      const freshOrder = await prisma.order.findUnique({
+        where: { id: order.id },
+        include: { shipment: true, returns: true },
+      }).catch(() => null);
+      const { default: os } = await import('../orders/order.service');
+      await os.ensureDispatchThisTag?.(
+        freshOrder || ({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null } as any)
+      );
+    } catch (tagErr: any) {
+      logger.warn('Failed to sync #DISPATCH_THIS tag after manifest reset', {
+        orderId: order.id,
+        error: tagErr?.message,
+      });
     }
   }
 
@@ -572,27 +587,7 @@ class DelhiveryService {
       },
     });
 
-    const leaveAsIs = [
-      'CANCELLED',
-      'RTO_INITIATED',
-      'RTO_DELIVERED',
-      'RETURN_REQUESTED',
-      'RETURN_DISPATCHED',
-      'RETURN_RECEIVED',
-      'DELIVERED',
-      'REFUNDED',
-    ];
-    if (!leaveAsIs.includes(order.status)) {
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { status: 'DISPATCH_PENDING' },
-      });
-      import('../orders/order.service')
-        .then(({ default: os }) =>
-          os.ensureDispatchThisTag?.({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null })
-        )
-        .catch(() => undefined);
-    }
+    await this.markResetToDispatchPending(order);
   }
 
   /**

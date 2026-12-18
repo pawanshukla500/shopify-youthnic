@@ -98,9 +98,11 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     vi.restoreAllMocks();
   });
 
-  it('recognizes #DISPATCH_THIS, preserves it across webhook checks, and treats it as dispatch-approved', () => {
+  it('recognizes #DISPATCH_THIS variants, preserves across webhook checks, and treats as dispatch-approved', () => {
     expect(hasDispatchThisTag('COD, #DISPATCH_THIS')).toBe(true);
     expect(hasDispatchThisTag('GoKwik, dispatch_this')).toBe(true);
+    expect(hasDispatchThisTag('GoKwik, #DISPATCH THIS')).toBe(true);
+    expect(hasDispatchThisTag('#DISPATCH_THIS_OLD')).toBe(false);
     expect(hasDispatchThisTag('GoKwik, #CONFIRMED')).toBe(false);
     expect(isConfirmationTagToken('#DISPATCH_THIS')).toBe(true);
 
@@ -242,6 +244,62 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     });
     expect(addTagSpy).toHaveBeenCalledTimes(1);
     expect(addTagSpy).toHaveBeenCalledWith('6200000000601', ['#DISPATCH_THIS']);
+  });
+
+  it('ensureDispatchThisTag skips open-return / non-dispatch resets, leaves DB untagged when Shopify push fails, and backfill filters before applying limit', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+
+    const withOpenReturn = {
+      id: 610,
+      shopifyOrderId: '6200000000610',
+      shopifyOrderName: '#26YOU7610',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [{ status: 'REQUESTED', returnStatus: 'REQUESTED', isExchange: false }],
+    };
+    expect(await orderService.ensureDispatchThisTag(withOpenReturn)).toEqual({
+      updated: false,
+      shopifySynced: false,
+      tags: 'Prepaid, #CONFIRMED',
+    });
+
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValueOnce({ success: false, tags: [] });
+    const eligibleOldestIneligibleFirst = {
+      id: 611,
+      shopifyOrderId: '6200000000611',
+      shopifyOrderName: '#26YOU7611',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [],
+    };
+    expect(await orderService.ensureDispatchThisTag(eligibleOldestIneligibleFirst)).toEqual({
+      updated: false,
+      shopifySynced: false,
+      tags: 'Prepaid, #CONFIRMED',
+    });
+    expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 611 } }));
+
+    // Older ineligible order must not block newer eligible order when limit = 1
+    addTagSpy.mockResolvedValueOnce({ success: true, tags: ['#DISPATCH_THIS'] });
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      withOpenReturn,
+      eligibleOldestIneligibleFirst,
+    ]);
+    const bounded = await orderService.backfillDispatchThisTags(1);
+    expect(bounded).toEqual({ scanned: 2, updated: 1, shopifySynced: 1 });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 611 },
+      data: { tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS' },
+    });
   });
 
   it('POST /api/orders/sync-dispatch-tags triggers backfill and POST /api/shipments/:waybill/cancel ensures #DISPATCH_THIS on reset', async () => {

@@ -3763,7 +3763,7 @@ router.post(['/delhivery/shipment/:waybill/cancel', '/api/shipments/:waybill/can
       ]);
       const resetOrder = await prisma.order.findUnique({
         where: { id: shipment.orderId },
-        include: { shipment: true },
+        include: { shipment: true, returns: true },
       }).catch(() => null);
       if (resetOrder) {
         await orderService.ensureDispatchThisTag(resetOrder).catch(() => undefined);

@@ -459,7 +459,7 @@ export function Orders() {
   const handleSyncDispatchTags = async () => {
     setIsSyncingDispatchTags(true)
     try {
-      const res = await syncDispatchTags(250)
+      const res = await syncDispatchTags(1000)
       toast.toast('success', res.message)
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
     } catch (err: any) {
@@ -1460,7 +1460,7 @@ export function Orders() {
               className="btn-export"
               onClick={handleSyncDispatchTags}
               disabled={isSyncingDispatchTags}
-              title="Apply #DISPATCH_THIS tag on Shopify and database for all Ready to Dispatch orders"
+              title="Tag up to 1,000 Ready to Dispatch orders with #DISPATCH_THIS on Shopify and database"
             >
               <Icon name="tag" size={15} />
               <span>{isSyncingDispatchTags ? 'Tagging dispatch…' : 'Sync #DISPATCH_THIS'}</span>
@@ -1558,7 +1558,7 @@ export function Orders() {
                                 #CONFIRMED
                               </span>
                             )}
-                            {hasDispatchThisTag(order.tags) && classifyOrderTab(order) === 'dispatch' && (
+                            {hasDispatchThisTag(order.tags) && needsDispatch && (
                               <span className="flag-chip is-dispatch-tag" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">
                                 #DISPATCH_THIS
                               </span>

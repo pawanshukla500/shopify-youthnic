@@ -1639,7 +1639,7 @@ export function OrderDetail() {
                       const lower = tag.toLowerCase()
                       let modifier = 'tag-default'
                       if (lower === '#confirmed') modifier = 'tag-confirmed'
-                      else if (lower === '#dispatch_this' || lower === 'dispatch_this') modifier = 'tag-dispatch-this'
+                      else if (hasDispatchThisTag(tag)) modifier = 'tag-dispatch-this'
                       else if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
                       else if (lower.includes('rebilled')) modifier = 'tag-rebilled'
                       else if (lower.includes('gokwik') || lower.includes('kwik')) modifier = 'tag-gokwik'

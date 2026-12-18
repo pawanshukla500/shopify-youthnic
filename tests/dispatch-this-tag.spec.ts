@@ -187,6 +187,31 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     expect(prismaStub.order.upsert.mock.calls[1][0].create.status).toBe('DISPATCH_PENDING');
     expect(prismaStub.order.upsert.mock.calls[1][0].create.tags).toBe('COD, COD_CONFIRMED, #DISPATCH_THIS');
     expect(addTagSpy).toHaveBeenCalledWith('7202', ['#DISPATCH_THIS']);
+
+    // 3. Failed Shopify tag push leaves DB untagged so later sync / backfill can retry
+    addTagSpy.mockResolvedValueOnce({ success: false, tags: [] });
+    prismaStub.order.findUnique.mockResolvedValueOnce(null);
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 503, shipment: null });
+    await shopifyService.syncOrderToDb({
+      id: 7203,
+      name: '#26YOU7203',
+      number: 7203,
+      created_at: after,
+      updated_at: after,
+      currency: 'INR',
+      total_price: '1299.00',
+      financial_status: 'pending',
+      fulfillment_status: null,
+      tags: 'COD, COD_CONFIRMED',
+      source_name: 'web',
+      customer: { first_name: 'Riya', last_name: 'Sen', email: 'riya@example.com' },
+      shipping_address: { address1: '1 Main', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Kurti', quantity: 1, price: '1299.00' }],
+      fulfillments: [],
+    } as any);
+
+    expect(prismaStub.order.upsert.mock.calls[2][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[2][0].create.tags).toBe('COD, COD_CONFIRMED');
   });
 
   it('orderService.backfillDispatchThisTags tags existing Dispatch queue orders, skips ineligible/EX pushes, and avoids duplicates', async () => {

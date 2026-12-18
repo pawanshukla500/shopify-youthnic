@@ -2598,7 +2598,7 @@ class ShopifyService {
     }
 
     // Automatically tag orders entering Ready to Dispatch (DISPATCH_PENDING) with #DISPATCH_THIS
-    // on both Youthnic DB and Shopify so downstream OMS/shipping rules stay synced onward.
+    // on Shopify first, then persist to Youthnic DB only once Shopify confirms (leaving DB untagged for retry on failure).
     const existingHasLiveAwb = Boolean(
       existingDispatch?.shipment?.waybillNumber &&
       !['ERROR', 'CANCELLED'].includes(existingDispatch?.shipment?.status || '')
@@ -2613,7 +2613,28 @@ class ShopifyService {
       order.fulfillment_status !== 'fulfilled' &&
       !hasDispatchThisTag(mergedTags);
     if (shouldTagDispatchThis) {
-      mergedTags = appendOrderTagString(mergedTags, DISPATCH_THIS_TAG);
+      let shopifyTagged = typeof this.addOrderTags !== 'function';
+      if (typeof this.addOrderTags === 'function') {
+        try {
+          const tagRes = await this.addOrderTags(order.id.toString(), [DISPATCH_THIS_TAG]);
+          shopifyTagged = Boolean(tagRes?.success);
+          if (!shopifyTagged) {
+            logger.warn('#DISPATCH_THIS Shopify tag push returned failure during order sync; leaving DB untagged for retry', {
+              shopifyOrderId: order.id,
+              orderName: order.name,
+            });
+          }
+        } catch (tagErr: any) {
+          logger.warn('Non-fatal #DISPATCH_THIS Shopify tag push failed during order sync; leaving DB untagged for retry', {
+            shopifyOrderId: order.id,
+            orderName: order.name,
+            error: tagErr?.message,
+          });
+        }
+      }
+      if (shopifyTagged) {
+        mergedTags = appendOrderTagString(mergedTags, DISPATCH_THIS_TAG);
+      }
     }
 
     try {
@@ -2732,16 +2753,6 @@ class ShopifyService {
         },
         include: { shipment: true },
       });
-
-      if (shouldTagDispatchThis && typeof this.addOrderTags === 'function') {
-        this.addOrderTags(order.id.toString(), [DISPATCH_THIS_TAG]).catch((tagErr: any) => {
-          logger.warn('Non-fatal #DISPATCH_THIS Shopify tag push failed during order sync', {
-            shopifyOrderId: order.id,
-            orderName: order.name,
-            error: tagErr?.message,
-          });
-        });
-      }
 
       // ─── Sync / Update Line Items ───
       if (order.line_items && order.line_items.length > 0) {

@@ -31,16 +31,28 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
     mutationFn: async () => {
       const ext = await syncExternalOrderFulfillment(order.id)
       let guru: any = null
+      let guruError: string | null = null
       if (query.data?.enabled) {
-        guru = await syncOrderOmsGuru(order.id).catch(() => null)
+        try {
+          guru = await syncOrderOmsGuru(order.id)
+        } catch (err) {
+          guruError = apiError(err)
+        }
       }
-      return { ext, guru }
+      return { ext, guru, guruError }
     },
-    onSuccess: async ({ ext }) => {
+    onSuccess: async ({ ext, guru, guruError }) => {
       if (ext.found && ext.waybillNumber) {
         toast.toast('success', ext.message || `Synced tracking ID ${ext.waybillNumber} (${ext.courier || 'Velocity'})`)
+        if (guruError) {
+          toast.toast('error', `OMS Guru sync failed: ${guruError}`)
+        }
+      } else if (guruError) {
+        toast.toast('error', `OMS Guru sync failed: ${guruError}`)
+      } else if (guru?.omsGuru?.lastOutcome) {
+        toast.toast('success', `Synced external status (OMS Guru: ${labelize(guru.omsGuru.lastOutcome)}).`)
       } else {
-        toast.toast('success', 'Checked OMS Guru, Velocity, Shopify, and Delhivery ONE.')
+        toast.toast('success', 'Checked Velocity, Shopify, and Delhivery ONE.')
       }
       await refreshOrderData()
     },

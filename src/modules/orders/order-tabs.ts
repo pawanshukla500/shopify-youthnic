@@ -210,6 +210,24 @@ export function orderTagTokens(tags?: string | null): string[] {
     .filter(Boolean);
 }
 
+const PRESERVED_CONFIRMATION_TOKENS = new Set([
+  'confirmed',
+  'cod_confirmed',
+  'codconfirmed',
+  'prepaid_confirmed',
+  'prepaidconfirmed',
+]);
+
+/** True when an individual raw Shopify tag is a confirmation approval token. */
+export function isConfirmationTagToken(tag: string): boolean {
+  const token = String(tag || '')
+    .trim()
+    .replace(/^#+/, '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  return PRESERVED_CONFIRMATION_TOKENS.has(token);
+}
+
 /** True when the raw tag list explicitly carries the #CONFIRMED tag (case-insensitive). */
 export function hasConfirmedTag(tags?: string | null): boolean {
   return (tags || '')

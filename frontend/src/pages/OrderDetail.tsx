@@ -286,10 +286,12 @@ export function OrderDetail() {
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return
       const items = controls()
+      if (!items.length) return
       const first = items[0]
       const last = items[items.length - 1]
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+      const outside = !dialog?.contains(document.activeElement)
+      if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first?.focus() }
     }
     dialog?.addEventListener('keydown', trap)
     return () => { dialog?.removeEventListener('keydown', trap); previous?.focus() }

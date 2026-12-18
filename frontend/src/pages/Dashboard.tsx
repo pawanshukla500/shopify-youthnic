@@ -117,10 +117,11 @@ export function Dashboard() {
         if (!items.length) return
         const first = items[0]
         const last = items[items.length - 1]
-        if (e.shiftKey && document.activeElement === first) {
+        const outside = !dialog?.contains(document.activeElement)
+        if (e.shiftKey && (document.activeElement === first || outside)) {
           e.preventDefault()
           last?.focus()
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && (document.activeElement === last || outside)) {
           e.preventDefault()
           first?.focus()
         }

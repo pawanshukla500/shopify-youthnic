@@ -604,7 +604,7 @@ export class VelocityService {
     const idsToSearch = Array.from(
       new Set(
         [
-          ...params.candidateOrderIds,
+          ...(params.candidateOrderIds || []),
           params.shopifyOrderName,
           cleanName,
           cleanName ? `#${cleanName}` : '',
@@ -698,10 +698,15 @@ export class VelocityService {
     if (knownAwb) {
       try {
         const tracked = await this.trackShipment(knownAwb);
-        const statusStr = String(tracked?.shipmentStatus || tracked?.currentStatus || '').trim();
+        const rawTrack: any = tracked?.raw || {};
+        const rawMain: any = (Array.isArray(rawTrack.shipment_track) ? rawTrack.shipment_track[0] : null) || {};
+        const explicitStatus = String(
+          rawTrack.shipment_status || rawMain.current_status || rawTrack.current_status || rawTrack.status || ''
+        ).trim();
+        const statusStr = String(explicitStatus || tracked?.shipmentStatus || tracked?.currentStatus || '').trim();
         const hasRealScan =
           (Array.isArray(tracked?.activities) && tracked.activities.length > 0) ||
-          (Boolean(statusStr) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(statusStr));
+          (Boolean(explicitStatus) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(explicitStatus));
         if (hasRealScan) {
           return {
             orderId: cleanName,

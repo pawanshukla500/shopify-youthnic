@@ -285,5 +285,40 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     const preservedWrite = prismaStub.order.upsert.mock.calls[1][0].update;
     expect(preservedWrite.tags).toContain('#CONFIRMED');
     expect(preservedWrite.status).toBe('DISPATCH_PENDING');
+
+    // Intentional tag removal (>15 min after local update) must NOT resurrect #CONFIRMED
+    const muchLater = new Date(new Date(after).getTime() + 60 * 60 * 1000).toISOString();
+    prismaStub.order.findUnique.mockResolvedValueOnce({
+      dispatchedAt: null,
+      status: 'DISPATCH_PENDING',
+      tags: 'GoKwik, Prepaid, #CONFIRMED',
+      updatedAt: new Date(after),
+      shopifyUpdatedAt: new Date(after),
+      shipment: null,
+    });
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 501, shipment: null });
+
+    await shopifyService.syncOrderToDb({
+      id: 7101,
+      name: '#26YOU7101',
+      number: 7101,
+      email: 'prepaid@example.com',
+      created_at: after,
+      updated_at: muchLater,
+      currency: 'INR',
+      total_price: '1299.00',
+      financial_status: 'paid',
+      fulfillment_status: null,
+      tags: 'GoKwik, Prepaid',
+      source_name: 'web',
+      customer: { first_name: 'Asha', last_name: 'Patel', email: 'prepaid@example.com' },
+      shipping_address: { address1: '10 Ring Rd', city: 'Surat', province: 'Gujarat', zip: '395002', country: 'India', phone: '9999999999' },
+      line_items: [{ title: 'Linen Kurta', quantity: 1, price: '1299.00' }],
+      fulfillments: [],
+    } as any);
+
+    const removedWrite = prismaStub.order.upsert.mock.calls[2][0].update;
+    expect(removedWrite.tags).not.toContain('#CONFIRMED');
+    expect(removedWrite.status).toBe('NEW');
   });
 });

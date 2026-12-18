@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isDelhiveryCourier, isVelocityCourier, normalizeCourierName } from '../src/utils/courier';
 
 vi.mock('../src/utils/logger', () => ({
@@ -78,6 +78,10 @@ import { config } from '../src/config';
 describe('External Fulfillment & Courier Normalization', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('normalizeCourierName and isDelhiveryCourier', () => {
@@ -553,6 +557,25 @@ describe('External Fulfillment & Courier Normalization', () => {
 
       expect(count).toBe(1);
       expect(fulfillShopifySpy).toHaveBeenCalledWith('6200000000201', '1411777777771', 'Delhivery');
+    });
+
+    it('does not falsely match non-Velocity AWBs when trackShipmentsBulk only synthesizes in_transit fallback', async () => {
+      vi.spyOn(velocityService, 'getForwardOrderDetails').mockResolvedValue(null);
+      vi.spyOn(velocityService, 'getShipmentsList').mockResolvedValue({ data: [] } as any);
+      vi.spyOn(velocityService, 'trackShipment').mockResolvedValueOnce({
+        awb: 'NOTVEL999',
+        shipmentStatus: 'in_transit',
+        currentStatus: 'in_transit',
+        activities: [],
+        raw: {},
+      } as any);
+
+      const res = await velocityService.findShipmentForReconciliation({
+        candidateOrderIds: ['#26YOU9999', '26YOU9999'],
+        shopifyOrderName: '#26YOU9999',
+        knownAwb: 'NOTVEL999',
+      });
+      expect(res).toBeNull();
     });
   });
 });

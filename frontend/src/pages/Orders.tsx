@@ -496,10 +496,11 @@ export function Orders() {
         if (!items.length) return
         const first = items[0]
         const last = items[items.length - 1]
-        if (event.shiftKey && document.activeElement === first) {
+        const outside = !dialog?.contains(document.activeElement)
+        if (event.shiftKey && (document.activeElement === first || outside)) {
           event.preventDefault()
           last?.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (document.activeElement === last || outside)) {
           event.preventDefault()
           first?.focus()
         }

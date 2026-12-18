@@ -1320,10 +1320,6 @@ await shopifyService.syncOrderToDb(order);
       return { updated: false, shopifySynced: false, tags: order.tags ?? null };
     }
 
-    if (hasDispatchThisTag(order.tags)) {
-      return { updated: false, shopifySynced: false, tags: order.tags ?? null };
-    }
-
     const shopifyId = String(order.shopifyOrderId || '').trim();
     const shouldPushShopify = Boolean(
       shopifyId && !/^EX[-_]/i.test(shopifyId) && typeof shopifyService.addOrderTags === 'function'
@@ -1353,10 +1349,23 @@ await shopifyService.syncOrderToDb(order);
     }
 
     // Re-read current tags after the awaited Shopify call so concurrent updates are not overwritten.
-    const latestRow = await Promise.resolve(
-      prisma.order.findUnique({ where: { id: order.id }, select: { tags: true } })
-    ).catch(() => null);
-    const baseTags = latestRow?.tags !== undefined ? latestRow.tags : order.tags;
+    let latestRow: { tags?: string | null } | null | undefined;
+    try {
+      latestRow = await Promise.resolve(
+        prisma.order.findUnique({ where: { id: order.id }, select: { tags: true } })
+      );
+    } catch (readErr: any) {
+      logger.warn('Failed to re-read order tags after Shopify #DISPATCH_THIS push; deferring DB update', {
+        orderId: order.id,
+        orderName: order.shopifyOrderName,
+        error: readErr?.message,
+      });
+      return { updated: false, shopifySynced, tags: order.tags ?? null };
+    }
+    if (latestRow === null) {
+      return { updated: false, shopifySynced, tags: order.tags ?? null };
+    }
+    const baseTags = latestRow !== undefined ? latestRow.tags : order.tags;
     if (hasDispatchThisTag(baseTags)) {
       return { updated: false, shopifySynced, tags: baseTags ?? null };
     }

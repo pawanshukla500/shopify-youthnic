@@ -445,4 +445,57 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     expect(resCancel.statusCode).toBe(200);
     expect(ensureSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 701, status: 'DISPATCH_PENDING' }));
   });
+
+  it('ensureDispatchThisTag reconciles Shopify when DB already has #DISPATCH_THIS and skips DB write if tag re-read fails', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({
+      success: true,
+      tags: ['#DISPATCH_THIS'],
+    });
+
+    prismaStub.order.findUnique.mockResolvedValueOnce({ tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS' });
+    const dbTaggedOrder = {
+      id: 760,
+      shopifyOrderId: '6200000000760',
+      shopifyOrderName: '#26YOU7760',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS',
+      shipment: null,
+      returns: [],
+    };
+    const reconciled = await orderService.ensureDispatchThisTag(dbTaggedOrder);
+    expect(addTagSpy).toHaveBeenCalledWith('6200000000760', ['#DISPATCH_THIS']);
+    expect(reconciled).toEqual({
+      updated: false,
+      shopifySynced: true,
+      tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS',
+    });
+    expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 760 } }));
+
+    prismaStub.order.findUnique.mockRejectedValueOnce(new Error('DB connection lost'));
+    const readFailedOrder = {
+      id: 761,
+      shopifyOrderId: '6200000000761',
+      shopifyOrderName: '#26YOU7761',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [],
+    };
+    const deferred = await orderService.ensureDispatchThisTag(readFailedOrder);
+    expect(deferred).toEqual({
+      updated: false,
+      shopifySynced: true,
+      tags: 'Prepaid, #CONFIRMED',
+    });
+    expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 761 } }));
+  });
 });

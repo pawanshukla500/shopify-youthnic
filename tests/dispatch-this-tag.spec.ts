@@ -277,6 +277,24 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     const orderService = (await import('../src/modules/orders/order.service')).default;
     const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
 
+    const cancelledOrder = {
+      id: 609,
+      shopifyOrderId: '6200000000609',
+      shopifyOrderName: '#26YOU7609',
+      status: 'CANCELLED',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'refunded',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [],
+    };
+    expect(await orderService.ensureDispatchThisTag(cancelledOrder)).toEqual({
+      updated: false,
+      shopifySynced: false,
+      tags: 'Prepaid, #CONFIRMED',
+    });
+
     const withOpenReturn = {
       id: 610,
       shopifyOrderId: '6200000000610',
@@ -527,7 +545,29 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     });
     expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 762 } }));
 
-    // Manual backfill with { reconcileShopify: true } pushes Shopify even if Postgres already carries #DISPATCH_THIS
+    // Manual backfill with { reconcileShopify: true } prioritizes untagged orders over DB-tagged rows and bounds attempts to limit
+    const untaggedLaterOrder = {
+      id: 763,
+      shopifyOrderId: '6200000000763',
+      shopifyOrderName: '#26YOU7763',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [],
+    };
+    prismaStub.order.findMany.mockResolvedValueOnce([dbTaggedOrder, untaggedLaterOrder]);
+    prismaStub.order.findUnique.mockResolvedValueOnce({ ...untaggedLaterOrder });
+    const prioritizedBatch = await orderService.backfillDispatchThisTags(1, { reconcileShopify: true });
+    expect(prioritizedBatch).toEqual({ scanned: 2, updated: 1, shopifySynced: 1 });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 763 },
+      data: { tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS' },
+    });
+
+    // And when only DB-tagged orders remain, reconcileShopify pushes Shopify without rewriting Postgres
     prismaStub.order.findMany.mockResolvedValueOnce([dbTaggedOrder]);
     prismaStub.order.findUnique.mockResolvedValueOnce(dbTaggedOrder);
     const reconciledBatch = await orderService.backfillDispatchThisTags(10, { reconcileShopify: true });

@@ -1418,9 +1418,25 @@ await shopifyService.syncOrderToDb(order);
     let scanned = 0;
     let updated = 0;
     let shopifySynced = 0;
-    let processed = 0;
+    let attempted = 0;
+    const taggedToReconcile: any[] = [];
 
-    while (processed < limit) {
+    const processOrder = async (order: any) => {
+      attempted++;
+      try {
+        const res = await this.ensureDispatchThisTag(order);
+        if (res.updated) updated++;
+        if (res.shopifySynced) shopifySynced++;
+      } catch (err: any) {
+        logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
+          orderId: order.id,
+          orderName: order.shopifyOrderName,
+          error: err.message,
+        });
+      }
+    };
+
+    while (attempted < limit) {
       const batch = await prisma.order.findMany({
         where: {
           status: 'DISPATCH_PENDING',
@@ -1446,24 +1462,26 @@ await shopifyService.syncOrderToDb(order);
       lastId = batch[batch.length - 1].id;
 
       for (const order of batch) {
-        if (processed >= limit) break;
+        if (attempted >= limit) break;
         if (classifyOrderTab(order as any) !== 'dispatch') continue;
-        if (!reconcileShopify && hasDispatchThisTag(order.tags)) continue;
-        try {
-          const res = await this.ensureDispatchThisTag(order);
-          if (res.updated) updated++;
-          if (res.shopifySynced) shopifySynced++;
-          if (res.updated || res.shopifySynced) processed++;
-        } catch (err: any) {
-          logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
-            orderId: order.id,
-            orderName: order.shopifyOrderName,
-            error: err.message,
-          });
+        if (hasDispatchThisTag(order.tags)) {
+          if (reconcileShopify && taggedToReconcile.length < limit) {
+            taggedToReconcile.push(order);
+          }
+          continue;
         }
+        await processOrder(order);
       }
 
       if (batch.length < pageSize) break;
+    }
+
+    // Reconcile DB-tagged rows only with remaining budget so untagged orders are never starved.
+    if (reconcileShopify && attempted < limit) {
+      for (const order of taggedToReconcile) {
+        if (attempted >= limit) break;
+        await processOrder(order);
+      }
     }
 
     if (updated > 0) {

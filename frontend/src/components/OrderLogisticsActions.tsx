@@ -11,7 +11,7 @@ import {
   syncExternalOrderFulfillment,
 } from '../api'
 import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../lib'
-import { isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import { isApprovedForDispatch, isHighRtoCancel, isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import type { Order } from '../types'
 import { Icon } from './UI'
 
@@ -76,12 +76,21 @@ export function OrderLogisticsActions({
         setOpen(false)
       }
     }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+        buttonRef.current?.focus()
+      }
+    }
     const dismiss = () => setOpen(false)
     document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', dismiss, true)
     window.addEventListener('resize', dismiss)
     return () => {
       document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('scroll', dismiss, true)
       window.removeEventListener('resize', dismiss)
     }
@@ -180,9 +189,15 @@ export function OrderLogisticsActions({
           <button type="button" className="btn-pack btn-pack-primary" disabled={dispatching} onClick={onDispatch}>
             {dispatching ? 'Booking…' : 'Dispatch'}
           </button>
-        ) : !isPrepaidOrder(order) && !isCodConfirmed && ['NEW', 'DISPATCH_PENDING'].includes(order.status) ? (
-          <button type="button" className="btn-pack btn-pack-amber" disabled={confirmingCod} onClick={onConfirmCod}>
-            {confirmingCod ? 'Confirming…' : 'Confirm COD'}
+        ) : !isApprovedForDispatch(order) && !isHighRtoCancel(order) && ['NEW', 'DISPATCH_PENDING'].includes(order.status) ? (
+          <button
+            type="button"
+            className="btn-pack btn-pack-amber"
+            disabled={confirmingCod}
+            title={isPrepaidOrder(order) ? 'Confirm prepaid order and add #CONFIRMED tag' : 'Confirm COD order and add #CONFIRMED tag'}
+            onClick={onConfirmCod}
+          >
+            {confirmingCod ? 'Confirming…' : isPrepaidOrder(order) ? 'Confirm order' : 'Confirm COD'}
           </button>
         ) : null}
 

@@ -58,9 +58,8 @@ export function isVelocityCourier(
     }
   }
 
-  // Velocity specific waybill prefixes
-  // Velocity specific waybill prefixes (including reverse AWBs like R2757220019VE0)
-  if (wb && /^(PD|VEHR|VEL|R\d+.*VE)[0-9A-Z]*$/i.test(wb)) return true;
+  // Velocity specific waybill prefixes (including Shadowfax SF...VEO and reverse AWBs like R2757220019VE0)
+  if (wb && /^(PD|VEHR|VEL|SF\d+.*VE|R\d+.*VE)[0-9A-Z]*$/i.test(wb)) return true;
   if (wb && /^R\d{6,}[0-9A-Z]*$/i.test(wb)) return true;
 
   return false;

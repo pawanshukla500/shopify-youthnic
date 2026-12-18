@@ -39,14 +39,14 @@ export const ORDER_TABS: OrderTabDef[] = [
   {
     key: 'new',
     label: 'New Order',
-    hint: 'Received, not reviewed, not approved, and not shipped. Unconfirmed COD stays here.',
+    hint: 'Received, not confirmed, and not shipped. Unconfirmed Prepaid (awaiting #CONFIRMED) and unconfirmed COD stay here.',
     statuses: ['NEW'],
     color: '#2563eb',
   },
   {
     key: 'dispatch',
     label: 'Ready to Dispatch',
-    hint: 'Prepaid, or COD approved via Low RTO / COD_CONFIRMED. No label yet and nothing updated in Delhivery.',
+    hint: 'Confirmed Prepaid (#CONFIRMED) or COD approved via Low RTO / COD_CONFIRMED. No label yet and awaiting courier booking.',
     statuses: ['DISPATCH_PENDING'],
     hasWaybill: false,
     color: '#dc2626',
@@ -178,7 +178,7 @@ export function isVelocityCourier(courier?: string | null, labelUrlOrWaybill?: s
     l.includes('velocity') ||
     l.includes('velocity-shazam') ||
     l.includes('shipfastt') ||
-    (Boolean(w) && (/^(pd|vehr|vel|r\d+.*ve)[0-9a-z]*$/i.test(w) || /^r\d{6,}[0-9a-z]*$/i.test(w)))
+    (Boolean(w) && (/^(pd|vehr|vel|sf\d+.*ve|r\d+.*ve)[0-9a-z]*$/i.test(w) || /^r\d{6,}[0-9a-z]*$/i.test(w)))
   )
 }
 
@@ -240,7 +240,7 @@ export function carrierTrackingUrl(courier: string | null | undefined, waybill: 
     name.includes('amazon') ||
     name.includes('ats') ||
     (name.includes('ekart') && (name.includes('velocity') || name.includes('shipfastt'))) ||
-    /^(pd|vehr|vel|r\d+.*ve)/i.test(wb) ||
+    /^(pd|vehr|vel|sf\d+.*ve|r\d+.*ve)/i.test(wb) ||
     /^r\d{6,}/i.test(wb)
   ) {
     return `https://www.velocityshipping.in/track/${encodeURIComponent(wb)}`

@@ -51,7 +51,7 @@ Rules:
 
 **Tools that must be available.**
 - Ponytail: these rules (from `DietrichGebert/ponytail`, kept verbatim above). Claude Code also enables the `ponytail@ponytail` plugin. Codex: `codex plugin marketplace add DietrichGebert/ponytail` then `codex plugin add ponytail@ponytail`.
-- Design skill (optional, UI work): `.claude/skills/design-taste-frontend/`, a text-only copy of tasteskill 2.5.1. Read the install note at the top of its `SKILL.md`: no Stop hook, scripts or assets; apply only its system, motion and access rules, on the app's tokens in `frontend/src/index.css`.
+- Design & copy skills (optional, UI work): `.claude/skills/design-taste-frontend/` and `.claude/skills/taste-copywriting/` (also in `.agents/skills/`), updated to tasteskill 2.6.0 (`Leonxlnx/taste-skill`, text-only: no Stop hook, scripts or assets). Read the install note at the top of `design-taste-frontend/SKILL.md`: apply only its system, motion and access rules, on the app's tokens in `frontend/src/index.css`.
 - Graphify: `pip install graphifyy==0.9.112` (the version pinned in `scripts/agent_bootstrap.py`), `graphify hook install`, then `python scripts/build_graphify.py` for a full build.
 
 **After every change, in the same change:**

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api,
   apiError,
   bulkDispatchOrders,
+  confirmOrder,
   confirmCodOrder,
   dispatchOrder,
   getDashboardStats,
@@ -12,6 +13,7 @@ import {
   getOrders,
 } from '../api'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../lib'
+import { hasConfirmedTag, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
 import { useAuth } from '../context/AuthContext'
 import {
   Button,
@@ -31,10 +33,10 @@ type PeriodFilter = 'all' | 'today' | 'yesterday' | '7days' | 'month'
 type QueueModalKind = 'dispatch' | 'prepaid' | 'ndr' | 'new' | null
 
 const PERIOD_OPTIONS: Array<{ key: PeriodFilter; label: string; summaryText: string }> = [
-  { key: 'all', label: 'All Time', summaryText: 'all time' },
+  { key: 'all', label: 'All time', summaryText: 'all time' },
   { key: 'today', label: 'Today', summaryText: 'today' },
   { key: 'yesterday', label: 'Yesterday', summaryText: 'yesterday' },
-  { key: '7days', label: '7 Days', summaryText: 'in the last 7 days' },
+  { key: '7days', label: '7 days', summaryText: 'in the last 7 days' },
   { key: 'month', label: 'Month', summaryText: 'this month' },
 ]
 
@@ -65,6 +67,7 @@ export function Dashboard() {
   const { data: stats, isLoading, isError, error, refetch, isFetching } = useQuery<DashboardStats>({
     queryKey: ['dashboard-stats', period],
     queryFn: () => getDashboardStats({ period }),
+    placeholderData: keepPreviousData,
     refetchInterval: 60_000,
   })
 
@@ -88,17 +91,47 @@ export function Dashboard() {
     queryFn: () => getGatewayBatchDetail(settlementModalBatchId!),
   })
 
-  // Escape key closes whichever pop-up modal is open
+  // Escape key & focus trap for open pop-up modals
   useEffect(() => {
     if (!queueModal && !settlementModalBatchId && !rateModalOpen) return
+    const previous = document.activeElement as HTMLElement | null
+    const dialog = document.querySelector<HTMLElement>('.dash-modal-card')
+    const getControls = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]'
+        ) || []
+      )
+    requestAnimationFrame(() => getControls()[0]?.focus())
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (!isBulkDispatching) setQueueModal(null)
-      setSettlementModalBatchId(null)
-      setRateModalOpen(false)
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        if (!isBulkDispatching) setQueueModal(null)
+        setSettlementModalBatchId(null)
+        setRateModalOpen(false)
+        return
+      }
+      if (e.key === 'Tab') {
+        const items = getControls()
+        if (!items.length) return
+        const first = items[0]
+        const last = items[items.length - 1]
+        const outside = !dialog?.contains(document.activeElement)
+        if (e.shiftKey && (document.activeElement === first || outside)) {
+          e.preventDefault()
+          last?.focus()
+        } else if (!e.shiftKey && (document.activeElement === last || outside)) {
+          e.preventDefault()
+          first?.focus()
+        }
+      }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      previous?.focus()
+    }
   }, [queueModal, settlementModalBatchId, rateModalOpen, isBulkDispatching])
 
   const refreshAllOperationalQueries = async () => {
@@ -145,12 +178,12 @@ export function Dashboard() {
     }
   }
 
-  const handleConfirmCod = async (orderId: number) => {
+  const handleConfirmCod = async (orderId: number, isCod = true) => {
     if (confirmingCodId !== null) return
     setConfirmingCodId(orderId)
     try {
-      const res = await confirmCodOrder(orderId)
-      toast.toast('success', res.message || 'COD order moved to Dispatch queue.')
+      const res = isCod ? await confirmCodOrder(orderId) : await confirmOrder(orderId)
+      toast.toast('success', res.message || 'Order confirmed (#CONFIRMED) and moved to Dispatch queue.')
       await refreshAllOperationalQueries()
     } catch (err) {
       toast.toast('error', apiError(err))
@@ -267,26 +300,26 @@ export function Dashboard() {
     { title: string; desc: string; tone: 'amber' | 'blue' | 'red' | 'green'; fullPath: string }
   > = {
     dispatch: {
-      title: 'Ready to Dispatch Queue',
-      desc: 'Approved orders ready for Delhivery or Velocity AWB generation.',
+      title: 'Ready to dispatch queue',
+      desc: 'Confirmed prepaid (#CONFIRMED) and approved COD orders ready for AWB generation.',
       tone: 'amber',
       fullPath: '/orders?tab=dispatch',
     },
     prepaid: {
-      title: 'Priority Prepaid Dispatch',
-      desc: 'Paid orders via GoKwik, UPI, or PhonePe waiting for carrier manifest.',
+      title: 'Priority prepaid dispatch',
+      desc: 'Confirmed prepaid orders via GoKwik, UPI, or PhonePe waiting for carrier manifest.',
       tone: 'blue',
       fullPath: '/orders?filter=PREPAID_DISPATCH',
     },
     ndr: {
-      title: 'NDR & Delivery Exceptions',
+      title: 'NDR & delivery exceptions',
       desc: 'Shipments with failed delivery attempts or active RTO initiation.',
       tone: 'red',
       fullPath: '/orders?filter=NDR',
     },
     new: {
-      title: 'New Intake & Unconfirmed COD',
-      desc: 'Recently synced Shopify orders pending COD approval or payment verification.',
+      title: 'New intake & unconfirmed orders',
+      desc: 'Recently synced Shopify orders awaiting manual #CONFIRMED approval or COD confirmation.',
       tone: 'green',
       fullPath: '/orders?tab=new',
     },
@@ -328,13 +361,34 @@ export function Dashboard() {
         </div>
 
         <div className="dash-controls">
-          <div className="dash-period-tabs" role="tablist" aria-label="Dashboard period filter">
+          <div
+            className="dash-period-tabs"
+            role="tablist"
+            aria-label="Dashboard period filter"
+            onKeyDown={(e) => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+              e.preventDefault()
+              const idx = PERIOD_OPTIONS.findIndex((p) => p.key === period)
+              const next =
+                e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                  ? PERIOD_OPTIONS.length - 1
+                  : (idx + (e.key === 'ArrowRight' ? 1 : -1) + PERIOD_OPTIONS.length) % PERIOD_OPTIONS.length
+              setPeriod(PERIOD_OPTIONS[next].key)
+              const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+              btns[next]?.focus()
+            }}
+          >
             {PERIOD_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
+                id={`dash-period-tab-${opt.key}`}
                 type="button"
                 role="tab"
+                tabIndex={period === opt.key ? 0 : -1}
                 aria-selected={period === opt.key}
+                aria-controls="dash-overview-panel"
                 className={`dash-period-btn ${period === opt.key ? 'active' : ''}`}
                 onClick={() => setPeriod(opt.key)}
               >
@@ -352,7 +406,7 @@ export function Dashboard() {
               }}
             >
               <Icon name="tool" size={14} />
-              Rate Calc
+              Rate calculator
             </Button>
             <Button
               className="button-secondary button-small"
@@ -360,7 +414,7 @@ export function Dashboard() {
               onClick={() => syncMutation.mutate('orders')}
             >
               <Icon name="refresh" size={14} />
-              Sync Orders
+              Sync orders
             </Button>
             <Button
               className="button-secondary button-small"
@@ -368,7 +422,7 @@ export function Dashboard() {
               onClick={() => syncMutation.mutate('tracking')}
             >
               <Icon name="route" size={14} />
-              Sync Tracking
+              Sync tracking
             </Button>
             <Button
               className="button-secondary button-small"
@@ -389,20 +443,26 @@ export function Dashboard() {
         </div>
       </header>
 
+      <div
+        id="dash-overview-panel"
+        role="tabpanel"
+        aria-labelledby={`dash-period-tab-${period}`}
+        style={{ display: 'contents' }}
+      >
       {/* ─── 2. Operational Triage Strip (Opens Pop-up Drawers) ───── */}
       <section className="dash-triage-grid" aria-label="Immediate operational queues">
         <button type="button" className="dash-triage-card" onClick={() => setQueueModal('dispatch')}>
           <div className="dash-triage-main">
             <span className="dash-triage-kicker">
               <span className="dash-triage-dot amber" />
-              Dispatch Queue
+              Dispatch queue
             </span>
             <div className="dash-triage-value-row">
               <span className="dash-triage-num">{readyToDispatch}</span>
-              <span className="dash-triage-title">Manifest Pending</span>
+              <span className="dash-triage-title">Manifest pending</span>
             </div>
             <span className="dash-triage-desc">
-              {delayedCount > 0 ? `${delayedCount} past 24h SLA` : 'Approved orders awaiting AWB'}
+              {delayedCount > 0 ? `${delayedCount} past 24h SLA` : 'Confirmed orders awaiting AWB'}
             </span>
           </div>
           <span className="dash-triage-cta">Review</span>
@@ -416,12 +476,12 @@ export function Dashboard() {
             </span>
             <div className="dash-triage-value-row">
               <span className="dash-triage-num">{prepaidPendingCount}</span>
-              <span className="dash-triage-title">Prepaid Unshipped</span>
+              <span className="dash-triage-title">Prepaid unshipped</span>
             </div>
             <span className="dash-triage-desc">
               {prepaidPendingCount > 0
-                ? 'Advance-paid orders awaiting manifest'
-                : 'All prepaid dispatch requests cleared'}
+                ? 'Confirmed prepaid orders awaiting manifest'
+                : 'All confirmed prepaid dispatches cleared'}
             </span>
           </div>
           <span className="dash-triage-cta">Inspect</span>
@@ -431,11 +491,11 @@ export function Dashboard() {
           <div className="dash-triage-main">
             <span className="dash-triage-kicker">
               <span className="dash-triage-dot red" />
-              Delivery Guard
+              Delivery guard
             </span>
             <div className="dash-triage-value-row">
               <span className="dash-triage-num">{ndrExceptions}</span>
-              <span className="dash-triage-title">NDR & RTO Alerts</span>
+              <span className="dash-triage-title">NDR & RTO alerts</span>
             </div>
             <span className="dash-triage-desc">
               Failed attempts & active reverse returns
@@ -514,11 +574,11 @@ export function Dashboard() {
       <section className="dash-card" aria-label="Fulfillment pipeline">
         <div className="dash-card-head">
           <div>
-            <h2 className="dash-card-title">Fulfillment Pipeline</h2>
-            <p className="dash-card-subtitle">Click any stage to open queue or inspect orders</p>
+            <h2 className="dash-card-title">Fulfillment pipeline</h2>
+            <p className="dash-card-subtitle">Select any stage to open its queue or inspect orders</p>
           </div>
           <Link to="/orders" className="dash-link-btn">
-            View all orders ↗
+            View all orders
           </Link>
         </div>
 
@@ -640,11 +700,11 @@ export function Dashboard() {
         <section className="dash-card" aria-label="Carrier status">
           <div className="dash-card-head">
             <div>
-              <h2 className="dash-card-title">Courier Partners</h2>
+              <h2 className="dash-card-title">Courier partners</h2>
               <p className="dash-card-subtitle">Live shipment distribution</p>
             </div>
             <Link to="/settings" className="dash-link-btn">
-              Routing Rules ↗
+              Routing rules
             </Link>
           </div>
 
@@ -759,11 +819,11 @@ export function Dashboard() {
         <section className="dash-card" aria-label="Payment and settlement summary">
           <div className="dash-card-head">
             <div>
-              <h2 className="dash-card-title">Payments & Settlements</h2>
+              <h2 className="dash-card-title">Payments & settlements</h2>
               <p className="dash-card-subtitle">Gateway breakdown and bank remittance</p>
             </div>
             <Link to="/remittance" className="dash-link-btn">
-              Remittances ↗
+              Remittances
             </Link>
           </div>
 
@@ -788,8 +848,8 @@ export function Dashboard() {
               </div>
               <div className="dash-recon-right">
                 <div className="dash-recon-amt">{formatMoney(recon?.delhiveryCod.totalAmount ?? 0, 'INR')}</div>
-                <Link to="/orders?gateway=cod" className="dash-link-btn" style={{ padding: '2px 0', fontSize: '12px' }}>
-                  Orders ↗
+                <Link to="/orders?gateway=cod" className="dash-link-btn">
+                  View orders
                 </Link>
               </div>
             </div>
@@ -806,8 +866,8 @@ export function Dashboard() {
               </div>
               <div className="dash-recon-right">
                 <div className="dash-recon-amt">{formatMoney(recon?.gokwikPrepaid.totalAmount ?? 0, 'INR')}</div>
-                <Link to="/orders?gateway=gokwik" className="dash-link-btn" style={{ padding: '2px 0', fontSize: '12px' }}>
-                  Orders ↗
+                <Link to="/orders?gateway=gokwik" className="dash-link-btn">
+                  View orders
                 </Link>
               </div>
             </div>
@@ -828,8 +888,8 @@ export function Dashboard() {
                 <div className="dash-recon-amt">
                   {formatMoney((recon?.phonepePrepaid.totalAmount ?? 0) + (recon?.manualPrepaid.totalAmount ?? 0), 'INR')}
                 </div>
-                <Link to="/orders?gateway=phonepe" className="dash-link-btn" style={{ padding: '2px 0', fontSize: '12px' }}>
-                  Orders ↗
+                <Link to="/orders?gateway=phonepe" className="dash-link-btn">
+                  View orders
                 </Link>
               </div>
             </div>
@@ -850,17 +910,17 @@ export function Dashboard() {
                   {latestSettlement.orderCount} orders, {latestSettlement.refundCount} refund
                 </div>
               </div>
-              <Button
+                <Button
                 className="button-secondary button-small"
                 onClick={() => setSettlementModalBatchId(latestSettlement.batchId)}
               >
-                Inspect Batch
+                Inspect batch
               </Button>
             </div>
           ) : (
             <div className="dash-routing-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>No gateway settlement batch synced yet.</span>
-              <Link to="/remittance" className="dash-link-btn">Open Remittances ↗</Link>
+              <Link to="/remittance" className="dash-link-btn">Open remittances</Link>
             </div>
           )}
         </section>
@@ -870,7 +930,7 @@ export function Dashboard() {
       <section className="dash-card" aria-label="Top shipping destinations">
         <div className="dash-card-head">
           <div>
-            <h2 className="dash-card-title">Top Shipping Destinations</h2>
+            <h2 className="dash-card-title">Top shipping destinations</h2>
             <p className="dash-card-subtitle">
               Origin hub: {stats?.delhiveryStatus?.originCity || 'Surat'}, {stats?.delhiveryStatus?.originState || 'Gujarat'} ({stats?.delhiveryStatus?.originPincode || '395002'})
             </p>
@@ -905,11 +965,11 @@ export function Dashboard() {
       <section className="dash-card" aria-label="Recent orders">
         <div className="dash-card-head">
           <div>
-            <h2 className="dash-card-title">Recent Orders</h2>
+            <h2 className="dash-card-title">Recent orders</h2>
             <p className="dash-card-subtitle">Latest {recentOrders.length} orders matching selected window</p>
           </div>
           <Link to="/orders" className="dash-link-btn">
-            View all orders ↗
+            View all orders
           </Link>
         </div>
 
@@ -1005,6 +1065,7 @@ export function Dashboard() {
           />
         )}
       </section>
+      </div>
 
       {/* ─── POP-UP 1: Dispatch & Operational Queue Modal ────────── */}
       {queueModal && (
@@ -1056,7 +1117,12 @@ export function Dashboard() {
                   {queueQuery.data!.map((order) => {
                     const isCod = order.paymentMethod === 'COD'
                     const needsDispatchAction = queueModal === 'dispatch' || queueModal === 'prepaid'
-                    const needsCodApprove = queueModal === 'new' && isCod && !order.shipment?.waybillNumber
+                    const needsOrderConfirm =
+                      queueModal === 'new' &&
+                      !isApprovedForDispatch(order) &&
+                      !isHighRtoCancel(order) &&
+                      !order.shipment?.waybillNumber
+                    const confirmedTagged = hasConfirmedTag(order.tags)
                     const isVelocity = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber)
 
                     return (
@@ -1071,6 +1137,11 @@ export function Dashboard() {
                               {order.shopifyOrderName}
                             </Link>
                             <StatusBadge status={order.status} />
+                            {confirmedTagged && (
+                              <span className="dash-badge green" title="Confirmed on Shopify (#CONFIRMED)">
+                                #CONFIRMED
+                              </span>
+                            )}
                             <span className={`dash-badge ${isCod ? 'amber' : 'blue'}`}>
                               {isCod ? 'COD' : 'Prepaid'} · {formatMoney(order.totalAmount, order.currency)}
                             </span>
@@ -1094,14 +1165,14 @@ export function Dashboard() {
                               Dispatch AWB
                             </Button>
                           )}
-                          {needsCodApprove && (
+                          {needsOrderConfirm && (
                             <Button
                               className="button-primary button-small"
                               loading={confirmingCodId === order.id}
                               disabled={confirmingCodId !== null && confirmingCodId !== order.id}
-                              onClick={() => handleConfirmCod(order.id)}
+                              onClick={() => handleConfirmCod(order.id, isCod)}
                             >
-                              Approve COD
+                              {isCod ? 'Confirm COD' : 'Confirm order'}
                             </Button>
                           )}
                           <Button
@@ -1131,7 +1202,7 @@ export function Dashboard() {
                   navigate(target)
                 }}
               >
-                Open Full Orders View ↗
+                Open full orders view
               </Button>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <Button
@@ -1148,7 +1219,7 @@ export function Dashboard() {
                     disabled={dispatchingOrderId !== null}
                     onClick={handleBulkDispatchModal}
                   >
-                    Dispatch All ({Math.min(50, queueQuery.data!.length)})
+                    Dispatch all ({Math.min(50, queueQuery.data!.length)})
                   </Button>
                 )}
               </div>
@@ -1200,13 +1271,13 @@ export function Dashboard() {
                 <>
                   <div className="dash-modal-summary-grid">
                     <div className="dash-modal-stat">
-                      <span>Net Bank Payout</span>
-                      <strong style={{ color: '#059669' }}>
+                      <span>Net bank payout</span>
+                      <strong className="tone-green">
                         {formatMoney(Number(batchDetailQuery.data.netAmount ?? 0), 'INR')}
                       </strong>
                     </div>
                     <div className="dash-modal-stat">
-                      <span>Gross Settled</span>
+                      <span>Gross settled</span>
                       <strong>{formatMoney(Number(batchDetailQuery.data.grossAmount ?? 0), 'INR')}</strong>
                     </div>
                     <div className="dash-modal-stat">
@@ -1219,7 +1290,7 @@ export function Dashboard() {
                       </strong>
                     </div>
                     <div className="dash-modal-stat">
-                      <span>Payout Date</span>
+                      <span>Payout date</span>
                       <strong>{formatDate(batchDetailQuery.data.settlementDate)}</strong>
                     </div>
                   </div>
@@ -1303,7 +1374,7 @@ export function Dashboard() {
                   navigate('/remittance')
                 }}
               >
-                Open Payments & Remittance ↗
+                Open payments & remittance
               </Button>
               <Button className="button-primary" onClick={() => setSettlementModalBatchId(null)}>
                 Close
@@ -1329,7 +1400,7 @@ export function Dashboard() {
                   <Icon name="tool" size={18} />
                 </div>
                 <div>
-                  <h3 id="dash-rate-modal-title" className="dash-modal-title">Delhivery Rate Estimator</h3>
+                  <h3 id="dash-rate-modal-title" className="dash-modal-title">Delhivery rate estimator</h3>
                   <p className="dash-modal-desc">
                     From Surat hub ({stats?.delhiveryStatus?.originPincode || '395002'}) · Surface ground matrix
                   </p>
@@ -1348,7 +1419,7 @@ export function Dashboard() {
             <div className="dash-modal-body">
               <div className="dash-calc-grid">
                 <div className="dash-calc-field">
-                  <label htmlFor="dash-calc-pincode">Destination Pincode</label>
+                  <label htmlFor="dash-calc-pincode">Destination pincode</label>
                   <input
                     id="dash-calc-pincode"
                     type="text"
@@ -1370,7 +1441,7 @@ export function Dashboard() {
                   />
                 </div>
                 <div className="dash-calc-field">
-                  <label htmlFor="dash-calc-mode">Payment Mode</label>
+                  <label htmlFor="dash-calc-mode">Payment mode</label>
                   <select
                     id="dash-calc-mode"
                     value={calcMode}
@@ -1407,14 +1478,14 @@ export function Dashboard() {
                   navigate('/tools')
                 }}
               >
-                Full Rate & Serviceability ↗
+                Full rate & serviceability
               </Button>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <Button className="button-secondary" onClick={() => setRateModalOpen(false)}>
                   Close
                 </Button>
                 <Button className="button-primary" loading={calcLoading} onClick={handleEstimate}>
-                  Calculate Freight
+                  Calculate freight
                 </Button>
               </div>
             </div>

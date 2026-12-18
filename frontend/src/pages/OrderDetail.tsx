@@ -6,6 +6,7 @@ import {
   apiError,
   getOrder,
   getPayment,
+  confirmOrder,
   confirmCodOrder,
   cancelOrder,
   deleteOrder,
@@ -27,7 +28,7 @@ import {
   type SkuListingOption,
 } from '../api'
 import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../lib'
-import { classifyOrderTab, isCodConfirmed, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import { Button, ButtonGroup, CopyableBadge, EmptyState, ErrorBox, FormField, Icon, InfoCard, LoadingState, PageIntro, Panel, PanelHeading, StatCard, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderNextStep } from '../components/OrderNextStep'
 import { OrderMoneyCard } from '../components/OrderMoneyCard'
@@ -36,6 +37,7 @@ import { OrderTrackingHistory } from '../components/OrderTrackingHistory'
 import { OrderActivityFeed } from '../components/OrderActivityFeed'
 import { OrderPaymentEvidence } from '../components/OrderPaymentEvidence'
 import { OrderPickupStatus } from '../components/OrderPickupStatus'
+import { OrderOmsGuru } from '../components/OrderOmsGuru'
 import { PickupActionButtons } from '../components/PickupActionModal'
 import { RefundDetailsCard } from '../components/RefundDetailsCard'
 import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../order-workspace'
@@ -275,7 +277,7 @@ export function OrderDetail() {
   }, [moreOpen, isCancelling, isDeleting, isSubmittingNdr, isSendingWhatsApp, action.isPending, updateCourierMutation.isPending])
 
   useEffect(() => {
-    if (!showCancelModal && !showDeleteModal && !showNdrModal && !showWhatsAppModal && !showCarrierModal && !showSwitchCourierModal) return
+    if (!showCancelModal && !showDeleteModal && !showNdrModal && !showWhatsAppModal && !showCarrierModal && !showSwitchCourierModal && !showExchangeModal) return
     const previous = document.activeElement as HTMLElement | null
     const dialog = document.querySelector<HTMLElement>('.shopify-order-page .modal-card')
     const controls = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]') || [])
@@ -283,14 +285,16 @@ export function OrderDetail() {
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return
       const items = controls()
+      if (!items.length) return
       const first = items[0]
       const last = items[items.length - 1]
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+      const outside = !dialog?.contains(document.activeElement)
+      if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first?.focus() }
     }
     dialog?.addEventListener('keydown', trap)
     return () => { dialog?.removeEventListener('keydown', trap); previous?.focus() }
-  }, [showCancelModal, showDeleteModal, showNdrModal, showWhatsAppModal, showCarrierModal, showSwitchCourierModal])
+  }, [showCancelModal, showDeleteModal, showNdrModal, showWhatsAppModal, showCarrierModal, showSwitchCourierModal, showExchangeModal])
 
   useEffect(() => {
     if (!moreOpen) return
@@ -346,6 +350,8 @@ export function OrderDetail() {
 
   const isPrepaid = isPrepaidOrder(order)
   const isCodConf = isCodConfirmed(order)
+  const isConfirmedForDispatch = isApprovedForDispatch(order)
+  const hasConfirmedTagPill = hasConfirmedTag(order.tags)
   // Prepaid orders carry no COD return risk, so an unscored prepaid order is Low, not Medium
   const rtoLevel = order.rtoRiskLevel || (order.paymentMethod !== 'COD' ? 'LOW' : 'MEDIUM')
   const isDispatchNeeded = classifyOrderTab(order) === 'dispatch'
@@ -357,12 +363,12 @@ export function OrderDetail() {
     (order.shipment?.trackingStatus && /fail|attempt|undeliver|rto|return/i.test(order.shipment.trackingStatus))
   )
 
-  // Single order COD confirmation handler
+  // Single order confirmation handler (Prepaid -> /confirm + #CONFIRMED; COD -> /confirm-cod + #CONFIRMED)
   const handleConfirmCod = async () => {
     if (!order) return
     setIsConfirmingCod(true)
     try {
-      const res = await confirmCodOrder(order.id)
+      const res = isPrepaid ? await confirmOrder(order.id) : await confirmCodOrder(order.id)
       toast.toast('success', res.message || 'Order confirmed and ready for dispatch!')
       await queryClient.invalidateQueries({ queryKey: ['order', id] })
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
@@ -771,6 +777,11 @@ export function OrderDetail() {
                 <a role="menuitem" href={carrierTrackingUrl(order.shipment?.courier, order.shipment!.waybillNumber!)} target="_blank" rel="noreferrer" onClick={closeMore}>Track shipment</a>
               )}
               <div className="shopify-more-label">Order</div>
+              {!isConfirmedForDispatch && !isHighRtoCancel(order) && !hasWaybill && ['NEW', 'DISPATCH_PENDING'].includes(order.status) && (
+                <button type="button" role="menuitem" disabled={isConfirmingCod} onClick={() => { closeMore(); handleConfirmCod() }}>
+                  {isPrepaid ? 'Confirm order (#CONFIRMED)' : 'Confirm COD'}
+                </button>
+              )}
               {hasCustomerDelivery(order) && !(order.returns || []).some((r) => !['REFUNDED', 'CANCELLED'].includes(r.returnStatus)) && (
                 <button type="button" role="menuitem" onClick={() => { closeMore(); setShowExchangeModal(true) }}>Exchange order</button>
               )}
@@ -824,10 +835,13 @@ export function OrderDetail() {
       <span className="shopify-pill-cluster">
         <span className={`shopify-pill ${paymentPill.tone}`}>{paymentPill.label}</span>
         <span className={`shopify-pill ${fulfillmentPill.tone}`}>{fulfillmentPill.label}</span>
+        {hasConfirmedTagPill && (
+          <span className="shopify-pill shopify-pill-paid" title="Manually confirmed (#CONFIRMED tag on Shopify)">#CONFIRMED</span>
+        )}
         <span className="shopify-order-stage" title={stageTab?.hint}>{stageTab?.label || labelize(order.status)}</span>
         {(order.tags?.includes('EXCHANGE_FORWARD') || order.shopifyOrderName.includes('-EX-FWD')) && (
-          <span className="shopify-pill" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)', borderColor: 'var(--tone-purple-border)' }}>
-            Exchange Replacement
+          <span className="shopify-pill shopify-pill-progress">
+            Exchange replacement
           </span>
         )}
         {order.hasUrgentSupport && (
@@ -982,120 +996,70 @@ export function OrderDetail() {
               <ErrorBox compact message={apiError(paymentQuery.error)} />
             ) : (
               <div className="payment-detail">
-                {/* ─── GoKwik / Easebuzz Aggregated Partner Payment Card ─── */}
+                {/* ─── GoKwik / Easebuzz Aggregated Partner Payment Card (2 boxes max, flat rows) ─── */}
                 {(order.paymentAggregator === 'GoKwik' ||
                   (order.paymentGateway || '').toLowerCase().includes('kwik') ||
                   order.paymentProvider) && (
-                  <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-lg)', padding: '14px', marginBottom: '14px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '6px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 650, color: 'var(--ink)' }}>
-                        Payment Routing & Partner Settlement
-                      </span>
+                  <div className="payment-routing-box">
+                    <div className="payment-routing-head">
+                      <span>Payment routing & partner settlement</span>
                       <span className={`verified-badge ${order.paymentVerified ? 'verified' : 'unverified'}`}>
-                        {order.paymentVerified ? 'Captured & Verified' : 'Verification Pending'}
+                        {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
                       </span>
                     </div>
 
-                    {/* Flow Banner */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginBottom: '12px', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <img src="/logos/gokwik-mark.png" alt="GoKwik" style={{ height: '20px', objectFit: 'contain' }} />
+                    <div className="payment-routing-flow">
+                      <div className="payment-routing-partner">
+                        <img src="/logos/gokwik-mark.png" alt="GoKwik" />
                         <div>
-                          <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--tone-info-fg)' }}>GoKwik Checkout</div>
-                          <div style={{ fontSize: '12px', color: 'var(--muted)' }}>Order & 1-Click Aggregator</div>
+                          <strong>GoKwik Checkout</strong>
+                          <span>Order & 1-click aggregator</span>
                         </div>
                       </div>
-                      <span style={{ color: 'var(--muted-light)', fontSize: '13px', fontWeight: 700 }} aria-hidden="true">→</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <img src="/logos/easebuzz.png" alt="Easebuzz" style={{ height: '18px', objectFit: 'contain' }} />
+                      <Icon name="arrow" size={14} />
+                      <div className="payment-routing-partner">
+                        <img src="/logos/easebuzz.png" alt="Easebuzz" />
                         <div>
-                          <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink)' }}>
-                            {order.paymentProvider || 'Easebuzz'}
-                          </div>
-                          <div style={{ fontSize: '12px', color: 'var(--tone-success-fg)', fontWeight: 600 }}>Acquiring Payment Partner</div>
+                          <strong>{order.paymentProvider || 'Easebuzz'}</strong>
+                          <span className="is-success">Acquiring payment partner</span>
                         </div>
                       </div>
                     </div>
 
-                    {/* IDs Grid */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+                    <dl className="payment-routing-facts">
                       {order.paymentProviderPaymentId && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
-                          <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Easebuzz Payment ID</span>
-                          <div
-                            className="waybill-chip"
-                            onClick={() => {
-                              navigator.clipboard.writeText(order.paymentProviderPaymentId || '')
-                              toast.toast('success', 'Easebuzz Payment ID copied!')
-                            }}
-                            style={{ marginTop: '2px', cursor: 'pointer' }}
-                            title="Click to copy Easebuzz ID"
-                          >
-                            <span className="mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink)' }}>
-                              {order.paymentProviderPaymentId}
-                            </span>
-                            <Icon name="copy" size={11} />
-                          </div>
+                        <div>
+                          <dt>Easebuzz payment ID</dt>
+                          <dd>
+                            <CopyableBadge text={order.paymentProviderPaymentId} monospace />
+                          </dd>
                         </div>
                       )}
                       {order.gokwikPaymentId && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
-                          <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>GoKwik Payment ID</span>
-                          <div
-                            className="waybill-chip"
-                            onClick={() => {
-                              navigator.clipboard.writeText(order.gokwikPaymentId || '')
-                              toast.toast('success', 'GoKwik Payment ID copied!')
-                            }}
-                            style={{ marginTop: '2px', cursor: 'pointer' }}
-                            title="Click to copy GoKwik ID"
-                          >
-                            <span className="mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--tone-info-fg)' }}>
-                              {order.gokwikPaymentId}
-                            </span>
-                            <Icon name="copy" size={11} />
-                          </div>
+                        <div>
+                          <dt>GoKwik payment ID</dt>
+                          <dd>
+                            <CopyableBadge text={order.gokwikPaymentId} monospace />
+                          </dd>
                         </div>
                       )}
                       {order.paymentReference && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
-                          <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Customer checkout reference</span>
-                          <div
-                            className="waybill-chip"
-                            onClick={() => {
-                              navigator.clipboard.writeText(order.paymentReference || '')
-                              toast.toast('success', 'Bank UTR copied!')
-                            }}
-                            style={{ marginTop: '2px', cursor: 'pointer' }}
-                            title="Click to copy Bank UTR"
-                          >
-                            <span className="mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--tone-success-fg)' }}>
-                              {order.paymentReference}
-                            </span>
-                            <Icon name="copy" size={11} />
-                          </div>
+                        <div>
+                          <dt>Customer checkout reference</dt>
+                          <dd>
+                            <CopyableBadge text={order.paymentReference} monospace />
+                          </dd>
                         </div>
                       )}
                       {order.paymentAuthorizationKey && (
-                        <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '7px 9px' }}>
-                          <span className="detail-label" style={{ fontSize: '12px', color: 'var(--muted)' }}>Authorization Key</span>
-                          <div
-                            className="waybill-chip"
-                            onClick={() => {
-                              navigator.clipboard.writeText(order.paymentAuthorizationKey || '')
-                              toast.toast('success', 'Auth Key copied!')
-                            }}
-                            style={{ marginTop: '2px', cursor: 'pointer' }}
-                            title="Click to copy Auth Key"
-                          >
-                            <span className="mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink-secondary)' }}>
-                              {order.paymentAuthorizationKey}
-                            </span>
-                            <Icon name="copy" size={11} />
-                          </div>
+                        <div>
+                          <dt>Authorization key</dt>
+                          <dd>
+                            <CopyableBadge text={order.paymentAuthorizationKey} monospace />
+                          </dd>
                         </div>
                       )}
-                    </div>
+                    </dl>
                   </div>
                 )}
 
@@ -1233,8 +1197,8 @@ export function OrderDetail() {
             title={
               isVelocityCourier(order.shipment?.courier, order.shipment?.waybillNumber) ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '22px', height: '22px', borderRadius: 'var(--radius-sm)', background: 'var(--purple)', color: '#ffffff', fontSize: '12px', fontWeight: 900 }}>⚡</span>
-                  <span style={{ fontWeight: 700 }}>Velocity Aggregator Logistics</span>
+                  <img src="/logos/velocity.svg" alt="Velocity" style={{ height: '14px', objectFit: 'contain' }} />
+                  <span>Velocity Aggregator Logistics</span>
                 </span>
               ) : order.shipment?.courier?.toLowerCase() === 'delhivery' ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
@@ -1552,11 +1516,11 @@ export function OrderDetail() {
             </>
           ) : (
             <EmptyState
-              title={order.fulfillmentStatus === 'fulfilled' ? 'Fulfilled on Shopify' : 'Shipment not created'}
+              title={order.fulfillmentStatus === 'fulfilled' ? 'Fulfilled externally' : 'Shipment not created'}
               description={
                 order.fulfillmentStatus === 'fulfilled'
-                  ? 'This order has a fulfillment record on Shopify. Click "Sync Shopify" or dispatch with Delhivery to sync waybill tracking.'
-                  : 'Click "Dispatch with Delhivery" to generate waybill and assign shipment.'
+                  ? 'This order has an external fulfillment record. Click "Get External AWB" to reconcile OMS Guru, Velocity, or Shopify tracking.'
+                  : 'Click "Get External AWB" to check OMS Guru, Velocity, Shopify, and Delhivery ONE, or dispatch this order.'
               }
               icon="route"
             />
@@ -1564,6 +1528,7 @@ export function OrderDetail() {
         </Panel>
 
         <OrderPickupStatus order={order} />
+        <OrderOmsGuru order={order} id="order-omsguru-shipment" />
         {/* ─── Carrier Tracking Timeline ────────────────────────── */}
         <Panel>
           <PanelHeading title="Tracking history" />
@@ -1603,61 +1568,70 @@ export function OrderDetail() {
                 </span>
               }
             />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+            <div className="rto-assessment-body">
+              <div className="rto-assessment-summary">
+                <div className="rto-assessment-head">
                   <span className="detail-label">Delivery track record</span>
-                  <span style={{ fontSize: '12px', fontWeight: 800, color: (order.deliverOrderCount || 0) >= 2 ? 'var(--tone-success-fg)' : 'var(--tone-warning-fg)' }}>
-                    {order.deliverOrderCount ?? 0} Prior Deliveries
+                  <span className={(order.deliverOrderCount || 0) >= 2 ? 'tone-ok' : 'tone-warn'}>
+                    {order.deliverOrderCount ?? 0} prior deliveries
                   </span>
                 </div>
-                <p style={{ margin: 0, fontSize: '12px', color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+                <p>
                   {order.rtoRiskReason ||
                     (order.paymentMethod !== 'COD'
-                      ? 'Prepaid order captured upfront · Zero RTO risk'
+                      ? hasConfirmedTagPill
+                        ? 'Prepaid order verified & manually confirmed (#CONFIRMED)'
+                        : 'Prepaid order captured upfront · awaiting manual #CONFIRMED tag'
                       : isCodConf
-                      ? 'Customer purchase intent verified via WhatsApp COD confirmation'
+                      ? 'Customer purchase intent verified via WhatsApp / manual confirmation'
                       : 'Awaiting customer COD confirmation before dispatch')}
                 </p>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '8px 10px' }}>
-                  <span className="detail-label">Payment Mode</span>
-                  <strong style={{ fontSize: '12px', color: 'var(--ink)' }}>{order.paymentMethod || 'Prepaid'}</strong>
+              <dl className="rto-assessment-facts">
+                <div>
+                  <dt>Payment mode</dt>
+                  <dd>{order.paymentMethod || 'Prepaid'}</dd>
                 </div>
-                <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 'var(--radius-sm)', padding: '8px 10px' }}>
-                  <span className="detail-label">COD Confirmation</span>
-                  <strong style={{ fontSize: '12px', color: isCodConf ? 'var(--tone-success-fg)' : 'var(--muted)' }}>
-                    {isCodConf ? '✓ Confirmed' : order.paymentMethod === 'COD' ? 'Pending' : 'N/A (Prepaid)'}
-                  </strong>
+                <div>
+                  <dt>Dispatch confirmation</dt>
+                  <dd className={isConfirmedForDispatch ? 'tone-ok' : 'tone-warn'}>
+                    {hasConfirmedTagPill
+                      ? '#CONFIRMED'
+                      : isConfirmedForDispatch
+                      ? 'Confirmed'
+                      : order.paymentMethod === 'COD'
+                      ? 'Pending COD approval'
+                      : 'Pending #CONFIRMED'}
+                  </dd>
                 </div>
-              </div>
+              </dl>
             </div>
           </Panel>
 
           {/* ─── UI UX Max Pro: Shopify Order Tags & Channel Sync ─── */}
           <Panel>
             <PanelHeading
-              eyebrow="Shopify Store Metadata"
-              title="Order Tags & Channel Sync"
+              eyebrow="Shopify store metadata"
+              title="Order tags & channel sync"
               action={
                 <span className="shopify-channel-pill">
-                  <Icon name="tag" size={11} /> Shopify Synced
+                  <Icon name="tag" size={11} /> Shopify synced
                 </span>
               }
             />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
                 <span className="detail-label" style={{ marginBottom: '6px', display: 'block' }}>
-                  Store Tags (Payment & Automation)
+                  Store tags (payment & automation)
                 </span>
                 {order.tags ? (
                   <div className="shopify-tags-list">
                     {order.tags.split(',').map((t) => t.trim()).filter(Boolean).map((tag, index) => {
                       const lower = tag.toLowerCase()
                       let modifier = 'tag-default'
-                      if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
+                      if (lower === '#confirmed') modifier = 'tag-confirmed'
+                      else if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
                       else if (lower.includes('rebilled')) modifier = 'tag-rebilled'
                       else if (lower.includes('gokwik') || lower.includes('kwik')) modifier = 'tag-gokwik'
                       else if (lower.includes('prepaid')) modifier = 'tag-prepaid'
@@ -1679,6 +1653,8 @@ export function OrderDetail() {
               </div>
             </div>
           </Panel>
+
+          <OrderOmsGuru order={order} id="order-omsguru-details" />
 
           {/* ─── Financials & 3-Way Money Reconciliation ─────────── */}
 
@@ -2015,7 +1991,7 @@ export function OrderDetail() {
                     onChange={() => setNdrActionType('RE-ATTEMPT')}
                     style={{ marginRight: '8px' }}
                   />
-                  <strong>🔄 Re-attempt Delivery</strong>
+                  <strong>Re-attempt Delivery</strong>
                   <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
                     Request courier to re-attempt delivery tomorrow & notify customer via WhatsApp.
                   </p>
@@ -2040,7 +2016,7 @@ export function OrderDetail() {
                     onChange={() => setNdrActionType('RTO')}
                     style={{ marginRight: '8px' }}
                   />
-                  <strong>↩️ Return to Origin (RTO)</strong>
+                  <strong>Return to Origin (RTO)</strong>
                   <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
                     Package will be returned to our Surat warehouse. (Prepaid orders get auto-refunded upon warehouse delivery).
                   </p>
@@ -2087,8 +2063,8 @@ export function OrderDetail() {
               {isSubmittingNdr
                 ? 'Submitting Action…'
                 : ndrActionType === 'RE-ATTEMPT'
-                ? '🔄 Schedule Courier Re-Attempt'
-                : '↩️ Mark Return to Origin (RTO)'}
+                ? 'Schedule Courier Re-Attempt'
+                : 'Mark Return to Origin (RTO)'}
             </button>
           </div>
         </div>
@@ -2160,7 +2136,7 @@ export function OrderDetail() {
             ) : (
               <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary)' }}>
                 <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: '4px' }}>
-                  ℹ️ Template Preview
+                  Template Preview
                 </strong>
                 {whatsAppTrigger === 'COD_CONFIRMATION' && (
                   <div>
@@ -2407,11 +2383,11 @@ export function OrderDetail() {
               />
             </FormField>
 
-            <div style={{ background: 'var(--line-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary, #64748b)' }}>
+            <div style={{ background: 'var(--line-subtle)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px', color: 'var(--ink-secondary)' }}>
               {switchCourierName.toLowerCase().includes('velocity') ? (
-                <span>⚡ Switching to <strong>Velocity</strong> automatically links tracking at <code>velocityshipping.in</code>, clears any Delhivery manifest errors, and connects live financial reconciliation.</span>
+                <span>Switching to <strong>Velocity</strong> automatically links tracking at <code>velocityshipping.in</code>, clears any Delhivery manifest errors, and connects live financial reconciliation.</span>
               ) : (
-                <span>📦 Updating courier will refresh live tracking links and update customer notifications.</span>
+                <span>Updating courier will refresh live tracking links and update customer notifications.</span>
               )}
             </div>
           </div>
@@ -3393,6 +3369,15 @@ function ExchangeModal({
 
   useEffect(() => {
     if (!isOpen) return
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose()
+    }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  }, [isOpen, submitting, onClose])
+
+  useEffect(() => {
+    if (!isOpen) return
     let cancelled = false
     setLoadingOptions(true)
     api.get(`/api/orders/${order.id}/exchange-options`)
@@ -3507,7 +3492,7 @@ function ExchangeModal({
       <div className="modal-card" role="dialog" aria-modal="true" aria-label={isSkuExchange ? 'Create SKU Exchange' : 'Create Size Exchange'} onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
         <div className="modal-header">
           <div className="modal-header-left">
-            <div className="modal-icon-badge" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)' }}>
+            <div className="modal-icon-badge info">
               <Icon name="refresh" size={20} />
             </div>
             <div>
@@ -3526,44 +3511,22 @@ function ExchangeModal({
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Exchange Mode Switcher */}
-          <div style={{ display: 'flex', gap: '6px', padding: '4px', background: 'var(--surface-elevated)', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)' }}>
+          <div className="exchange-mode-tabs" role="group" aria-label="Exchange mode">
             <button
               type="button"
+              aria-pressed={exchangeType === 'SIZE'}
+              className={`exchange-mode-tab ${exchangeType === 'SIZE' ? 'is-active' : ''}`}
               onClick={() => setExchangeType('SIZE')}
-              style={{
-                flex: 1,
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-sm)',
-                border: 'none',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                background: exchangeType === 'SIZE' ? 'var(--panel)' : 'transparent',
-                color: exchangeType === 'SIZE' ? 'var(--tone-purple-fg)' : 'var(--muted)',
-                boxShadow: exchangeType === 'SIZE' ? 'var(--shadow-xs)' : 'none',
-                transition: 'all 0.15s ease',
-              }}
             >
-              1. Size Exchange (Same Product)
+              Size exchange (same product)
             </button>
             <button
               type="button"
+              aria-pressed={exchangeType === 'SKU'}
+              className={`exchange-mode-tab ${exchangeType === 'SKU' ? 'is-active' : ''}`}
               onClick={() => setExchangeType('SKU')}
-              style={{
-                flex: 1,
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-sm)',
-                border: 'none',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                background: exchangeType === 'SKU' ? 'var(--panel)' : 'transparent',
-                color: exchangeType === 'SKU' ? 'var(--tone-purple-fg)' : 'var(--muted)',
-                boxShadow: exchangeType === 'SKU' ? 'var(--shadow-xs)' : 'none',
-                transition: 'all 0.15s ease',
-              }}
             >
-              2. SKU / Product Change
+              SKU / product change
             </button>
           </div>
 
@@ -3614,8 +3577,7 @@ function ExchangeModal({
                           padding: '6px 14px',
                           fontSize: '13px',
                           fontWeight: 600,
-                          ...(isSelected ? { background: 'var(--purple)', borderColor: 'var(--purple)' } : {}),
-                          ...(isCurrent ? { opacity: 0.6 } : {})
+                          ...(isCurrent && !isSelected ? { opacity: 0.65 } : {})
                         }}
                         title={isCurrent ? 'Current size on order' : `Switch to size ${v.title}`}
                       >
@@ -3632,19 +3594,10 @@ function ExchangeModal({
           {exchangeType === 'SKU' && (
             <FormField label="Replacement SKU / Product (Search Listings)">
               {selectedSkuOption ? (
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  background: 'var(--tone-purple-bg)',
-                  border: '1px solid var(--tone-purple-border)',
-                  borderRadius: 'var(--radius-md)',
-                  gap: '12px'
-                }}>
+                <div className="exchange-selected-sku">
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span className="mono" style={{ background: 'var(--purple)', color: '#ffffff', padding: '2px 8px', borderRadius: 'var(--radius-sm)', fontSize: '12px', fontWeight: 700 }}>
+                      <span className="mono exchange-sku-chip">
                         {selectedSkuOption.sku}
                       </span>
                       {selectedSkuOption.price ? (
@@ -3671,12 +3624,11 @@ function ExchangeModal({
                   </div>
                   <button
                     type="button"
-                    className="button button-secondary"
+                    className="button button-secondary button-small"
                     onClick={() => {
                       setSelectedSkuOption(null)
                       setSkuQuery('')
                     }}
-                    style={{ fontSize: '12px', padding: '4px 10px', height: 'auto', flexShrink: 0 }}
                   >
                     Change SKU
                   </button>
@@ -3701,7 +3653,7 @@ function ExchangeModal({
                       autoComplete="off"
                     />
                     {loadingSkus && (
-                      <div style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--tone-purple-fg)', fontSize: '12px', pointerEvents: 'none' }}>
+                      <div style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--tone-info-fg)', fontSize: '12px', pointerEvents: 'none' }}>
                         <span className="spin" style={{ display: 'inline-flex' }}>
                           <Icon name="refresh" size={14} />
                         </span>
@@ -3710,20 +3662,7 @@ function ExchangeModal({
                   </div>
 
                   {showDropdown && (
-                    <div style={{
-                      position: 'absolute',
-                      top: '100%',
-                      left: 0,
-                      right: 0,
-                      zIndex: 50,
-                      background: 'var(--panel)',
-                      borderRadius: 'var(--radius-md)',
-                      border: '1px solid var(--border-strong)',
-                      boxShadow: 'var(--shadow-lg)',
-                      maxHeight: '260px',
-                      overflowY: 'auto',
-                      marginTop: '4px',
-                    }}>
+                    <div className="exchange-sku-dropdown">
                       {skuResults.length === 0 ? (
                         <div style={{ padding: '12px 14px', fontSize: '13px', color: 'var(--muted)', textAlign: 'center' }}>
                           {loadingSkus ? 'Searching product listings…' : skuQuery.trim().length < 2 ? 'Type at least 2 characters…' : 'No matching SKUs found in listings.'}
@@ -3733,33 +3672,15 @@ function ExchangeModal({
                           <button
                             type="button"
                             key={`${item.variantId || ''}-${item.sku}`}
+                            className="exchange-sku-option"
                             onClick={() => {
                               setSelectedSkuOption(item)
                               setShowDropdown(false)
                             }}
-                            style={{
-                              width: '100%',
-                              textAlign: 'left',
-                              background: 'var(--panel)',
-                              border: 'none',
-                              padding: '9px 12px',
-                              cursor: 'pointer',
-                              borderBottom: '1px solid var(--line)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '8px',
-                              transition: 'background 0.1s ease',
-                              fontFamily: 'inherit',
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-elevated)')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--panel)')}
-                            onFocus={(e) => (e.currentTarget.style.background = 'var(--surface-elevated)')}
-                            onBlur={(e) => (e.currentTarget.style.background = 'var(--panel)')}
                           >
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span className="mono" style={{ background: 'var(--tone-purple-bg)', color: 'var(--tone-purple-fg)', padding: '1px 6px', borderRadius: 'var(--radius-sm)', fontSize: '12px', fontWeight: 700 }}>
+                                <span className="mono exchange-sku-chip-subtle">
                                   {item.sku}
                                 </span>
                                 {item.variantTitle && item.variantTitle !== 'Default Title' && (

@@ -217,14 +217,14 @@ def run():
 
                 # 1. Verify header, actual prepaid unshipped count (2, NOT 345), and Period filter
                 expect(page.get_by_role("heading", name="Good evening, Pawan.") if "evening" in page.content() else page.locator(".dash-title")).to_be_visible()
-                expect(page.locator(".dash-triage-card").nth(1)).to_contain_text("2Prepaid Unshipped")
+                expect(page.locator(".dash-triage-card").nth(1)).to_contain_text("2Prepaid unshipped")
                 expect(page.locator("body")).not_to_contain_text("345 Prepaid")
                 page.screenshot(path=str(artifacts / "01-dashboard-light.png"), full_page=True)
 
                 # Switch to Today period tab and verify dynamic update
                 page.get_by_role("tab", name="Today").click()
                 expect(page.locator(".dash-meta-line")).to_contain_text("14 orders (today)")
-                page.get_by_role("tab", name="All Time").click()
+                page.get_by_role("tab", name="All time").click()
 
                 # 2. Click Manifest Pending -> Dispatch Queue Pop-up opens & dispatches inside modal
                 page.locator(".dash-triage-card").nth(0).click()
@@ -237,7 +237,7 @@ def run():
                 expect(page.get_by_role("dialog")).to_have_count(0)
 
                 # 3. Click Inspect Batch -> Easebuzz Settlement Pop-up opens
-                page.get_by_role("button", name="Inspect Batch").click()
+                page.get_by_role("button", name="Inspect batch").click()
                 expect(page.get_by_role("dialog")).to_be_visible()
                 expect(page.get_by_role("dialog")).to_contain_text("HDFCH01411242767")
                 expect(page.get_by_role("dialog")).to_contain_text("#26YOU7090")
@@ -245,9 +245,9 @@ def run():
                 page.get_by_role("button", name="Close", exact=True).click()
 
                 # 4. Click Rate Calc -> Rate Estimator Pop-up opens & calculates
-                page.get_by_role("button", name="Rate Calc", exact=True).click()
+                page.get_by_role("button", name="Rate calculator", exact=True).click()
                 expect(page.get_by_role("dialog")).to_be_visible()
-                page.get_by_role("button", name="Calculate Freight").click()
+                page.get_by_role("button", name="Calculate freight").click()
                 expect(page.get_by_role("dialog")).to_contain_text("88.50")
                 page.screenshot(path=str(artifacts / "04-rate-popup.png"))
                 page.keyboard.press("Escape")

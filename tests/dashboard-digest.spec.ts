@@ -22,15 +22,24 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
     expect(dashboardPeriodRange('all', utcEveningIstNextMorning)).toEqual({});
   });
 
-  it('counts only unshipped approved prepaid orders in the dispatch queue rather than all historical prepaid orders', () => {
+  it('counts only unshipped #CONFIRMED prepaid and confirmed COD orders in the dispatch queue', () => {
     const orders = [
       {
         status: 'DELIVERED',
         paymentMethod: 'GoKwik',
         paymentGateway: 'gokwik',
         financialStatus: 'paid',
-        tags: 'prepaid',
+        tags: 'prepaid, #CONFIRMED',
         shipment: { status: 'DELIVERED', waybillNumber: 'AWB100' },
+        returns: [],
+      },
+      {
+        status: 'NEW',
+        paymentMethod: 'PREPAID',
+        paymentGateway: 'gokwik',
+        financialStatus: 'paid',
+        tags: 'prepaid',
+        shipment: null,
         returns: [],
       },
       {
@@ -38,7 +47,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
         paymentMethod: 'PREPAID',
         paymentGateway: 'gokwik',
         financialStatus: 'paid',
-        tags: '',
+        tags: '#CONFIRMED',
         shipment: null,
         returns: [],
       },
@@ -58,6 +67,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
       (o) => classifyOrderTab(o) === 'dispatch' && isPrepaidOrder(o)
     ).length;
 
+    expect(classifyOrderTab(orders[1])).toBe('new');
     expect(readyToDispatch).toBe(2);
     expect(prepaidPendingDispatchCount).toBe(1);
   });

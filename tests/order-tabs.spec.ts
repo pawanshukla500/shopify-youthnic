@@ -82,9 +82,12 @@ describe('classifyOrderTab — Delhivery live tracking and Shopify tags', () => 
     expect(classifyOrderTab(order({ tags: 'GoKwik, COD', status: 'DISPATCH_PENDING' }))).toBe('new');
   });
 
-  it('puts prepaid and COD_CONFIRMED orders with no label in Ready to Dispatch', () => {
+  it('keeps unconfirmed prepaid and COD orders in New Order and puts #CONFIRMED / COD_CONFIRMED orders in Ready to Dispatch', () => {
     expect(
       classifyOrderTab(order({ paymentMethod: 'Pre-paid', tags: 'Prepaid, UPI', financialStatus: 'paid' }))
+    ).toBe('new');
+    expect(
+      classifyOrderTab(order({ paymentMethod: 'Pre-paid', tags: 'Prepaid, UPI, #CONFIRMED', financialStatus: 'paid' }))
     ).toBe('dispatch');
     expect(
       classifyOrderTab(order({ tags: 'COD, COD_CONFIRMED', status: 'NEW' }))
@@ -312,8 +315,8 @@ describe('classifyOrderTab — Delhivery live tracking and Shopify tags', () => 
     ).toBe('transit');
   });
 
-  it('keeps an unconfirmed prepaid block-tag order out of Cancel and a shipped one in transit', () => {
-    // #26YOU5835 — prepaid, payment captured, not confirmed as a cancel, still pending AWB.
+  it('keeps an unconfirmed prepaid block-tag order in New (never Cancel), moves #CONFIRMED to Dispatch, and shipped to Transit', () => {
+    // #26YOU5835 — prepaid, payment captured, not confirmed yet, still pending review/AWB.
     expect(
       classifyOrderTab(
         order({
@@ -322,6 +325,19 @@ describe('classifyOrderTab — Delhivery live tracking and Shopify tags', () => 
           paymentGateway: 'GoKwik via Easebuzz',
           financialStatus: 'paid',
           tags: 'GoKwik, Prepaid, Pending AWB, Gokwik_cod_blocking',
+          shipment: null,
+        })
+      )
+    ).toBe('new');
+
+    expect(
+      classifyOrderTab(
+        order({
+          status: 'DISPATCH_PENDING',
+          paymentMethod: 'Pre-paid',
+          paymentGateway: 'GoKwik via Easebuzz',
+          financialStatus: 'paid',
+          tags: 'GoKwik, Prepaid, Pending AWB, Gokwik_cod_blocking, #CONFIRMED',
           shipment: null,
         })
       )

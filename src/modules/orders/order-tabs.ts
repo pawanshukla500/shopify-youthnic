@@ -4,12 +4,13 @@
  * The eight queues follow warehouse reality, not the raw order.status column.
  * Delhivery's live tracking text (written by the tracking poll / scan webhook)
  * decides whether a labelled parcel is still at the seller or already moving.
- * Shopify tags decide whether a COD order is approved (Low RTO / COD_CONFIRMED)
- * or cancelled (COD_CANCELLED / High RTO) before it ever reaches the courier.
+ * Shopify tags decide whether an order is approved for dispatch (#CONFIRMED for
+ * prepaid, Low RTO / COD_CONFIRMED / #CONFIRMED for COD) or cancelled
+ * (COD_CANCELLED / High RTO) before it ever reaches the courier.
  *
  *   all        every received order
- *   new        received, not approved, not shipped
- *   dispatch   prepaid or COD_CONFIRMED, no label, no Delhivery update
+ *   new        received, not approved (#CONFIRMED / COD_CONFIRMED), not shipped
+ *   dispatch   confirmed prepaid (#CONFIRMED) or COD_CONFIRMED, no label, no courier update
  *   ready      label generated, still under pickup (not picked from the seller)
  *   transit    picked up and moving until the customer receives it
  *   delivered  delivered to the customer
@@ -175,6 +176,12 @@ const COD_CONFIRMED_TAGS = new Set([
   'confirmed',
 ]);
 
+const PREPAID_CONFIRMED_TAGS = new Set([
+  'confirmed',
+  'prepaid_confirmed',
+  'prepaidconfirmed',
+]);
+
 /** The order was actually cancelled before pickup. A risk flag is not a cancel. */
 const HIGH_RTO_CANCEL_TAGS = new Set([
   'cod_cancelled',
@@ -195,12 +202,37 @@ const COD_RISK_TAGS = new Set([
   'high_rto_risk',
 ]);
 
-/** Split Shopify's comma-separated tags into exact tokens (never a substring). */
+/** Split Shopify's comma-separated tags into exact tokens (stripping leading #; never a substring). */
 export function orderTagTokens(tags?: string | null): string[] {
   return (tags || '')
     .split(',')
-    .map((tag) => tag.trim().toLowerCase().replace(/[\s-]+/g, '_'))
+    .map((tag) => tag.trim().replace(/^#+/, '').toLowerCase().replace(/[\s-]+/g, '_'))
     .filter(Boolean);
+}
+
+const PRESERVED_CONFIRMATION_TOKENS = new Set([
+  'confirmed',
+  'cod_confirmed',
+  'codconfirmed',
+  'prepaid_confirmed',
+  'prepaidconfirmed',
+]);
+
+/** True when an individual raw Shopify tag is a confirmation approval token. */
+export function isConfirmationTagToken(tag: string): boolean {
+  const token = String(tag || '')
+    .trim()
+    .replace(/^#+/, '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  return PRESERVED_CONFIRMATION_TOKENS.has(token);
+}
+
+/** True when the raw tag list explicitly carries the #CONFIRMED tag (case-insensitive). */
+export function hasConfirmedTag(tags?: string | null): boolean {
+  return (tags || '')
+    .split(',')
+    .some((tag) => tag.trim().toUpperCase() === '#CONFIRMED');
 }
 
 export function isDelhiveryCourierName(courier?: string | null): boolean {
@@ -247,7 +279,13 @@ export function isPrepaidOrder(order: OrderTabSnapshot): boolean {
   return tokens.includes('prepaid') || tokens.includes('upi') || tokens.includes('phonepe');
 }
 
-/** COD approved for dispatch: Low RTO / COD_CONFIRMED, not a High RTO cancel. */
+/** Prepaid order manually confirmed for dispatch (#CONFIRMED / Confirmed / PREPAID_CONFIRMED). */
+export function isPrepaidConfirmed(order: OrderTabSnapshot): boolean {
+  if (!isPrepaidOrder(order) || isHighRtoCancel(order)) return false;
+  return orderTagTokens(order.tags).some((tag) => PREPAID_CONFIRMED_TAGS.has(tag));
+}
+
+/** COD approved for dispatch: Low RTO / COD_CONFIRMED / #CONFIRMED, not a High RTO cancel. */
 export function isCodConfirmed(order: OrderTabSnapshot): boolean {
   if (isPrepaidOrder(order) || isHighRtoCancel(order)) return false;
   const method = (order.paymentMethod || '').toLowerCase();
@@ -255,10 +293,15 @@ export function isCodConfirmed(order: OrderTabSnapshot): boolean {
   return orderTagTokens(order.tags).some((tag) => COD_CONFIRMED_TAGS.has(tag));
 }
 
-/** Prepaid, or COD the customer approved. These wait in Ready to Dispatch until a label exists. */
+/** True when either a Prepaid order or a COD order has been confirmed for dispatch. */
+export function isOrderConfirmed(order: OrderTabSnapshot): boolean {
+  return isPrepaidOrder(order) ? isPrepaidConfirmed(order) : isCodConfirmed(order);
+}
+
+/** Confirmed Prepaid (#CONFIRMED), or COD approved. These wait in Ready to Dispatch until a label exists. */
 export function isApprovedForDispatch(order: OrderTabSnapshot): boolean {
   if (isHighRtoCancel(order)) return false;
-  return isPrepaidOrder(order) || isCodConfirmed(order);
+  return isPrepaidConfirmed(order) || isCodConfirmed(order);
 }
 
 export function mapShopifyShipmentStatus(

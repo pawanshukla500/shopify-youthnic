@@ -272,7 +272,7 @@ export const DEFAULT_WORKFLOW: WorkflowDefinition = {
   sequence: [
     stage('received', 'order', 'Order received', 'order:NEW', 'Shopify orders/create webhook or sync.'),
     decision('payment-type', 'Payment type', [
-      ['Prepaid', 'payment:PREPAID', []],
+      ['Prepaid', 'payment:PREPAID', [stage('prepaid-confirm', 'order', 'Prepaid confirmation', 'tab:NEW', 'Manual confirmation in OMS adds #CONFIRMED tag on Shopify.')]],
       ['COD', 'payment:COD', [stage('cod-confirm', 'order', 'COD confirmation', 'tab:NEW', 'Waits for GoKwik / WhatsApp confirmation (COD_CONFIRMED or Low RTO tag).')]],
     ]),
     decision('approval', 'Approved?', [
@@ -280,7 +280,7 @@ export const DEFAULT_WORKFLOW: WorkflowDefinition = {
       // tab:CANCEL is classifyOrderTab's "cancelled before pickup"; a cancel after pickup is in transit or RTO.
       ['Cancelled', 'tab:CANCEL', [stage('cancelled', 'order', 'Cancelled before pickup', 'tab:CANCEL', 'COD_CANCELLED / High RTO cancel or a manual cancel.')]],
     ]),
-    stage('ready', 'order', 'Ready to dispatch', 'order:DISPATCH_PENDING, tab:DISPATCH', 'Prepaid or COD-confirmed, waiting for a label.'),
+    stage('ready', 'order', 'Ready to dispatch', 'order:DISPATCH_PENDING, tab:DISPATCH', 'Confirmed Prepaid (#CONFIRMED) or COD-confirmed, waiting for a label.'),
     decision('courier', 'Courier routing', [
       ['Delhivery', 'courier:DELHIVERY', [stage('delhivery-awb', 'shipping', 'Delhivery AWB + label', 'order:DISPATCHED, tab:READY')]],
       ['Velocity', 'courier:VELOCITY', [stage('velocity-awb', 'shipping', 'Velocity AWB + label', 'order:DISPATCHED, tab:READY')]],

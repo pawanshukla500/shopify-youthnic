@@ -24,11 +24,14 @@ import { Order } from '@prisma/client';
 import { ShopifyOrderWebhook } from '../../types';
 import {
   classifyOrderTab,
+  hasConfirmedTag,
   isApprovedForDispatch,
   isCodConfirmed as orderIsCodConfirmed,
   isCodRiskHold,
   isHighRtoCancel,
   isOperationalTab,
+  isOrderConfirmed,
+  isPrepaidConfirmed,
   isPrepaidOrder,
   prioritizeOrdersForDispatch,
   type OrderTab,
@@ -36,11 +39,14 @@ import {
 
 export {
   classifyOrderTab,
+  hasConfirmedTag,
   isApprovedForDispatch,
   isCodConfirmed,
   isCodRiskHold,
   isHighRtoCancel,
   isOperationalTab,
+  isOrderConfirmed,
+  isPrepaidConfirmed,
   isPrepaidOrder,
   orderStatusFromLiveTracking,
   prioritizeOrdersForDispatch,
@@ -593,6 +599,23 @@ await shopifyService.syncOrderToDb(order);
             }
           }
 
+          // Hydrate full Velocity tracking scan logs, delivery dates, shipping charges, and COD remittance
+          import('../velocity/velocity-financial-sync.service')
+            .then(({ velocityFinancialSyncService }) =>
+              velocityFinancialSyncService.syncSingleOrderVelocityDetails(order.id)
+            )
+            .catch((e) =>
+              logger.debug('Background Velocity detail sync skipped after channel reconcile', {
+                orderId: order.id,
+                error: e.message,
+              })
+            );
+
+          omsGuruSyncService.enqueue(order.id, 'dispatch_awb', {
+            awb: String(awb).trim(),
+            courier: 'Velocity',
+          });
+
           matchedOrderIds.add(order.id);
           reconciledCount++;
         }
@@ -609,23 +632,127 @@ await shopifyService.syncOrderToDb(order);
     }
   }
 
+    // Reconcile any remaining pending orders processed externally in OMS Guru (including via Velocity API)
+    if (omsGuruSyncService.isEnabled()) {
+      for (const order of ordersPendingAwb) {
+        try {
+          const guru = await omsGuruSyncService.syncOrder(order.id, 'cron_retry');
+          if (guru?.shipmentTracker?.trim()) {
+            const res = await this.fetchAndReconcileOrderFulfillment(order.id);
+            if (res.found && res.source !== 'existing') {
+              reconciledCount++;
+            }
+          }
+        } catch (guruErr: any) {
+          logger.debug('OMS Guru channel reconciliation skipped for order', {
+            orderId: order.id,
+            error: guruErr.message,
+          });
+        }
+      }
+    }
+
     return reconciledCount;
   }
 
   /**
+   * Hydrates live tracking logs, status transitions, label URL, and freight/remittance details
+   * for an externally fulfilled order (whether processed via OMS Guru + Velocity API, Shopify, or Delhivery).
+   */
+  private async hydrateExternalShipmentDetails(params: {
+    orderId: number;
+    shopifyOrderName: string;
+    waybill: string;
+    courierHint?: string | null;
+    trackingUrlHint?: string | null;
+    candidateIds: string[];
+  }): Promise<{ courier?: string }> {
+    const wb = params.waybill.trim();
+    if (!wb) return {};
+
+    const explicitDelhivery =
+      /delhivery/i.test(params.courierHint || '') || /delhivery/i.test(params.trackingUrlHint || '');
+
+    let velocityOwned = isVelocityCourier(params.courierHint, params.trackingUrlHint, wb);
+    let velocityLabelUrl: string | undefined;
+
+    if (!velocityOwned && !explicitDelhivery && Boolean(config.velocity.apiToken)) {
+      try {
+        const velProbe = await velocityService.findShipmentForReconciliation({
+          candidateOrderIds: params.candidateIds,
+          shopifyOrderName: params.shopifyOrderName,
+          knownAwb: wb,
+        });
+        if (velProbe && velProbe.awbCode.toLowerCase() === wb.toLowerCase()) {
+          velocityOwned = true;
+          velocityLabelUrl = velProbe.labelUrl || undefined;
+        }
+      } catch {
+        // Non-fatal Velocity probe
+      }
+    }
+
+    if (velocityOwned) {
+      try {
+        await prisma.shipment.updateMany({
+          where: { orderId: params.orderId },
+          data: {
+            courier: 'Velocity',
+            ...(velocityLabelUrl ? { labelUrl: velocityLabelUrl } : {}),
+          },
+        });
+      } catch {
+        // Non-fatal if shipment row is mocked or absent
+      }
+      if (config.velocity.apiToken) {
+        try {
+          const { velocityFinancialSyncService } = await import('../velocity/velocity-financial-sync.service');
+          await velocityFinancialSyncService.syncSingleOrderVelocityDetails(params.orderId);
+        } catch (err: any) {
+          logger.debug('Live Velocity detail hydration skipped', {
+            orderId: params.orderId,
+            waybill: wb,
+            error: err.message,
+          });
+        }
+      }
+      return { courier: 'Velocity' };
+    }
+
+    if (isDelhiveryCourier(params.courierHint, params.trackingUrlHint, wb)) {
+      try {
+        const { default: ts } = await import('../tracking/tracking.service');
+        await ts.syncShipmentTracking(wb);
+      } catch (err: any) {
+        logger.debug('Live Delhivery tracking hydration skipped', {
+          orderId: params.orderId,
+          waybill: wb,
+          error: err.message,
+        });
+      }
+      return { courier: normalizeCourierName(params.courierHint, params.trackingUrlHint, wb) };
+    }
+
+    return { courier: params.courierHint || undefined };
+  }
+
+  /**
    * Fetch and reconcile fulfillment details for an order from external channels:
-   * 1. Checks Shopify live API (in case OMS Guru or another external app created a fulfillment in Shopify)
-   * 2. Checks Delhivery ONE Packages API by reference number (in case a user manifested directly in one.delhivery.com)
-   * 3. If found in Delhivery ONE but not yet in Shopify, synchronizes fulfillment to Shopify!
-   * 4. Updates OMS DB order and shipment records and triggers live tracking.
+   * 0. Checks OMS Guru order_details when enabled (shipment_tracker, shipping_company, sub-order IDs)
+   * 1. Checks Shopify live API (and hydrates full Velocity / Delhivery tracking & financial details)
+   * 2. Checks Delhivery ONE Packages API by reference numbers
+   * 2.5. Checks Velocity Shipping Aggregator (including orders processed externally via OMS Guru using Velocity API)
+   * 2.8. Links OMS Guru shipment_tracker directly if neither Shopify nor reference searches matched yet
+   * 3. Refreshes live tracking & financial details if the order already has a waybill in DB.
    */
   async fetchAndReconcileOrderFulfillment(orderId: number): Promise<{
     found: boolean;
-    source?: 'shopify' | 'delhivery_one' | 'velocity' | 'existing';
+    source?: 'shopify' | 'omsguru_velocity' | 'omsguru' | 'delhivery_one' | 'velocity' | 'existing';
     waybillNumber?: string;
     courier?: string;
     order?: any;
     shipment?: any;
+    omsGuru?: any;
     message?: string;
   }> {
     const order = await prisma.order.findUnique({
@@ -635,6 +762,43 @@ await shopifyService.syncOrderToDb(order);
 
     if (!order) {
       throw new Error(`Order with ID ${orderId} not found`);
+    }
+
+    // Step 0: Check OMS Guru live order_details when enabled so external OMS Guru + Velocity AWBs are discovered
+    let omsGuruState: any = null;
+    let omsGuruAwb: string | null = null;
+    let omsGuruCarrier: string | null = null;
+    const candidateIds: string[] = [
+      order.shopifyOrderId,
+      order.shopifyOrderName,
+      order.shopifyOrderName.replace('#', ''),
+      order.shopifyOrderNumber ? String(order.shopifyOrderNumber) : '',
+    ].filter(Boolean);
+
+    if (omsGuruSyncService.isEnabled()) {
+      try {
+        omsGuruState = await omsGuruSyncService.syncOrder(orderId, 'manual_retry', {
+          awb: order.shipment?.waybillNumber || undefined,
+          courier: order.shipment?.courier || undefined,
+        });
+        if (omsGuruState?.shipmentTracker) {
+          omsGuruAwb = String(omsGuruState.shipmentTracker).trim() || null;
+        }
+        if (omsGuruState?.shippingCompany) {
+          omsGuruCarrier = String(omsGuruState.shippingCompany).trim() || null;
+        }
+        if (omsGuruState?.lastId) candidateIds.push(String(omsGuruState.lastId));
+        if (Array.isArray(omsGuruState?.channelSubOrderIds)) {
+          for (const subId of omsGuruState.channelSubOrderIds) {
+            if (subId) candidateIds.push(String(subId));
+          }
+        }
+      } catch (err: any) {
+        logger.warn('OMS Guru lookup skipped during fetchAndReconcileOrderFulfillment', {
+          orderId,
+          error: err.message,
+        });
+      }
     }
 
     // Step 1: Check Shopify live API for fulfillments
@@ -649,6 +813,10 @@ await shopifyService.syncOrderToDb(order);
           primary.tracking_number ||
           (primary.tracking_numbers && primary.tracking_numbers[0]) ||
           null;
+        const trackingUrl =
+          primary.tracking_url ||
+          (primary.tracking_urls && primary.tracking_urls[0]) ||
+          null;
 
         if (waybill) {
           await shopifyService.syncOrderToDb(shopifyOrder);
@@ -658,18 +826,36 @@ await shopifyService.syncOrderToDb(order);
               data: { supportFlag: null, hasUrgentSupport: false },
             });
           }
+
+          const hydrated = await this.hydrateExternalShipmentDetails({
+            orderId,
+            shopifyOrderName: order.shopifyOrderName,
+            waybill: String(waybill),
+            courierHint: primary.tracking_company || omsGuruCarrier,
+            trackingUrlHint: trackingUrl,
+            candidateIds,
+          });
+
           const updated = await prisma.order.findUnique({
             where: { id: orderId },
             include: { shipment: true },
           });
+          const resolvedCourier =
+            hydrated.courier || updated?.shipment?.courier || primary.tracking_company || 'Delhivery';
+          this.clearTabCountsCache();
+          omsGuruSyncService.enqueue(orderId, 'dispatch_awb', {
+            awb: String(waybill),
+            courier: resolvedCourier,
+          });
           return {
             found: true,
             source: 'shopify',
-            waybillNumber: waybill,
-            courier: updated?.shipment?.courier || primary.tracking_company || 'Delhivery',
+            waybillNumber: String(waybill),
+            courier: resolvedCourier,
             order: updated,
             shipment: updated?.shipment,
-            message: `Fulfillment details retrieved from Shopify (${updated?.shipment?.courier || 'Courier'}: ${waybill})`,
+            omsGuru: omsGuruState || undefined,
+            message: `Fulfillment details retrieved from Shopify (${resolvedCourier}: ${waybill})`,
           };
         }
       }
@@ -682,14 +868,7 @@ await shopifyService.syncOrderToDb(order);
 
     // Step 2: Check Delhivery ONE packages API by reference numbers
     try {
-      const refVariants = Array.from(
-        new Set([
-          order.shopifyOrderName,
-          order.shopifyOrderName.replace('#', ''),
-          order.shopifyOrderId,
-          String(order.shopifyOrderNumber),
-        ].filter(Boolean))
-      );
+      const refVariants = Array.from(new Set(candidateIds.filter(Boolean)));
 
       const packages = await delhiveryService.fetchPackagesByRefIds(refVariants);
       for (const pkg of packages) {
@@ -698,9 +877,9 @@ await shopifyService.syncOrderToDb(order);
 
         const ref = (shipment.ReferenceNo || '').trim();
         const refClean = ref.replace('#', '').toLowerCase();
-        const matches = refVariants.some(
-          (v) => v.replace('#', '').toLowerCase() === refClean
-        );
+        const matches =
+          refVariants.some((v) => v.replace('#', '').toLowerCase() === refClean) ||
+          (Boolean(omsGuruAwb) && String(shipment.AWB).trim().toLowerCase() === omsGuruAwb!.toLowerCase());
 
         if (matches) {
           const awb = shipment.AWB;
@@ -752,6 +931,7 @@ await shopifyService.syncOrderToDb(order);
             data: {
               status: newOrderStatus,
               dispatchedAt: order.dispatchedAt || new Date(),
+              ...(order.supportFlag === 'MANIFEST_REVIEW' ? { supportFlag: null, hasUrgentSupport: false } : {}),
             },
             include: { shipment: true },
           });
@@ -784,6 +964,7 @@ await shopifyService.syncOrderToDb(order);
               logger.warn('Background tracking sync failed after Delhivery ONE reconcile', { error: e.message })
             );
 
+          this.clearTabCountsCache();
           return {
             found: true,
             source: 'delhivery_one',
@@ -791,6 +972,7 @@ await shopifyService.syncOrderToDb(order);
             courier: 'Delhivery',
             order: updatedOrder,
             shipment: dbShipment,
+            omsGuru: omsGuruState || undefined,
             message: `Found manifested shipment in Delhivery ONE (AWB: ${awb}). Linked and synced to Shopify!`,
           };
         }
@@ -802,28 +984,19 @@ await shopifyService.syncOrderToDb(order);
       });
     }
 
-    // Step 2.5: Check Velocity Shipping Aggregator
+    // Step 2.5: Check Velocity Shipping Aggregator (including orders processed externally in OMS Guru via Velocity API)
     if (config.velocity.apiToken && (!order.shipment || !order.shipment.waybillNumber)) {
       try {
-        const velRes = await velocityService.getShipmentsList({ search: order.shopifyOrderName });
-        const items = velRes.data || [];
-        const matching = items.find((item: any) => {
-          const attr = item?.attributes || {};
-          const dId = (attr.order?.display_id || attr.order?.external_id || '').trim().toLowerCase();
-          const target = order.shopifyOrderName.trim().toLowerCase();
-          return (
-            attr.tracking_number &&
-            (dId === target ||
-              dId === '#' + target.replace('#', '') ||
-              dId.replace('#', '') === target.replace('#', ''))
-          );
+        const velMatch = await velocityService.findShipmentForReconciliation({
+          candidateOrderIds: candidateIds,
+          shopifyOrderName: order.shopifyOrderName,
+          knownAwb: omsGuruAwb,
         });
 
-        if (matching) {
-          const attr = matching.attributes;
-          const awb = String(attr.tracking_number).trim();
+        if (velMatch && velMatch.awbCode) {
+          const awb = String(velMatch.awbCode).trim();
           const carrierName = 'Velocity';
-          const mapped = velocityService.mapTrackingToShipmentStatus(attr.status || 'ready_for_pickup');
+          const mapped = velocityService.mapTrackingToShipmentStatus(velMatch.status || 'ready_for_pickup');
 
           const dbShipment = await prisma.shipment.upsert({
             where: { orderId: order.id },
@@ -832,7 +1005,8 @@ await shopifyService.syncOrderToDb(order);
               courier: carrierName,
               status: mapped.shipmentStatus,
               trackingStatus: mapped.description,
-              labelUrl: attr.label_url || undefined,
+              labelUrl: velMatch.labelUrl || undefined,
+              errorMessage: null,
               trackingUpdatedAt: new Date(),
             },
             create: {
@@ -841,9 +1015,10 @@ await shopifyService.syncOrderToDb(order);
               courier: carrierName,
               paymentMode: order.paymentMethod === 'COD' ? 'COD' : 'Pre-paid',
               codAmount: order.paymentMethod === 'COD' ? order.totalAmount || 0 : 0,
+              declaredValue: order.totalAmount,
               status: mapped.shipmentStatus,
               trackingStatus: mapped.description,
-              labelUrl: attr.label_url || undefined,
+              labelUrl: velMatch.labelUrl || undefined,
               trackingUpdatedAt: new Date(),
             },
           });
@@ -853,9 +1028,22 @@ await shopifyService.syncOrderToDb(order);
             data: {
               status: (mapped.orderStatus === 'CANCELLED' ? order.status : mapped.orderStatus) as any,
               dispatchedAt: order.dispatchedAt || new Date(),
+              ...(order.supportFlag === 'MANIFEST_REVIEW' ? { supportFlag: null, hasUrgentSupport: false } : {}),
             },
           });
           await syncExchangeForwardAwbForReplacement(order, awb).catch(() => undefined);
+
+          // Fetch complete Velocity live tracking events, freight charges, and COD remittance right away
+          try {
+            const { velocityFinancialSyncService } = await import('../velocity/velocity-financial-sync.service');
+            await velocityFinancialSyncService.syncSingleOrderVelocityDetails(order.id);
+          } catch (syncErr: any) {
+            logger.debug('Velocity detail sync skipped during Velocity reconciliation', {
+              orderId: order.id,
+              awb,
+              error: syncErr.message,
+            });
+          }
 
           if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
             try {
@@ -873,19 +1061,27 @@ await shopifyService.syncOrderToDb(order);
             }
           }
 
+          omsGuruSyncService.enqueue(order.id, 'dispatch_awb', { awb, courier: 'Velocity' });
+          this.clearTabCountsCache();
+
           const updated = await prisma.order.findUnique({
             where: { id: order.id },
             include: { shipment: true },
           });
 
+          const source = omsGuruAwb && omsGuruAwb.toLowerCase() === awb.toLowerCase() ? 'omsguru_velocity' : 'velocity';
           return {
             found: true,
-            source: 'velocity',
+            source,
             waybillNumber: awb,
             courier: carrierName,
             order: updated,
-            shipment: dbShipment,
-            message: `Fulfillment details retrieved from Velocity (${carrierName}: ${awb})`,
+            shipment: updated?.shipment || dbShipment,
+            omsGuru: omsGuruState || undefined,
+            message:
+              source === 'omsguru_velocity'
+                ? `Fulfillment & live tracking retrieved from OMS Guru + Velocity (AWB: ${awb})`
+                : `Fulfillment & live tracking retrieved from Velocity (${carrierName}: ${awb})`,
           };
         }
       } catch (err: any) {
@@ -896,22 +1092,130 @@ await shopifyService.syncOrderToDb(order);
       }
     }
 
-    // Step 3: If already has waybill in DB
+    // Step 2.8: Direct OMS Guru shipment_tracker fallback (when OMS Guru has an AWB not yet on Shopify)
+    if (omsGuruAwb && (!order.shipment || !order.shipment.waybillNumber)) {
+      const normalizedCourier = isVelocityCourier(omsGuruCarrier, null, omsGuruAwb)
+        ? 'Velocity'
+        : normalizeCourierName(omsGuruCarrier, null, omsGuruAwb);
+      const obs = String(omsGuruState?.observedStatus || '').toLowerCase();
+      const shipmentStatus = /deliver/i.test(obs)
+        ? 'DELIVERED'
+        : /rto/i.test(obs)
+        ? 'RTO'
+        : /transit|shipped|picked|dispatched/i.test(obs)
+        ? 'IN_TRANSIT'
+        : 'CREATED';
+      const orderStatus =
+        shipmentStatus === 'DELIVERED'
+          ? 'DELIVERED'
+          : shipmentStatus === 'RTO'
+          ? 'RTO_INITIATED'
+          : shipmentStatus === 'IN_TRANSIT'
+          ? 'IN_TRANSIT'
+          : 'DISPATCHED';
+
+      const dbShipment = await prisma.shipment.upsert({
+        where: { orderId: order.id },
+        update: {
+          waybillNumber: omsGuruAwb,
+          courier: normalizedCourier,
+          status: shipmentStatus as any,
+          trackingStatus: omsGuruState?.observedStatus || 'Manifested in OMS Guru',
+          errorMessage: null,
+          trackingUpdatedAt: new Date(),
+        },
+        create: {
+          orderId: order.id,
+          waybillNumber: omsGuruAwb,
+          courier: normalizedCourier,
+          paymentMode: order.paymentMethod === 'COD' ? 'COD' : 'Pre-paid',
+          codAmount: order.paymentMethod === 'COD' ? order.totalAmount || 0 : 0,
+          declaredValue: order.totalAmount,
+          status: shipmentStatus as any,
+          trackingStatus: omsGuruState?.observedStatus || 'Manifested in OMS Guru',
+          trackingUpdatedAt: new Date(),
+        },
+      });
+
+      await prisma.order.update({
+        where: { id: order.id },
+        data: {
+          status: orderStatus as any,
+          dispatchedAt: order.dispatchedAt || new Date(),
+          ...(order.supportFlag === 'MANIFEST_REVIEW' ? { supportFlag: null, hasUrgentSupport: false } : {}),
+        },
+      });
+
+      await this.hydrateExternalShipmentDetails({
+        orderId: order.id,
+        shopifyOrderName: order.shopifyOrderName,
+        waybill: omsGuruAwb,
+        courierHint: normalizedCourier,
+        candidateIds,
+      });
+
+      if (!order.fulfillmentStatus || order.fulfillmentStatus !== 'fulfilled') {
+        try {
+          const trackUrl = getTrackingUrl(normalizedCourier, omsGuruAwb);
+          await shopifyService.fulfillOrderOnShopify(order.shopifyOrderId, omsGuruAwb, normalizedCourier, trackUrl);
+        } catch (shopErr: any) {
+          logger.debug('Shopify fulfillment sync skipped during OMS Guru AWB link', {
+            orderId: order.id,
+            error: shopErr.message,
+          });
+        }
+      }
+
+      this.clearTabCountsCache();
+      const updated = await prisma.order.findUnique({
+        where: { id: order.id },
+        include: { shipment: true },
+      });
+      const finalCourier = updated?.shipment?.courier || normalizedCourier;
+      return {
+        found: true,
+        source: finalCourier === 'Velocity' ? 'omsguru_velocity' : 'omsguru',
+        waybillNumber: omsGuruAwb,
+        courier: finalCourier,
+        order: updated,
+        shipment: updated?.shipment || dbShipment,
+        omsGuru: omsGuruState || undefined,
+        message: `Fulfillment & tracking retrieved from OMS Guru (${finalCourier}: ${omsGuruAwb})`,
+      };
+    }
+
+    // Step 3: If already has waybill in DB, refresh live tracking / Velocity details as well
     if (order.shipment?.waybillNumber) {
+      const hydrated = await this.hydrateExternalShipmentDetails({
+        orderId: order.id,
+        shopifyOrderName: order.shopifyOrderName,
+        waybill: order.shipment.waybillNumber,
+        courierHint: order.shipment.courier || omsGuruCarrier,
+        trackingUrlHint: order.shipment.labelUrl,
+        candidateIds,
+      });
+      const refreshed =
+        (await prisma.order.findUnique({
+          where: { id: order.id },
+          include: { shipment: true },
+        })) || order;
+      const finalCourier = hydrated.courier || refreshed.shipment?.courier || order.shipment.courier || 'Delhivery';
       return {
         found: true,
         source: 'existing',
         waybillNumber: order.shipment.waybillNumber,
-        courier: order.shipment.courier || 'Delhivery',
-        order,
-        shipment: order.shipment,
-        message: `Order already has tracking ID: ${order.shipment.waybillNumber} (${order.shipment.courier || 'Delhivery'})`,
+        courier: finalCourier,
+        order: refreshed,
+        shipment: refreshed.shipment || order.shipment,
+        omsGuru: omsGuruState || undefined,
+        message: `Synced live tracking details for ${order.shipment.waybillNumber} (${finalCourier})`,
       };
     }
 
     return {
       found: false,
-      message: 'No external fulfillment found on Shopify or Delhivery ONE for this order.',
+      omsGuru: omsGuruState || undefined,
+      message: 'No external fulfillment found on Shopify, OMS Guru, Velocity, or Delhivery ONE for this order.',
       order,
     };
   }
@@ -959,9 +1263,14 @@ await shopifyService.syncOrderToDb(order);
     }
 
     // Every dispatch path (single, bulk, sync auto-dispatch) goes through here,
-    // so the approval rule is enforced once on the server: prepaid, or COD the
-    // customer confirmed (COD_CONFIRMED / Low RTO). Unconfirmed COD stays in New.
+    // so the approval rule is enforced once on the server: prepaid manually
+    // confirmed (#CONFIRMED), or COD approved (COD_CONFIRMED / Low RTO / #CONFIRMED).
     if (!isApprovedForDispatch(order)) {
+      if (isPrepaidOrder(order)) {
+        throw new Error(
+          `Order ${order.shopifyOrderName} is unconfirmed Prepaid. Confirm the order (#CONFIRMED) before dispatching it.`
+        );
+      }
       throw new Error(
         `Order ${order.shopifyOrderName} is unconfirmed COD. Confirm COD before dispatching it.`
       );
@@ -1886,7 +2195,7 @@ await prisma.syncLog.create({
         label: rtoRiskLabel,
         reason: rtoRiskReason,
         deliverCount: order.deliverOrderCount,
-        isConfirmed: isCodConfirmed,
+        isConfirmed: isPrepaidOrder(order) ? isPrepaidConfirmed(order) : isCodConfirmed,
         isBlocked: isCodBlocked,
       },
     };

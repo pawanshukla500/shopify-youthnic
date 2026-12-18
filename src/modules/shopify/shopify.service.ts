@@ -12,6 +12,7 @@ import { mapReturnReason, selectReturnFulfillmentLines } from '../returns/return
 import {
   isApprovedForDispatch,
   isCodConfirmed,
+  isConfirmationTagToken,
   isHighRtoCancel,
   mapShopifyShipmentStatus,
   orderStatusFromLiveTracking,
@@ -2259,7 +2260,7 @@ class ShopifyService {
     // Label / fulfillment exists but Delhivery has not reported a pickup scan.
     if (labelOnly) return 'DISPATCHED';
 
-    if (paymentMethod === 'Pre-paid' || isCodConfirmed(tagInput)) {
+    if (isApprovedForDispatch(tagInput)) {
       return 'DISPATCH_PENDING';
     }
 
@@ -2308,7 +2309,6 @@ class ShopifyService {
       (order as any).payment_gateway_names?.[0] ||
       ((order as any).payment_gateway_names || []).join(', ') ||
       null;
-    let status = this.calculateOrderStatus(order);
 
     // ─── Extract Payment Partner (Easebuzz), Aggregator (GoKwik), and IDs ───
     const noteAttributes = (order as any).note_attributes || [];
@@ -2407,46 +2407,10 @@ class ShopifyService {
       }
     }
 
-    // ─── Extract Deliver Count, RTO Risk & Dispatch SLA ───
+    // ─── Extract Deliver Count & Check Stored State Before Deriving Status ───
     const deliverOrderCountStr = findAttr(['deliver_order_count', 'delivery_order_count', 'gk_deliver_order_count']);
     const deliverOrderCount = deliverOrderCountStr ? parseInt(deliverOrderCountStr, 10) : null;
 
-    const tagInput = { tags: order.tags, paymentMethod, financialStatus: order.financial_status };
-    const isCodBlocked = isHighRtoCancel(tagInput);
-    const codConfirmed = isCodConfirmed(tagInput);
-
-    let rtoRiskLevel = 'LOW';
-    let rtoRiskReason = 'Prepaid order (Zero RTO risk)';
-
-    if (paymentMethod === 'COD') {
-      if (isCodBlocked) {
-        rtoRiskLevel = 'HIGH';
-        rtoRiskReason = 'GoKwik flagged COD blocked / customer cancelled';
-      } else if (codConfirmed) {
-        rtoRiskLevel = 'LOW';
-        rtoRiskReason = 'Customer verified intent via WhatsApp / GoKwik confirmation';
-      } else if (deliverOrderCount && deliverOrderCount >= 2) {
-        rtoRiskLevel = 'LOW';
-        rtoRiskReason = `Repeat trustworthy buyer (${deliverOrderCount} prior deliveries on GoKwik network)`;
-      } else {
-        rtoRiskLevel = 'MEDIUM';
-        rtoRiskReason = 'Unconfirmed COD (verification pending)';
-      }
-    }
-
-    const orderCreatedAt = new Date(order.created_at);
-    const expectedDispatchAt = new Date(orderCreatedAt.getTime() + 24 * 3600 * 1000);
-    const activeFulfillments = ((order as any).fulfillments || []).filter((f: any) => f.status !== 'cancelled');
-    const hasActiveWaybill = activeFulfillments.some(
-      (f: any) => f.tracking_number || (f.tracking_numbers && f.tracking_numbers.length > 0)
-    );
-    const approvedForDispatch = isApprovedForDispatch(tagInput);
-    const dispatchDelayed =
-      approvedForDispatch && !hasActiveWaybill && Date.now() > expectedDispatchAt.getTime();
-
-    // dispatchedAt audit timestamp: initialize when the order carries an active
-    // fulfillment or an assigned waybill, and never overwrite a timestamp that a
-    // prior dispatch already recorded (read the stored value and preserve it).
     // Live Delhivery tracking, once polled, owns the lifecycle so a Shopify
     // fulfillment webhook cannot push a not-picked parcel back to In Transit.
     const existingDispatch = await prisma.order.findUnique({
@@ -2454,6 +2418,7 @@ class ShopifyService {
       select: {
         dispatchedAt: true,
         status: true,
+        updatedAt: true,
         shopifyUpdatedAt: true,
         tags: true,
         additionalDetails: true,
@@ -2486,6 +2451,85 @@ class ShopifyService {
       });
       return;
     }
+
+    // Preserve OMS confirmation tags (#CONFIRMED / COD_CONFIRMED / PREPAID_CONFIRMED)
+    // across in-flight Shopify webhook/poll arrivals shortly after manual confirmation,
+    // without resurrecting them indefinitely if Shopify deliberately removed them later.
+    let mergedTags = order.tags || null;
+    const storedTagsRaw = (existingDispatch as any)?.tags as string | null | undefined;
+    const storedLocalUpdatedAt = (existingDispatch as any)?.updatedAt as Date | null | undefined;
+    const propagationDeltaMs =
+      storedLocalUpdatedAt && order.updated_at
+        ? new Date(order.updated_at).getTime() - new Date(storedLocalUpdatedAt).getTime()
+        : 0;
+    const withinTagPropagationWindow = propagationDeltaMs <= 15 * 60 * 1000;
+    const incomingFinancial = (order.financial_status || '').toLowerCase();
+    if (
+      storedTagsRaw &&
+      withinTagPropagationWindow &&
+      !(order as any).cancelled_at &&
+      !['voided', 'refunded'].includes(incomingFinancial) &&
+      !isHighRtoCancel({ tags: order.tags })
+    ) {
+      const incomingSet = new Set(
+        (order.tags || '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      );
+      const preserved = storedTagsRaw
+        .split(',')
+        .map((t) => t.trim())
+        .filter((t) => isConfirmationTagToken(t));
+      if (preserved.length > 0) {
+        let changed = false;
+        for (const p of preserved) {
+          const alreadyHas = Array.from(incomingSet).some((inc) => inc.toLowerCase() === p.toLowerCase());
+          if (!alreadyHas) {
+            incomingSet.add(p);
+            changed = true;
+          }
+        }
+        if (changed) {
+          mergedTags = Array.from(incomingSet).join(', ');
+        }
+      }
+    }
+
+    // Derive status, RTO risk, and dispatch SLA from mergedTags so they stay in sync.
+    const tagInput = { tags: mergedTags, paymentMethod, financialStatus: order.financial_status };
+    let status = this.calculateOrderStatus({ ...order, tags: mergedTags ?? order.tags });
+    const isCodBlocked = isHighRtoCancel(tagInput);
+    const codConfirmed = isCodConfirmed(tagInput);
+
+    let rtoRiskLevel = 'LOW';
+    let rtoRiskReason = 'Prepaid order (Zero RTO risk)';
+
+    if (paymentMethod === 'COD') {
+      if (isCodBlocked) {
+        rtoRiskLevel = 'HIGH';
+        rtoRiskReason = 'GoKwik flagged COD blocked / customer cancelled';
+      } else if (codConfirmed) {
+        rtoRiskLevel = 'LOW';
+        rtoRiskReason = 'Customer verified intent via WhatsApp / GoKwik confirmation';
+      } else if (deliverOrderCount && deliverOrderCount >= 2) {
+        rtoRiskLevel = 'LOW';
+        rtoRiskReason = `Repeat trustworthy buyer (${deliverOrderCount} prior deliveries on GoKwik network)`;
+      } else {
+        rtoRiskLevel = 'MEDIUM';
+        rtoRiskReason = 'Unconfirmed COD (verification pending)';
+      }
+    }
+
+    const orderCreatedAt = new Date(order.created_at);
+    const expectedDispatchAt = new Date(orderCreatedAt.getTime() + 24 * 3600 * 1000);
+    const activeFulfillments = ((order as any).fulfillments || []).filter((f: any) => f.status !== 'cancelled');
+    const hasActiveWaybill = activeFulfillments.some(
+      (f: any) => f.tracking_number || (f.tracking_numbers && f.tracking_numbers.length > 0)
+    );
+    const approvedForDispatch = isApprovedForDispatch(tagInput);
+    const dispatchDelayed =
+      approvedForDispatch && !hasActiveWaybill && Date.now() > expectedDispatchAt.getTime();
 
     const extractedRefund = extractRefundDetailsFromShopify({
       noteAttributes,
@@ -2593,7 +2637,7 @@ class ShopifyService {
           dispatchDelayed,
           financialStatus: order.financial_status || null,
           fulfillmentStatus: order.fulfillment_status || null,
-          tags: order.tags || null,
+          tags: mergedTags,
           sourceName,
           salesChannel,
           status,
@@ -2657,7 +2701,7 @@ class ShopifyService {
           dispatchDelayed,
           financialStatus: order.financial_status || null,
           fulfillmentStatus: order.fulfillment_status || null,
-          tags: order.tags || null,
+          tags: mergedTags,
           sourceName,
           salesChannel,
           status,

@@ -1,6 +1,6 @@
 # OMS Guru order-stage sync (Youthnic)
 
-**Last Verified**: 2026-12-11
+**Last Verified**: 2026-12-18
 
 ## Goal
 
@@ -12,7 +12,7 @@ order should show the matching stage and tracking without a second packing pass.
 | Youthnic event | Expected OMS Guru stage | Code |
 |---|---|---|
 | Shopify import → New Order | New | 16 |
-| Order enters Ready to Dispatch (prepaid / COD confirmed) | Packed | 9 |
+| Order manually confirmed (`#CONFIRMED` for prepaid; `#CONFIRMED`, `COD_CONFIRMED`, `Confirmed` for COD) → Ready to Dispatch | Packed | 9 |
 | Dispatch succeeds, Delhivery/Velocity AWB saved → Ready to Ship | Ready To Ship | 1 |
 | Carrier pickup / movement confirmed | InTransit | 18 |
 
@@ -105,9 +105,21 @@ Read status: `GET /api/orders/:id/omsguru` (AWB masked).
 
 Script: `npx tsx scripts/process-26you6825.ts` (masks AWB). Shopify fulfillment is the only supported outbound tracking path until OMS Guru exposes pack/RTS/external-AWB writes.
 
+## Inbound external OMS & Velocity reconciliation
+
+When an order is processed outside Youthnic OMS (for example via OMS Guru using Velocity API):
+
+1. `orderService.fetchAndReconcileOrderFulfillment` checks OMS Guru `order_details` (Step 0) alongside Shopify fulfillments (Step 1), Delhivery API (Step 2), and Velocity API via `velocityService.findShipmentForReconciliation` + `syncSingleOrderVelocityDetails` (Step 2.5) + OMS Guru `shipment_tracker` fallback (Step 2.8).
+2. `hydrateExternalShipmentDetails` backfills normalized courier (`Velocity` when Velocity/Shipfastt/`SF...VE` patterns match), signed `labelUrl`, live tracking scans (`trackingLogs`), `dispatchedAt` / `deliveredAt`, and freight charges without regressing return/refund statuses.
+3. `POST /api/orders/:id/omsguru/sync` automatically triggers external fulfillment reconciliation if OMS Guru exposes a tracker AWB not yet linked in Youthnic; `POST /api/orders/:id/track` probes Velocity tracking when courier/waybill is Velocity or non-Delhivery.
+4. `frontend/src/components/OrderOmsGuru.tsx` surfaces OMS Guru stage, remote tracker AWB, courier partner, and manual sync controls on both the **Shipment** and **Details** tabs of `OrderDetail`.
+
 ## Code
 
 - `src/modules/omsguru/omsguru.client.ts`
 - `src/modules/omsguru/omsguru-sync.service.ts`
 - `src/modules/omsguru/omsguru.types.ts`
-- Tests: `tests/omsguru-sync.spec.ts`
+- `src/modules/orders/order.service.ts` (`fetchAndReconcileOrderFulfillment`, `hydrateExternalShipmentDetails`)
+- `src/modules/velocity/velocity.service.ts` (`findShipmentForReconciliation`)
+- `frontend/src/components/OrderOmsGuru.tsx`
+- Tests: `tests/omsguru-sync.spec.ts`, `tests/external-fulfillment-reconciliation.spec.ts`

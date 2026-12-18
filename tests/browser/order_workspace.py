@@ -308,7 +308,11 @@ def run():
                 assert len(called(calls, "orders/1883/cancel")) == 1
                 checks.append("COD approval, payment verification, COD refund messaging, external AWB, WhatsApp, cancel/escape")
 
-                page, calls, pending, _ = scenario(status="DISPATCH_PENDING", shipment=None)
+                page, calls, _, _ = scenario(status="NEW", shipment=None, tags="")
+                page.get_by_role("button", name="Confirm order", exact=True).click()
+                expect(page.get_by_text("Mock action completed.", exact=True)).to_be_visible()
+                assert len(called(calls, "orders/1883/confirm")) == 1
+                page, calls, pending, _ = scenario(status="DISPATCH_PENDING", shipment=None, tags="#CONFIRMED")
                 pending.add("hold:orders/1883/dispatch")
                 page.get_by_role("button", name="Dispatch with Delhivery", exact=True).click()
                 expect(page.get_by_role("button", name="Dispatch with Delhivery", exact=True)).to_be_disabled()

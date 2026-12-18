@@ -218,8 +218,19 @@ export async function getDashboardStats(params?: { period?: string; fresh?: bool
 // exists (manual CSV removed as not useful). Wallet lives in the ONE panel:
 // Finances > Wallet. Per-AWB estimates still come from the live rate API.
 
+export async function confirmOrder(orderId: number): Promise<{
+  success: boolean
+  tagAdded?: string
+  message: string
+  order: import('./types').Order
+}> {
+  const response = await api.post(`/api/orders/${orderId}/confirm`)
+  return response.data
+}
+
 export async function confirmCodOrder(orderId: number): Promise<{
   success: boolean
+  tagAdded?: string
   message: string
   order: import('./types').Order
 }> {
@@ -1581,14 +1592,56 @@ export async function getOrderShippingOptions(orderId: number): Promise<{
 export async function syncExternalOrderFulfillment(orderId: number): Promise<{
   success: boolean
   found: boolean
-  source?: 'shopify' | 'delhivery_one' | 'existing'
+  source?: 'shopify' | 'omsguru_velocity' | 'omsguru' | 'delhivery_one' | 'velocity' | 'existing'
   waybillNumber?: string
   courier?: string
   order?: Order
   shipment?: any
+  omsGuru?: any
   message?: string
 }> {
   const response = await api.post(`/api/orders/${orderId}/sync-external`)
+  return response.data
+}
+
+export interface OmsGuruOrderSyncState {
+  matched?: boolean
+  lastOutcome?: string | null
+  lastTransition?: string | null
+  observedStatus?: string | null
+  observedStatusCode?: number | null
+  channelOrderId?: string | null
+  lastId?: string | null
+  warehouse?: string | null
+  shippingCompany?: string | null
+  shipmentTracker?: string | null
+  pendingReason?: string | null
+  lastError?: string | null
+  updatedAt?: string | null
+}
+
+export async function getOrderOmsGuruStatus(orderId: number): Promise<{
+  success: boolean
+  enabled: boolean
+  omsGuru: OmsGuruOrderSyncState | null
+}> {
+  const response = await api.get(`/api/orders/${orderId}/omsguru`)
+  return response.data
+}
+
+export async function syncOrderOmsGuru(orderId: number): Promise<{
+  success: boolean
+  trigger: string
+  omsGuru: OmsGuruOrderSyncState
+  externalReconcile?: {
+    found: boolean
+    source?: string
+    waybillNumber?: string
+    courier?: string
+    message?: string
+  }
+}> {
+  const response = await api.post(`/api/orders/${orderId}/omsguru/sync`)
   return response.data
 }
 

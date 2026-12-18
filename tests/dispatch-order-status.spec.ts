@@ -76,6 +76,7 @@ function dispatchableOrder(overrides: Record<string, unknown> = {}) {
     customerPincode: '395002',
     customerCountry: 'India',
     paymentMethod: 'Prepaid',
+    tags: 'Prepaid, #CONFIRMED',
     totalAmount: 999,
     items: [{ id: 1 }],
     status: 'DISPATCH_PENDING',
@@ -234,6 +235,15 @@ describe('dispatchOrder status transitions', () => {
     await expect(orderService.dispatchOrder(1)).rejects.toThrow(/Insufficient balance/);
     const release = prismaStub.order.updateMany.mock.calls[1][0];
     expect(release.data).toEqual({ dispatchLockedAt: null });
+  });
+
+  it('rejects an unconfirmed Prepaid order on the server until manually confirmed with #CONFIRMED', async () => {
+    prismaStub.order.findUnique = vi.fn(async () =>
+      dispatchableOrder({ paymentMethod: 'Prepaid', tags: 'GoKwik, Prepaid', status: 'NEW' })
+    );
+
+    await expect(orderService.dispatchOrder(1)).rejects.toThrow(/unconfirmed Prepaid.*#CONFIRMED/);
+    expect(createShipmentMock).not.toHaveBeenCalled();
   });
 
   it('rejects an unconfirmed COD order on the server, whatever the caller', async () => {

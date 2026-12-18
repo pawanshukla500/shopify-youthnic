@@ -512,4 +512,79 @@ describe('Anywhere Order-ID Sync, Velocity Tracking Parity & OMS Guru Continuity
     expect(summary.matched).toBe(1);
     expect(reconcileSpy).toHaveBeenCalledWith(801);
   });
+
+  it('dispatchOrder refuses to double-book when Delhivery ONE has a matching ReferenceNo and reconciliation cannot link it', async () => {
+    const orderRow = {
+      id: 901,
+      shopifyOrderId: '6200000000901',
+      shopifyOrderName: '#26YOU9010',
+      shopifyOrderNumber: 9010,
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      tags: '#CONFIRMED',
+      shopifyCreatedAt: new Date(config.shopify.syncStartDate.getTime() + 86_400_000),
+      totalAmount: 1499,
+      customerName: 'Kavita Shah',
+      customerPhone: '9876501234',
+      shippingAddress: { city: 'Surat', province: 'Gujarat', zip: '395006' },
+      items: [{ id: 1, title: 'Saree', sku: 'YN-9010', quantity: 1, price: 1499 }],
+      shipment: null,
+      additionalDetails: null,
+    };
+    prismaStub.order.findUnique.mockResolvedValue(orderRow);
+    vi.spyOn(shopifyService, 'fetchOrder').mockResolvedValueOnce({ id: 6200000000901, fulfillments: [] } as any);
+    delhiveryStub.fetchPackagesByRefIds.mockResolvedValueOnce([
+      { Shipment: { AWB: '1411999900011', ReferenceNo: 'OTHER_ORDER', Status: { Instructions: '' } } },
+      { Shipment: { AWB: '1411999900022', ReferenceNo: '26YOU9010', Status: { Instructions: '' } } },
+    ]);
+    vi.spyOn(orderService, 'fetchAndReconcileOrderFulfillment').mockResolvedValueOnce({
+      found: false,
+      message: 'Could not persist in race',
+    });
+
+    await expect(orderService.dispatchOrder(901, undefined, 'Delhivery')).rejects.toThrow(
+      /1411999900022.*refusing to double-book/i
+    );
+    expect(delhiveryStub.createShipment).not.toHaveBeenCalled();
+  });
+
+  it('trackingService.syncShipmentTracking does not overwrite terminal DELIVERED trackingStatus or trackingHistory on conflicting non-terminal Velocity data', async () => {
+    (config.velocity as any).apiToken = 'vel-test-token';
+    const existingHistory = [{ date: '2026-12-17T10:00:00Z', activity: 'Delivered', location: 'Surat' }];
+    prismaStub.shipment.findFirst.mockResolvedValueOnce({
+      id: 951,
+      orderId: 952,
+      waybillNumber: 'SF952000111VE',
+      courier: 'Velocity',
+      status: 'DELIVERED',
+      trackingStatus: 'Delivered',
+      trackingHistory: existingHistory,
+      labelUrl: null,
+      deliveredAt: new Date('2026-12-17T10:00:00Z'),
+      ndrReason: null,
+      ndrCount: 0,
+      order: { id: 952, shopifyOrderName: '#26YOU952', paymentMethod: 'Pre-paid', status: 'DELIVERED' },
+    });
+    vi.spyOn(velocityService, 'trackShipment').mockResolvedValueOnce({
+      awb: 'SF952000111VE',
+      shipmentStatus: 'IN_TRANSIT',
+      currentStatus: 'In Transit',
+      statusCode: 'IT',
+      activities: [{ date: '2026-12-18T06:00:00Z', activity: 'Bagged at Hub', location: 'Delhi' }],
+      raw: { shipment_status: 'IN_TRANSIT', label_url: 'https://shazam.velocity.in/labels/SF952.pdf' },
+    } as any);
+
+    const result = await trackingService.syncShipmentTracking('SF952000111VE');
+
+    expect(result.tracking?.status).toBe('Delivered');
+    expect(result.tracking?.history).toEqual(existingHistory);
+    expect(prismaStub.shipment.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 951 },
+        data: expect.not.objectContaining({
+          trackingStatus: 'In Transit',
+        }),
+      })
+    );
+  });
 });

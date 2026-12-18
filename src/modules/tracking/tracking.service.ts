@@ -757,9 +757,32 @@ case 'IN_TRANSIT':
 
     const mapped = velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus || vTracking.currentStatus);
     const terminalProtected = ['DELIVERED', 'RTO_DELIVERED'].includes(shipment.status);
+    const freshLabel = vTracking.raw?.label_url;
+    if (terminalProtected && mapped.shipmentStatus !== shipment.status) {
+      const untouched = await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          trackingUpdatedAt: new Date(),
+          ...(freshLabel && !shipment.labelUrl ? { labelUrl: freshLabel } : {}),
+        },
+        include: { order: { include: { items: true } } },
+      }).catch(() => shipment);
+      return {
+        shipment: untouched,
+        tracking: {
+          status: shipment.trackingStatus || mapped.description,
+          courier: 'Velocity',
+          waybill: shipment.waybillNumber,
+          trackUrl: vTracking.trackUrl,
+          history: Array.isArray(shipment.trackingHistory) ? shipment.trackingHistory : [],
+        },
+        progressed: false,
+      };
+    }
+
     let progressed = false;
 
-    if (mapped.shipmentStatus !== shipment.status && !(terminalProtected && mapped.shipmentStatus !== shipment.status)) {
+    if (mapped.shipmentStatus !== shipment.status) {
       await this.handleStatusChange(
         shipment,
         shipment.status,
@@ -794,7 +817,6 @@ case 'IN_TRANSIT':
       await this.saveNewTrackingLogs(shipment.id, newScans);
     }
 
-    const freshLabel = vTracking.raw?.label_url;
     const latestLoc =
       vTracking.activities?.find((a) => Boolean(a.location))?.location ||
       vTracking.destination ||

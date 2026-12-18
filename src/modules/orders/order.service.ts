@@ -1442,6 +1442,7 @@ await shopifyService.syncOrderToDb(order);
 
     let existingShipmentResult: any = null;
     let externalFoundAwb = false;
+    let externalDetectedAwb: string | null = null;
     let preDispatchGuruAwb: string | null = null;
     if (omsGuruSyncService.isEnabled()) {
       try {
@@ -1449,6 +1450,7 @@ await shopifyService.syncOrderToDb(order);
         const tr = guruPre?.shipmentTracker ? String(guruPre.shipmentTracker).trim() : '';
         if (tr && tr !== cancelledLocalAwb) {
           preDispatchGuruAwb = tr;
+          externalDetectedAwb = tr;
           externalFoundAwb = true;
         }
         if (guruPre?.lastId) candidateRefIds.push(String(guruPre.lastId));
@@ -1467,6 +1469,7 @@ await shopifyService.syncOrderToDb(order);
         const latestF = activeF[activeF.length - 1];
         const fAwb = String(latestF?.tracking_number || latestF?.tracking_numbers?.[0] || '').trim();
         if (fAwb && fAwb !== cancelledLocalAwb) {
+          externalDetectedAwb = fAwb;
           externalFoundAwb = true;
         }
       } catch {
@@ -1502,6 +1505,7 @@ await shopifyService.syncOrderToDb(order);
             knownAwb: preDispatchGuruAwb,
           });
           if (velReconcile?.awbCode && velReconcile.awbCode.trim() !== cancelledLocalAwb) {
+            externalDetectedAwb = velReconcile.awbCode.trim();
             externalFoundAwb = true;
           }
         } catch {
@@ -1512,13 +1516,22 @@ await shopifyService.syncOrderToDb(order);
 
     if (!externalFoundAwb && typeof (delhiveryService as any).fetchPackagesByRefIds === 'function') {
       try {
-        const pkgs = await delhiveryService.fetchPackagesByRefIds(Array.from(new Set(candidateRefIds)));
+        const uniqueRefs = Array.from(new Set(candidateRefIds.map((v) => String(v || '').trim()).filter(Boolean)));
+        const normalizedRefs = new Set(uniqueRefs.map((v) => v.replace(/^#/, '').toLowerCase()).filter(Boolean));
+        const pkgs = await delhiveryService.fetchPackagesByRefIds(uniqueRefs);
         const activePkg = pkgs.find((pkg: any) => {
           const wb = String(pkg?.Shipment?.AWB || '').trim();
+          if (!wb || wb === cancelledLocalAwb) return false;
           const instr = String(pkg?.Shipment?.Status?.Instructions || '').toLowerCase();
-          return Boolean(wb) && wb !== cancelledLocalAwb && !instr.includes('seller cancelled');
+          if (instr.includes('seller cancelled')) return false;
+          const refClean = String(pkg?.Shipment?.ReferenceNo || '').trim().replace(/^#/, '').toLowerCase();
+          return (
+            normalizedRefs.has(refClean) ||
+            Boolean(preDispatchGuruAwb && wb.toLowerCase() === preDispatchGuruAwb.toLowerCase())
+          );
         });
         if (activePkg?.Shipment?.AWB) {
+          externalDetectedAwb = String(activePkg.Shipment.AWB).trim();
           externalFoundAwb = true;
         }
       } catch {
@@ -1540,6 +1553,9 @@ await shopifyService.syncOrderToDb(order);
           ...(reconciled.courier ? { courier: reconciled.courier } : {}),
         };
       }
+      throw new Error(
+        `Existing external shipment (${externalDetectedAwb || 'detected'}) exists for ${verifiedOrder.shopifyOrderName}; refusing to double-book`
+      );
     }
 
     let waybillNumber: string;

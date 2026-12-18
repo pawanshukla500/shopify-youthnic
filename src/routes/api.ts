@@ -2521,7 +2521,7 @@ router.post('/orders/sync-channel', async (_req: Request, res: Response): Promis
     const syncedCount = await orderService.syncOrdersFromShopify();
     res.json({
       success: true,
-      message: `Synchronized ${syncedCount} channel orders from Shopify, OMS Guru, Velocity & Delhivery ONE`,
+      message: `Synced ${syncedCount} order(s) from Shopify and ran external AWB reconciliation`,
       syncedCount,
     });
   } catch (error: any) {

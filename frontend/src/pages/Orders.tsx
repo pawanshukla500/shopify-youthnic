@@ -424,7 +424,7 @@ export function Orders() {
     setIsSyncingChannel(true)
     try {
       const res = await syncChannelOrders()
-      toast.toast('success', res.message || `Synchronized ${res.syncedCount} channel orders across Shopify, Velocity & Delhivery ONE!`)
+      toast.toast('success', res.message || `Synced ${res.syncedCount} order(s) from Shopify and ran external reconciliation.`)
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
     } catch (err: any) {
       toast.toast('error', apiError(err))

@@ -63,6 +63,9 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
   const link = view?.omsGuru
   const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber)
   const localAwb = order.shipment?.waybillNumber || null
+  const hasLiveLocalAwb = Boolean(
+    localAwb && !['ERROR', 'CANCELLED'].includes(String(order.shipment?.status || ''))
+  )
   const guruAwb = link?.shipmentTracker || null
   const outcomeTone =
     link?.lastOutcome === 'VERIFIED' || link?.lastOutcome === 'MATCHED'
@@ -105,7 +108,7 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
             <span className="omsguru-summary-note">
               {link?.pendingReason ||
                 link?.lastError ||
-                (localAwb
+                (hasLiveLocalAwb
                   ? `Local shipment linked (${isVel ? 'Velocity' : order.shipment?.courier || 'Carrier'}: ${localAwb}).`
                   : 'Reconciles external shipments created via OMS Guru or Velocity API and pulls live tracking scans.')}
             </span>
@@ -125,7 +128,7 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
             <div>
               <dt>AWB generation state</dt>
               <dd>
-                {(view?.awbGenerated ?? Boolean(localAwb))
+                {(view?.awbGenerated ?? hasLiveLocalAwb)
                   ? `Generated (${isVel ? 'Velocity' : order.shipment?.courier || 'Courier'})`
                   : guruAwb
                   ? 'Generated in OMS Guru (syncing)'

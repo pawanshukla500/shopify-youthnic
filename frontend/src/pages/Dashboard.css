@@ -141,7 +141,7 @@
 .dash-triage-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-lg, 12px);
   padding: 15px 18px;
   display: flex;
   align-items: center;
@@ -150,13 +150,26 @@
   cursor: pointer;
   text-align: left;
   width: 100%;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  box-shadow: none;
+  transition: border-color 120ms cubic-bezier(.2, .8, .2, 1), background-color 120ms cubic-bezier(.2, .8, .2, 1), transform 120ms cubic-bezier(.2, .8, .2, 1);
 }
 
 .dash-triage-card:hover {
-  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
-  box-shadow: var(--shadow-sm);
-  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dash-triage-card:hover {
+    transform: translateY(-1px);
+    transition-duration: 150ms;
+  }
+}
+
+.dash-triage-card:active {
+  transform: translateY(1px) scale(.985);
+  transition-duration: 90ms;
 }
 
 .dash-triage-main {
@@ -816,15 +829,15 @@
 .dash-modal-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.28);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-md);
   width: 100%;
   max-width: 760px;
   max-height: min(86vh, 720px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: dashModalPop 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: dashModalPop 150ms cubic-bezier(.2, .8, .2, 1);
 }
 
 @keyframes dashModalPop {
@@ -975,9 +988,13 @@
 
 .dash-modal-stat strong {
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+}
+
+.dash-modal-stat strong.tone-green {
+  color: var(--tone-success-fg);
 }
 
 .dash-modal-footer {
@@ -1030,39 +1047,41 @@
   padding: 14px;
 }
 
-/* Dark theme adjustments for tokens inside CSS */
+/* Dark theme adjustments & Taste Skill 44px phone tap targets */
+[data-theme="dark"] .dash-carrier-logo,
 .app-shell.theme-dark .dash-carrier-logo {
   background: #ffffff;
 }
 
+[data-theme="dark"] .dash-period-btn.active,
 .app-shell.theme-dark .dash-period-btn.active {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--ink);
+  color: var(--panel);
 }
 
-.app-shell.theme-dark .dash-wrap .button-secondary {
-  background: #1e293b;
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
+[data-theme="dark"] .dash-badge.red,
+.app-shell.theme-dark .dash-badge.red {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
 }
 
-.app-shell.theme-dark .dash-wrap .button-secondary:hover:not(:disabled) {
-  background: #334155;
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
-}
-
-.app-shell.theme-dark .dash-badge.green { color: #34d399; }
-.app-shell.theme-dark .dash-badge.blue { color: #60a5fa; }
-.app-shell.theme-dark .dash-badge.amber { color: #fbbf24; }
-.app-shell.theme-dark .dash-badge.red { color: #f87171; }
-
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--blue);
+.dash-wrap :is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--focus-ring, var(--blue));
   outline-offset: 2px;
+  transition: none;
+}
+
+@media (max-width: 768px) {
+  .dash-wrap :is(.dash-period-btn, .dash-toolbar .button, .dash-link-btn, .dash-modal-close, .dash-calc-field input, .dash-calc-field select, .dash-modal-footer .button, .dash-modal-item-actions .button) {
+    min-height: 44px;
+  }
+  .dash-modal-close {
+    min-width: 44px;
+  }
+  .dash-period-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

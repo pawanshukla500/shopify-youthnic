@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-11  
+> **Last Verified**: 2026-12-18  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -201,5 +201,10 @@ cmd.exe /c "cd frontend && npm run build"
 - Added `src/modules/accounts/provider-bill-sync.service.ts` (`syncProviderBillsFromGmail`, `parseEasebuzzGstInvoicePdf`, `parseVelocityInvoiceEmailAndXlsx`) + `POST /api/accounts/provider-bills/sync` + cron hook in `scheduler.ts` + UI button (`Fetch Easebuzz & Velocity bills (API)`) in `frontend/src/pages/Accounts.tsx`.
 - Fixed Easebuzz CSV parsing in `reconciliation.service.ts` (`GatewaySettlementOrder.transactionAmount` stores gross Transaction Amount rather than net Settlement Amount) & `monthly-pack.service.ts` (attributes Easebuzz fee month by payout `GatewaySettlementBatch.settlementDate` so Nov 30 payout batches credited Dec 1 match Easebuzz GST Invoice `₹6,345.46` with zero variance).
 - Fixed `velocity-financial-sync.service.ts` (`summarizeVelocityCharges`): subtracts `transactionType="credit"` / `shipment_cod_credit` events instead of counting positive-amount COD credits as debits.
+
+### 2026-12-18 — Taste Skill v2.6.0 UI System, Prepaid `#CONFIRMED` Gate & External OMS Guru / Velocity Sync
+- **Skills upgraded (`v2.6.0`)**: Installed `design-taste-frontend` and `taste-copywriting` from `Leonxlnx/taste-skill` (`v2.6.0`, text-only without hooks/scripts/assets) into `.agents/skills/` and `.claude/skills/`, preserving `references/` (`system.md`, `motion.md`, `cards.md`). Applied consistent token styling, sentence-case UI labels, accessible tab keyboard navigation, Escape/focus-trap modals, and 44px mobile touch targets across **Dashboard** (Queue, Settlement Batch, and Rate Calculator pop-ups), **Orders** (all 9 tabs, `#CONFIRMED` chip, row `More` menu, Bulk progress bar, Cancel/Delete/Pickup/NDR modals), and **Order Detail** (Next Step, Logistics Actions, Money Card, Exchange modal, and OMS Guru card).
+- **Prepaid manual `#CONFIRMED` workflow**: Prepaid orders now wait in `new` intake until manually confirmed in Youthnic (`POST /api/orders/:id/confirm` or `/confirm-cod`), which writes the `#CONFIRMED` tag to Shopify & Postgres (preserving OMS approval tags across out-of-order Shopify webhooks), enforces `#CONFIRMED` in `isApprovedForDispatch` / `calculateOrderStatus` / `dispatchOrder`, and logs `PREPAID_APPROVED`. Verified across `Dashboard`, `Orders`, `OrderDetail`, `workflow-map.ts`, and `tests/prepaid-manual-confirmation.spec.ts`.
+- **External OMS Guru + Velocity reconciliation**: Added `velocityService.findShipmentForReconciliation`, `hydrateExternalShipmentDetails` in `order.service.ts`, external `labelUrl` + status backfill in `velocity-financial-sync.service.ts`, automatic reconcile trigger from `/api/orders/:id/omsguru/sync`, non-Delhivery `/api/orders/:id/track` Velocity fallback, `SF\d+.*VE` Shadowfax Velocity courier matching, and `OrderOmsGuru` panel in `OrderDetail` (**Shipment** and **Details** tabs). Verified in `tests/external-fulfillment-reconciliation.spec.ts`.
 
 

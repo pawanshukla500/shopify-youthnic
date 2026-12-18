@@ -4,6 +4,7 @@ import {
   getOrders,
   apiError,
   api,
+  confirmOrder,
   confirmCodOrder,
   cancelOrder,
   deleteOrder,
@@ -18,7 +19,7 @@ import {
   syncBulkExternalFulfillments,
 } from '../api'
 import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../lib'
-import { classifyOrderTab, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
@@ -87,10 +88,11 @@ export function ShopifyTagList({ tags }: { tags?: string | null }) {
 
   return (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-      {tagList.slice(0, 2).map((tag) => {
+      {tagList.slice(0, 3).map((tag) => {
         const lower = tag.toLowerCase()
         let modifier = 'tag-default'
-        if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
+        if (lower === '#confirmed') modifier = 'tag-confirmed'
+        else if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
         else if (lower.includes('rebilled')) modifier = 'tag-rebilled'
         else if (lower.includes('gokwik') || lower.includes('kwik')) modifier = 'tag-gokwik'
         else if (lower.includes('upi')) modifier = 'tag-upi'
@@ -102,9 +104,9 @@ export function ShopifyTagList({ tags }: { tags?: string | null }) {
           </span>
         )
       })}
-      {tagList.length > 2 && (
-        <span className="shopify-tag-pill tag-default" title={tagList.slice(2).join(', ')}>
-          +{tagList.length - 2}
+      {tagList.length > 3 && (
+        <span className="shopify-tag-pill tag-default" title={tagList.slice(3).join(', ')}>
+          +{tagList.length - 3}
         </span>
       )}
     </div>
@@ -277,11 +279,11 @@ export function Orders() {
     }
   }
 
-  // Confirm COD action
-  const handleConfirmCod = async (orderId: number) => {
+  // Confirm order action (Prepaid -> /confirm + #CONFIRMED; COD -> /confirm-cod + #CONFIRMED)
+  const handleConfirmCod = async (orderId: number, isPrepaid = false) => {
     setConfirmingCodId(orderId)
     try {
-      const res = await confirmCodOrder(orderId)
+      const res = isPrepaid ? await confirmOrder(orderId) : await confirmCodOrder(orderId)
       toast.toast('success', res.message || 'Order confirmed and ready for dispatch!')
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
     } catch (err: any) {
@@ -465,6 +467,50 @@ export function Orders() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
+
+  // Escape key & focus trap for all Orders pop-up dialogs
+  useEffect(() => {
+    const anyModalOpen = Boolean(showPickupModal || orderToCancel || orderToDelete || orderForNdr)
+    if (!anyModalOpen) return
+    const previous = document.activeElement as HTMLElement | null
+    const dialog = document.querySelector<HTMLElement>('.orders-page .modal-card')
+    const getControls = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]'
+        ) || []
+      )
+    requestAnimationFrame(() => getControls()[0]?.focus())
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (!isSubmittingPickup) setShowPickupModal(false)
+        if (!isCancelling) setOrderToCancel(null)
+        if (!isDeleting) setOrderToDelete(null)
+        if (!isSubmittingNdr) setOrderForNdr(null)
+        return
+      }
+      if (event.key === 'Tab') {
+        const items = getControls()
+        if (!items.length) return
+        const first = items[0]
+        const last = items[items.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      previous?.focus()
+    }
+  }, [showPickupModal, orderToCancel, orderToDelete, orderForNdr, isSubmittingPickup, isCancelling, isDeleting, isSubmittingNdr])
 
   // Extract unique customer states for the State dropdown filter
   const uniqueStates = useMemo(() => {
@@ -782,7 +828,7 @@ export function Orders() {
     if (!candidateOrders.length) {
       toast.toast(
         'error',
-        'None of the selected orders can be dispatched. Only prepaid or confirmed-COD orders without an AWB are dispatched; confirm COD orders first.'
+        'None of the selected orders can be dispatched. Only confirmed prepaid (#CONFIRMED) or confirmed COD orders without an AWB can be dispatched; confirm orders first.'
       )
       return
     }
@@ -886,13 +932,21 @@ export function Orders() {
     }
   }
 
-  // Bulk Confirm COD action
+  // Bulk Confirm Orders action (confirms both Prepaid and COD orders with #CONFIRMED tag)
   const handleBulkConfirmCod = async () => {
-    const candidateOrders = filtered.filter(
-      (o) => selectedOrderIds.has(o.id) && !isCodConfirmed(o) && (o.paymentMethod === 'COD' || o.shipment?.paymentMode === 'COD')
-    )
+    const candidateOrders = filtered.filter((o) => {
+      const hasLiveAwb =
+        Boolean(o.shipment?.waybillNumber) && !['ERROR', 'CANCELLED'].includes(o.shipment?.status || '')
+      return (
+        selectedOrderIds.has(o.id) &&
+        !isApprovedForDispatch(o) &&
+        !isHighRtoCancel(o) &&
+        ['NEW', 'DISPATCH_PENDING'].includes(o.status) &&
+        !hasLiveAwb
+      )
+    })
     if (!candidateOrders.length) {
-      toast.toast('error', 'None of the selected orders are unconfirmed COD orders.')
+      toast.toast('error', 'None of the selected orders are unconfirmed orders awaiting #CONFIRMED approval.')
       return
     }
 
@@ -902,7 +956,7 @@ export function Orders() {
 
     for (const order of candidateOrders) {
       try {
-        await confirmCodOrder(order.id)
+        await (prepaidOrder(order) ? confirmOrder(order.id) : confirmCodOrder(order.id))
         confirmedCount++
       } catch (err) {
         failedCount++
@@ -910,7 +964,7 @@ export function Orders() {
     }
 
     setIsBulkConfirmingCod(false)
-    toast.toast('success', `Confirmed ${confirmedCount} COD orders for dispatch.${failedCount > 0 ? ` (${failedCount} failed)` : ''}`)
+    toast.toast('success', `Confirmed ${confirmedCount} order${confirmedCount === 1 ? '' : 's'} (#CONFIRMED) for dispatch.${failedCount > 0 ? ` (${failedCount} failed)` : ''}`)
     setSelectedOrderIds(new Set())
     await queryClient.invalidateQueries({ queryKey: ['orders'] })
   }
@@ -1107,7 +1161,7 @@ export function Orders() {
             onClick={() => setChannelFilter('ALL')}
             title="Show all orders"
           >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">All Orders</span></span>
+            <span className="kpi-stat-label"><span className="kpi-stat-label-text">All orders</span></span>
             <span className="kpi-stat-value" title={formatMoney(metrics.totalAmt)}>{formatMoney(metrics.totalAmt)}</span>
             <span className="kpi-stat-sub">{metrics.totalCount} orders total</span>
           </button>
@@ -1118,7 +1172,7 @@ export function Orders() {
             onClick={() => setChannelFilter(channelFilter === 'COD' ? 'ALL' : 'COD')}
             title="Cash on Delivery orders"
           >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">Cash on Delivery</span></span>
+            <span className="kpi-stat-label"><span className="kpi-stat-label-text">Cash on delivery</span></span>
             <span className="kpi-stat-value" title={formatMoney(metrics.codAmt)}>{formatMoney(metrics.codAmt)}</span>
             <span className="kpi-stat-sub">{metrics.codCount} COD orders</span>
           </button>
@@ -1129,7 +1183,7 @@ export function Orders() {
             onClick={() => setChannelFilter(channelFilter === 'GOKWIK' ? 'ALL' : 'GOKWIK')}
             title="GoKwik 1-click prepaid orders"
           >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">GoKwik Prepaid</span></span>
+            <span className="kpi-stat-label"><span className="kpi-stat-label-text">GoKwik prepaid</span></span>
             <span className="kpi-stat-value" title={formatMoney(metrics.gokwikAmt)}>{formatMoney(metrics.gokwikAmt)}</span>
             <span className="kpi-stat-sub">{metrics.gokwikCount} 1-click orders</span>
           </button>
@@ -1140,14 +1194,14 @@ export function Orders() {
             onClick={() => setChannelFilter(channelFilter === 'PHONEPE' ? 'ALL' : 'PHONEPE')}
             title="PhonePe payment gateway orders"
           >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">PhonePe Prepaid</span></span>
+            <span className="kpi-stat-label"><span className="kpi-stat-label-text">PhonePe prepaid</span></span>
             <span className="kpi-stat-value" title={formatMoney(metrics.phonepeAmt)}>{formatMoney(metrics.phonepeAmt)}</span>
             <span className="kpi-stat-sub">{metrics.phonepeCount} PG orders</span>
           </button>
 
           {/* AWB logistics cost — informational, not a filter */}
           <div className="kpi-stat kpi-stat-static" title="Total estimated AWB freight across the current order set">
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">AWB Logistics Cost</span></span>
+            <span className="kpi-stat-label"><span className="kpi-stat-label-text">AWB logistics cost</span></span>
             <span className="kpi-stat-value" title={formatMoney(metrics.totalShippingCost, 'INR')}>{formatMoney(metrics.totalShippingCost, 'INR')}</span>
             <span className="kpi-stat-sub">avg {formatMoney(metrics.avgShippingCost, 'INR')} / AWB</span>
           </div>
@@ -1157,35 +1211,32 @@ export function Orders() {
         <div className="kpi-group" role="group" aria-labelledby="kpi-action">
           <p className="kpi-group-title" id="kpi-action">Needs action</p>
           <div className="kpi-row">
-          {/* ⚡ Urgent Needs Dispatch (Prepaid & Confirmed COD) */}
           <button
             type="button"
             className={`kpi-stat ${channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING' ? 'is-active' : ''}`}
             onClick={() => setChannelFilter((channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING') ? 'ALL' : 'NEEDS_DISPATCH')}
-            title="Prepaid & confirmed-COD orders awaiting AWB generation"
+            title="Confirmed prepaid (#CONFIRMED) & confirmed COD orders awaiting AWB generation"
           >
             <span className="kpi-stat-label">
-              <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">Needs Dispatch</span>
+              <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">Needs dispatch</span>
             </span>
             <span className="kpi-stat-value is-danger">{metrics.needsDispatchCount} pending</span>
-            <span className="kpi-stat-sub">Prepaid & confirmed COD</span>
+            <span className="kpi-stat-sub">Confirmed prepaid & COD</span>
           </button>
 
-          {/* 🛍️ Delhivery One Channel: Pending AWB */}
           <button
             type="button"
             className={`kpi-stat ${channelFilter === 'DELHIVERY_PENDING_AWB' ? 'is-active' : ''}`}
             onClick={() => setChannelFilter(channelFilter === 'DELHIVERY_PENDING_AWB' ? 'ALL' : 'DELHIVERY_PENDING_AWB')}
-            title="Shopify channel orders still awaiting a Delhivery AWB"
+            title="Shopify channel orders still awaiting a carrier AWB"
           >
             <span className="kpi-stat-label">
-              <span className="kpi-dot is-green" /><span className="kpi-stat-label-text">Delhivery Channel</span>
+              <span className="kpi-dot is-green" /><span className="kpi-stat-label-text">Delhivery channel</span>
             </span>
-            <span className="kpi-stat-value">{metrics.pendingAwbCount} Pending AWB</span>
+            <span className="kpi-stat-value">{metrics.pendingAwbCount} pending AWB</span>
             <span className="kpi-stat-sub">Shopify: youthnic2024</span>
           </button>
 
-          {/* ⚠️ SLA Overdue (conditional) */}
           {metrics.delayedDispatchCount > 0 && (
             <button
               type="button"
@@ -1194,14 +1245,13 @@ export function Orders() {
               title="Orders past the 24-hour dispatch SLA"
             >
               <span className="kpi-stat-label">
-                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">SLA Overdue</span>
+                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">SLA overdue</span>
               </span>
               <span className="kpi-stat-value is-danger">{metrics.delayedDispatchCount} {metrics.delayedDispatchCount === 1 ? 'order' : 'orders'}</span>
               <span className="kpi-stat-sub">&gt;24h dispatch SLA</span>
             </button>
           )}
 
-          {/* 🚨 NDR Exceptions (conditional) */}
           {metrics.ndrCount > 0 && (
             <button
               type="button"
@@ -1210,7 +1260,7 @@ export function Orders() {
               title="Non-delivery reports needing action"
             >
               <span className="kpi-stat-label">
-                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">NDR Exceptions</span>
+                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">NDR exceptions</span>
               </span>
               <span className="kpi-stat-value is-warning">{metrics.ndrCount} failed</span>
               <span className="kpi-stat-sub">Action needed</span>
@@ -1249,8 +1299,26 @@ export function Orders() {
         </div>
       )}
 
-      {/* Operational stage tabs — New / Ready to Ship / In Transit / Delivered / Return / Cancel */}
-      <div className="analytics-tabs-bar" style={{ marginBottom: '16px' }} role="tablist" aria-label="Order stages">
+      {/* Operational stage tabs — one unified Taste Skill ink pill marks the active tab */}
+      <div
+        className="analytics-tabs-bar orders-tabs-bar"
+        role="tablist"
+        aria-label="Order stages"
+        onKeyDown={(e) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+          e.preventDefault()
+          const idx = ORDER_TABS.findIndex((t) => t.key === activeTab)
+          const next =
+            e.key === 'Home'
+              ? 0
+              : e.key === 'End'
+              ? ORDER_TABS.length - 1
+              : (idx + (e.key === 'ArrowRight' ? 1 : -1) + ORDER_TABS.length) % ORDER_TABS.length
+          setTabAndUrl(ORDER_TABS[next].key)
+          const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+          btns[next]?.focus()
+        }}
+      >
         {ORDER_TABS.map((tab) => {
           const count = tabCounts[tab.key]
           const isActive = activeTab === tab.key
@@ -1259,28 +1327,28 @@ export function Orders() {
               key={tab.key}
               type="button"
               role="tab"
+              tabIndex={isActive ? 0 : -1}
               aria-selected={isActive}
               className={`analytics-tab-btn ${isActive ? 'active' : ''}`}
               onClick={() => setTabAndUrl(tab.key)}
               title={tab.hint}
-              style={isActive && tab.color !== '#0f172a' ? { background: tab.color, borderColor: tab.color, color: '#ffffff' } : undefined}
             >
               <span>{tab.label}</span>
-              <span className="tab-badge" style={isActive ? { background: 'rgba(15, 23, 42, 0.32)', color: '#ffffff' } : undefined}>
+              <span className="tab-badge">
                 {count ?? '…'}
               </span>
             </button>
           )
         })}
       </div>
-      <p style={{ margin: '-8px 0 16px', color: 'var(--muted)', fontSize: '13px' }}>
+      <p className="orders-tab-hint">
         {ORDER_TABS.find((tab) => tab.key === activeTab)?.hint}
       </p>
 
       <Panel className="filters-panel">
         <div className="filters-row" style={{ flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
           {/* Enhanced Search Bar */}
-          <label className="search-field" style={{ minWidth: '280px', flex: 1 }}>
+          <label className="search-field" style={{ minWidth: 'min(240px, 100%)', flex: 1 }}>
             <Icon name="search" size={18} />
             <input
               ref={searchInputRef}
@@ -1302,12 +1370,12 @@ export function Orders() {
             )}
           </label>
 
-          <FormField label="Customer State">
+          <FormField label="Customer state">
             <select
               value={selectedState}
               onChange={(event) => setSelectedState(event.target.value)}
             >
-              <option value="">All States ({uniqueStates.length})</option>
+              <option value="">All states ({uniqueStates.length})</option>
               {uniqueStates.map((item) => (
                 <option key={item} value={item}>
                   {item}
@@ -1333,11 +1401,9 @@ export function Orders() {
 
         {/* One primary action; the rest stay neutral so the main sync stands out */}
         <div className="filters-actions">
-          {/* Sync Orders from Shopify Button */}
           <button
             type="button"
-            className="btn-export"
-            style={{ background: 'var(--blue)', color: '#ffffff', borderColor: 'var(--blue-hover)' }}
+            className="btn-export btn-export-primary"
             onClick={handleSyncShopify}
             disabled={isSyncingShopify}
             title="Fetch new and historical orders directly from Shopify"
@@ -1346,7 +1412,6 @@ export function Orders() {
             <span>{isSyncingShopify ? 'Syncing Shopify…' : 'Sync Shopify'}</span>
           </button>
 
-          {/* Sync Delhivery Channel Button */}
           <button
             type="button"
             className="btn-export"
@@ -1355,22 +1420,20 @@ export function Orders() {
             title="Synchronize all unfulfilled orders with Delhivery One Shopify channel"
           >
             <Icon name="truck" size={15} />
-            <span>{isSyncingChannel ? 'Syncing Channel…' : 'Sync Delhivery Channel'}</span>
+            <span>{isSyncingChannel ? 'Syncing channel…' : 'Sync Delhivery channel'}</span>
           </button>
 
-          {/* Fetch External Fulfillment / Delhivery ONE AWBs Button */}
           <button
             type="button"
             className="btn-export"
             onClick={handleSyncExternalFulfillments}
             disabled={isSyncingExternal}
-            title="Automatically check and fetch fulfillment tracking & carrier for orders manifested via OMS Guru, external apps, or directly in Delhivery ONE panel"
+            title="Reconcile fulfillment tracking & carrier details for orders processed via OMS Guru, Velocity API, or Delhivery ONE"
           >
             <Icon name="zap" size={15} />
-            <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch External AWBs'}</span>
+            <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch external AWBs'}</span>
           </button>
 
-          {/* Download Report Button */}
           <button
             type="button"
             className="btn-export"
@@ -1380,8 +1443,8 @@ export function Orders() {
             <Icon name="download" size={15} />
             <span>
               {selectedOrderIds.size > 0
-                ? `Export Selected (${selectedOrderIds.size})`
-                : `Export Report (${filtered.length})`}
+                ? `Export selected (${selectedOrderIds.size})`
+                : `Export report (${filtered.length})`}
             </span>
           </button>
 
@@ -1418,10 +1481,10 @@ export function Orders() {
                   <th className="col-order">Order</th>
                   <th className="col-product">Product</th>
                   <th className="col-customer">Customer</th>
-                  <th className="col-value">Value & Freight</th>
+                  <th className="col-value">Value & freight</th>
                   <th className="col-pay">Payment</th>
                   <th className="col-status">Status</th>
-                  <th className="col-logistics">Logistics & Actions</th>
+                  <th className="col-logistics">Logistics & actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1456,6 +1519,11 @@ export function Orders() {
                         <div className="order-cell">
                           <div className="order-cell-top">
                             <a className="order-name">{order.shopifyOrderName}</a>
+                            {hasConfirmedTag(order.tags) && (
+                              <span className="flag-chip is-confirmed" title="Manually confirmed (#CONFIRMED tag on Shopify)">
+                                #CONFIRMED
+                              </span>
+                            )}
                             {order.isDispatchOverdue && (
                               <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (>24h SLA). Expedite shipping.`}>
                                 +{order.dispatchOverdueHours}h
@@ -1605,7 +1673,7 @@ export function Orders() {
                           confirmingCod={confirmingCodId === order.id}
                           refunding={refundingOrderId === order.id}
                           onDispatch={() => handleSingleDispatch(order.id)}
-                          onConfirmCod={() => handleConfirmCod(order.id)}
+                          onConfirmCod={() => handleConfirmCod(order.id, prepaidOrder(order))}
                           onCancel={() => setOrderToCancel(order)}
                           onDelete={() => setOrderToDelete(order)}
                           onNdr={() => setOrderForNdr(order)}
@@ -1639,48 +1707,26 @@ export function Orders() {
 
       {/* Real-time Bulk Dispatch Floating Progress Banner */}
       {bulkDispatchProgress && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            bottom: '84px',
-            right: '24px',
-            zIndex: 9999,
-            background: 'rgba(15, 23, 42, 0.96)',
-            border: '1px solid rgba(139, 92, 246, 0.5)',
-            borderRadius: '10px',
-            padding: '12px 18px',
-            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 0 15px rgba(139, 92, 246, 0.3)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            minWidth: '320px',
-            backdropFilter: 'blur(8px)',
-            color: 'var(--canvas)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-            <span style={{ fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span className="kpi-dot is-amber" style={{ width: 8, height: 8 }} />
-              Dispatching: {bulkDispatchProgress.orderName}
+        <div className="bulk-progress-card" role="status" aria-live="polite">
+          <div className="bulk-progress-head">
+            <span className="bulk-progress-title">
+              <span className="kpi-dot is-green" />
+              Dispatching {bulkDispatchProgress.orderName}
             </span>
-            <span style={{ fontSize: '12px', color: 'var(--purple)', fontWeight: 600 }}>
+            <span className="bulk-progress-count">
               {bulkDispatchProgress.current} / {bulkDispatchProgress.total}
             </span>
           </div>
-          <div style={{ width: '100%', height: '6px', background: 'rgba(255, 255, 255, 0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+          <div className="bulk-progress-track">
             <div
+              className="bulk-progress-fill"
               style={{
                 width: `${Math.round((bulkDispatchProgress.current / bulkDispatchProgress.total) * 100)}%`,
-                height: '100%',
-                background: 'var(--purple)',
-                transition: 'width 0.3s ease',
               }}
             />
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted-light)' }}>
-            <span>Processing real-time &rarr; Ready to Ship</span>
+          <div className="bulk-progress-meta">
+            <span>Moving to Ready to ship</span>
             <span>{bulkDispatchProgress.completed} ready{bulkDispatchProgress.failed > 0 ? ` · ${bulkDispatchProgress.failed} failed` : ''}</span>
           </div>
         </div>
@@ -1713,39 +1759,36 @@ export function Orders() {
             </span>
           </button>
 
-          {/* Direct File Download Labels */}
           <button
             type="button"
             className="bulk-btn bulk-btn-secondary"
             onClick={handleBulkDownloadLabelsDirect}
             disabled={isBulkDownloadingLabelsDirect}
-            title="Directly download consolidated shipping labels and GST invoices as a PDF file (Label then Invoice)"
+            title="Directly download consolidated shipping labels and GST invoices as a PDF file"
           >
             <Icon name="download" size={15} />
-            <span className="bulk-btn-label">{isBulkDownloadingLabelsDirect ? 'Downloading…' : 'DL Labels'}</span>
+            <span className="bulk-btn-label">{isBulkDownloadingLabelsDirect ? 'Downloading…' : 'Download labels'}</span>
           </button>
 
-          {/* Direct Bulk Invoices Download (Single combined file) */}
           <button
             type="button"
             className="bulk-btn bulk-btn-secondary"
             onClick={handleBulkDownloadInvoicesDirect}
             disabled={isBulkDownloadingInvoicesDirect}
-            title="Directly download consolidated GST invoices for all selected orders into a single file without opening a new tab"
+            title="Directly download consolidated GST invoices for all selected orders"
           >
             <Icon name="download" size={15} />
-            <span className="bulk-btn-label">{isBulkDownloadingInvoicesDirect ? 'Downloading…' : 'DL Invoices'}</span>
-            <span className="bulk-btn-meta">GST</span>
+            <span className="bulk-btn-label">{isBulkDownloadingInvoicesDirect ? 'Downloading…' : 'Download invoices'}</span>
           </button>
 
           <button
             type="button"
             className="bulk-btn bulk-btn-secondary"
             onClick={() => setShowPickupModal(true)}
-            title="Forward parcels: a warehouse pickup is created automatically after dispatch. Use this to submit the same guarded next-day warehouse batch."
+            title="Submit the next-day warehouse pickup batch to Delhivery"
           >
             <Icon name="truck" size={15} />
-            <span className="bulk-btn-label">Schedule Pickup</span>
+            <span className="bulk-btn-label">Schedule pickup</span>
           </button>
 
           <button
@@ -1753,10 +1796,10 @@ export function Orders() {
             className="bulk-btn bulk-btn-secondary"
             onClick={handleBulkConfirmCod}
             disabled={isBulkConfirmingCod}
-            title="Confirm selected unconfirmed COD orders"
+            title="Confirm selected unconfirmed Prepaid and COD orders (#CONFIRMED tag)"
           >
             <Icon name="check" size={15} />
-            <span className="bulk-btn-label">{isBulkConfirmingCod ? 'Confirming…' : 'Confirm COD'}</span>
+            <span className="bulk-btn-label">{isBulkConfirmingCod ? 'Confirming…' : 'Confirm orders'}</span>
           </button>
 
           <button
@@ -1766,8 +1809,7 @@ export function Orders() {
             title="Export selected orders as CSV"
           >
             <Icon name="download" size={15} />
-            <span className="bulk-btn-label">Export</span>
-            <span className="bulk-btn-meta">CSV</span>
+            <span className="bulk-btn-label">Export CSV</span>
           </button>
 
           <button
@@ -1778,7 +1820,7 @@ export function Orders() {
             title="Verify payments for selected orders"
           >
             <Icon name="shield" size={15} />
-            <span className="bulk-btn-label">{isBulkVerifying ? 'Verifying…' : 'Verify Payments'}</span>
+            <span className="bulk-btn-label">{isBulkVerifying ? 'Verifying…' : 'Verify payments'}</span>
           </button>
 
           <button
@@ -1796,24 +1838,32 @@ export function Orders() {
       {/* ─── Delhivery Pickup Scheduling Modal ─── */}
       {showPickupModal && (
         <div className="modal-backdrop" onClick={() => !isSubmittingPickup && setShowPickupModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="orders-pickup-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '500px' }}
+          >
             <div className="modal-header">
               <div className="modal-header-left">
-                <div className="modal-icon-badge primary" style={{ background: 'rgba(37, 99, 235, 0.08)', color: 'var(--blue)' }}>
+                <div className="modal-icon-badge info">
                   <Icon name="truck" size={20} />
                 </div>
                 <div>
-                  <h3 className="modal-title">Schedule Delhivery Pickup</h3>
-                  <p className="modal-desc">Forward warehouse pickup. Delhivery allows one open request per location. Reverse customer pickups are booked when you create a return, not here.</p>
+                  <h3 id="orders-pickup-modal-title" className="modal-title">Schedule Delhivery pickup</h3>
+                  <p className="modal-desc">Forward warehouse pickup. Delhivery allows one open request per location.</p>
                 </div>
               </div>
               <button
                 type="button"
                 className="modal-close-btn"
+                aria-label="Close pickup dialog"
                 disabled={isSubmittingPickup}
                 onClick={() => setShowPickupModal(false)}
               >
-                ✕
+                <Icon name="close" size={16} />
               </button>
             </div>
 
@@ -1823,7 +1873,7 @@ export function Orders() {
               <p>A response without a confirmed pickup ID is shown for review, never treated as a scheduled pickup.</p>
             </div>
 
-            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '12px' }}>
+            <div className="modal-footer">
               <button
                 type="button"
                 className="modal-btn-cancel"
@@ -1834,20 +1884,11 @@ export function Orders() {
               </button>
               <button
                 type="button"
-                className="modal-btn-primary"
-                style={{
-                  background: '#2563eb',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '8px 16px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
+                className="button button-primary"
                 disabled={isSubmittingPickup}
                 onClick={handleSchedulePickup}
               >
-                {isSubmittingPickup ? 'Scheduling with Delhivery...' : '🚚 Schedule Pickup'}
+                {isSubmittingPickup ? 'Scheduling…' : 'Schedule pickup'}
               </button>
             </div>
           </div>
@@ -1857,20 +1898,27 @@ export function Orders() {
       {/* ─── Cancel Order Confirmation Trigger Modal ─── */}
       {orderToCancel && (
         <div className="modal-backdrop" onClick={() => !isCancelling && setOrderToCancel(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="orders-cancel-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <div className="modal-header-left">
                 <div className="modal-icon-badge danger">
                   <Icon name="alert" size={20} />
                 </div>
                 <div>
-                  <h3 className="modal-title">Cancel Order {orderToCancel.shopifyOrderName}</h3>
+                  <h3 id="orders-cancel-modal-title" className="modal-title">Cancel order {orderToCancel.shopifyOrderName}</h3>
                   <p className="modal-desc">Review cancellation details before proceeding.</p>
                 </div>
               </div>
               <button
                 type="button"
                 className="modal-close-btn"
+                aria-label="Close cancel dialog"
                 disabled={isCancelling}
                 onClick={() => setOrderToCancel(null)}
               >
@@ -1893,7 +1941,7 @@ export function Orders() {
                 <div className="modal-warning-alert">
                   <Icon name="alert" size={16} />
                   <div>
-                    <strong>{orderToCancel.shipment.courier || 'Carrier'} Shipment Active (AWB: {orderToCancel.shipment.waybillNumber})</strong>
+                    <strong>{orderToCancel.shipment.courier || 'Carrier'} shipment active (AWB: {orderToCancel.shipment.waybillNumber})</strong>
                     <div style={{ marginTop: '2px' }}>
                       {orderToCancel.shipment.courier?.toLowerCase() === 'delhivery'
                         ? 'Cancelling this order will automatically trigger a shipment cancellation request to Delhivery.'
@@ -1903,12 +1951,12 @@ export function Orders() {
                 </div>
               )}
 
-              <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 12px', fontSize: '12px', color: 'var(--green)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div className="orders-modal-note is-success">
                 <Icon name="check" size={16} />
                 <span>Shopify order will be marked cancelled and tagged with CANCELLED.</span>
               </div>
 
-              <FormField label="Cancellation Reason">
+              <FormField label="Cancellation reason">
                 <select
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
@@ -1932,7 +1980,7 @@ export function Orders() {
                 disabled={isCancelling}
                 onClick={() => setOrderToCancel(null)}
               >
-                Never Mind
+                Keep order
               </button>
               <button
                 type="button"
@@ -1941,7 +1989,7 @@ export function Orders() {
                 onClick={handleConfirmCancel}
               >
                 <Icon name="close" size={14} />
-                {isCancelling ? 'Cancelling Order…' : 'Confirm Order Cancellation'}
+                {isCancelling ? 'Cancelling order…' : 'Confirm Order Cancellation'}
               </button>
             </div>
           </div>
@@ -1951,20 +1999,27 @@ export function Orders() {
       {/* ─── Delete Order Confirmation Trigger Modal ─── */}
       {orderToDelete && (
         <div className="modal-backdrop" onClick={() => !isDeleting && setOrderToDelete(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="orders-delete-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <div className="modal-header-left">
                 <div className="modal-icon-badge danger">
                   <Icon name="alert" size={20} />
                 </div>
                 <div>
-                  <h3 className="modal-title">Delete Order {orderToDelete.shopifyOrderName}</h3>
+                  <h3 id="orders-delete-modal-title" className="modal-title">Delete order {orderToDelete.shopifyOrderName}</h3>
                   <p className="modal-desc">Permanent deletion confirmation</p>
                 </div>
               </div>
               <button
                 type="button"
                 className="modal-close-btn"
+                aria-label="Close delete dialog"
                 disabled={isDeleting}
                 onClick={() => setOrderToDelete(null)}
               >
@@ -1999,7 +2054,7 @@ export function Orders() {
                 disabled={isDeleting}
                 onClick={() => setOrderToDelete(null)}
               >
-                Keep Order
+                Keep order
               </button>
               <button
                 type="button"
@@ -2008,7 +2063,7 @@ export function Orders() {
                 onClick={handleConfirmDelete}
               >
                 <Icon name="close" size={14} />
-                {isDeleting ? 'Deleting Order…' : 'Permanently Delete'}
+                {isDeleting ? 'Deleting order…' : 'Permanently Delete'}
               </button>
             </div>
           </div>
@@ -2018,20 +2073,27 @@ export function Orders() {
       {/* ─── NDR Exception Resolution Modal ─── */}
       {orderForNdr && (
         <div className="modal-backdrop" onClick={() => !isSubmittingNdr && setOrderForNdr(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="orders-ndr-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <div className="modal-header-left">
                 <div className="modal-icon-badge danger">
                   <Icon name="alert" size={20} />
                 </div>
                 <div>
-                  <h3 className="modal-title">NDR Exception: {orderForNdr.shopifyOrderName}</h3>
-                  <p className="modal-desc">Delivery attempt failed · Immediate action required</p>
+                  <h3 id="orders-ndr-modal-title" className="modal-title">NDR exception: {orderForNdr.shopifyOrderName}</h3>
+                  <p className="modal-desc">Delivery attempt failed · Choose follow-up action</p>
                 </div>
               </div>
               <button
                 type="button"
                 className="modal-close-btn"
+                aria-label="Close NDR dialog"
                 disabled={isSubmittingNdr}
                 onClick={() => setOrderForNdr(null)}
               >
@@ -2051,113 +2113,71 @@ export function Orders() {
               </div>
 
               {orderForNdr.shipment && (
-                <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid var(--line)', borderRadius: '8px', padding: '12px', fontSize: '12px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                    <span style={{ fontWeight: 700, color: 'var(--red)' }}>
-                      Courier Status: {orderForNdr.shipment.courier || 'Delhivery'} (AWB: {orderForNdr.shipment.waybillNumber})
-                    </span>
-                    <span style={{ fontWeight: 700, color: 'var(--red)' }}>
-                      {orderForNdr.shipment.trackingStatus || 'Failed Delivery Attempt'}
-                    </span>
-                  </div>
-                  <div style={{ color: 'var(--red)', fontSize: '12px' }}>
-                    Location: {orderForNdr.shipment.trackingLocation || 'Destination Delivery Center'}
+                <div className="orders-modal-note is-danger">
+                  <div style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong>
+                        {orderForNdr.shipment.courier || 'Delhivery'} (AWB: {orderForNdr.shipment.waybillNumber})
+                      </strong>
+                      <strong>
+                        {orderForNdr.shipment.trackingStatus || 'Failed delivery attempt'}
+                      </strong>
+                    </div>
+                    <div>
+                      Location: {orderForNdr.shipment.trackingLocation || 'Destination delivery center'}
+                    </div>
                   </div>
                 </div>
               )}
 
-              <FormField label="Select NDR Action">
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '6px' }}>
-                  <label
-                    style={{
-                      border: ndrActionType === 'RE-ATTEMPT' ? '2px solid var(--blue)' : '1px solid var(--line)',
-                      background: ndrActionType === 'RE-ATTEMPT' ? 'var(--line-subtle)' : 'var(--panel)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
+              <FormField label="Select NDR action">
+                <div className="orders-ndr-grid">
+                  <label className={`orders-ndr-choice ${ndrActionType === 'RE-ATTEMPT' ? 'is-selected' : ''}`}>
                     <input
                       type="radio"
                       name="ndrAction"
                       value="RE-ATTEMPT"
                       checked={ndrActionType === 'RE-ATTEMPT'}
                       onChange={() => setNdrActionType('RE-ATTEMPT')}
-                      style={{ marginRight: '8px' }}
                     />
-                    <strong>Re-attempt Delivery</strong>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                      Request Delhivery to re-attempt delivery tomorrow and trigger WhatsApp alert to customer.
-                    </p>
+                    <strong>Re-attempt delivery</strong>
+                    <p>Request courier re-attempt tomorrow and notify customer via WhatsApp.</p>
                   </label>
 
-                  <label
-                    style={{
-                      border: ndrActionType === 'DEFER_DLV' ? '2px solid var(--purple)' : '1px solid var(--line)',
-                      background: ndrActionType === 'DEFER_DLV' ? 'var(--line-subtle)' : 'var(--panel)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
+                  <label className={`orders-ndr-choice ${ndrActionType === 'DEFER_DLV' ? 'is-selected' : ''}`}>
                     <input
                       type="radio"
                       name="ndrAction"
                       value="DEFER_DLV"
                       checked={ndrActionType === 'DEFER_DLV'}
                       onChange={() => setNdrActionType('DEFER_DLV')}
-                      style={{ marginRight: '8px' }}
                     />
-                    <strong>Defer Delivery Date</strong>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                      Delhivery async NDR API: deferred date max 6 days out. Returns UPL id.
-                    </p>
+                    <strong>Defer delivery date</strong>
+                    <p>Schedule delivery up to 6 days out via Delhivery async NDR API.</p>
                   </label>
 
-                  <label
-                    style={{
-                      border: ndrActionType === 'EDIT_DETAILS' ? '2px solid var(--green)' : '1px solid var(--line)',
-                      background: ndrActionType === 'EDIT_DETAILS' ? 'var(--line-subtle)' : 'var(--panel)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
+                  <label className={`orders-ndr-choice ${ndrActionType === 'EDIT_DETAILS' ? 'is-selected' : ''}`}>
                     <input
                       type="radio"
                       name="ndrAction"
                       value="EDIT_DETAILS"
                       checked={ndrActionType === 'EDIT_DETAILS'}
                       onChange={() => setNdrActionType('EDIT_DETAILS')}
-                      style={{ marginRight: '8px' }}
                     />
-                    <strong>Correct Phone / Address</strong>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                      Push corrected consignee details to Delhivery while package is pending.
-                    </p>
+                    <strong>Correct phone or address</strong>
+                    <p>Push corrected consignee details to Delhivery while parcel is pending.</p>
                   </label>
 
-                  <label
-                    style={{
-                      border: ndrActionType === 'RTO' ? '2px solid var(--red)' : '1px solid var(--line)',
-                      background: ndrActionType === 'RTO' ? 'var(--line-subtle)' : 'var(--panel)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
+                  <label className={`orders-ndr-choice is-danger ${ndrActionType === 'RTO' ? 'is-selected' : ''}`}>
                     <input
                       type="radio"
                       name="ndrAction"
                       value="RTO"
                       checked={ndrActionType === 'RTO'}
                       onChange={() => setNdrActionType('RTO')}
-                      style={{ marginRight: '8px' }}
                     />
-                    <strong>Return to Origin (RTO)</strong>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                      Cancel delivery and return package to Surat warehouse.
-                    </p>
+                    <strong>Return to origin (RTO)</strong>
+                    <p>Cancel delivery and return parcel to Surat warehouse.</p>
                   </label>
                 </div>
               </FormField>
@@ -2201,7 +2221,7 @@ export function Orders() {
                 </>
               )}
 
-              <FormField label="Instruction / Courier Remarks (Optional)">
+              <FormField label="Courier remarks (optional)">
                 <input
                   type="text"
                   placeholder="e.g. Customer requested evening delivery / Verified alternate phone"
@@ -2224,35 +2244,19 @@ export function Orders() {
               </button>
               <button
                 type="button"
-                className="modal-btn-primary"
-                style={{
-                  background:
-                    ndrActionType === 'RE-ATTEMPT'
-                      ? '#2563eb'
-                      : ndrActionType === 'DEFER_DLV'
-                        ? '#6d28d9'
-                        : ndrActionType === 'EDIT_DETAILS'
-                          ? '#047857'
-                          : '#dc2626',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '8px 16px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
+                className={ndrActionType === 'RTO' ? 'modal-btn-danger' : 'button button-primary'}
                 disabled={isSubmittingNdr}
                 onClick={handleConfirmNdr}
               >
                 {isSubmittingNdr
-                  ? 'Submitting Action…'
+                  ? 'Submitting action…'
                   : ndrActionType === 'RE-ATTEMPT'
-                    ? '🔄 Schedule Re-Attempt'
+                    ? 'Schedule re-attempt'
                     : ndrActionType === 'DEFER_DLV'
-                      ? '📅 Defer Delivery'
+                      ? 'Defer delivery'
                       : ndrActionType === 'EDIT_DETAILS'
-                        ? '✏️ Push Corrected Details'
-                        : '↩️ Mark Return to Origin (RTO)'}
+                        ? 'Push corrected details'
+                        : 'Mark return to origin'}
               </button>
             </div>
           </div>

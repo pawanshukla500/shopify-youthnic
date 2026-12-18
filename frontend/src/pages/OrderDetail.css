@@ -20,7 +20,7 @@
 }
 
 /* ─── Buttons: one look, flat, hover steps 1px up (fine pointer), press sinks ─── */
-.shopify-order-page.order-workspace :is(.button, .shopify-btn, .btn-pack, .quick-action-btn) {
+.shopify-order-page.order-workspace :is(.button, .shopify-btn, .btn-pack, .quick-action-btn, .modal-btn-cancel, .modal-btn-danger) {
   box-shadow: none;
   border-radius: var(--od-r-control);
   transform: none;
@@ -651,11 +651,11 @@
 }
 /* A phone: every control outside running text is 44px tall */
 @media (max-width: 768px) {
-  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .button, .btn-pack, .quick-action-btn, .refund-action-btn, .order-text-action, .order-section-nav button, button.shopify-pill, .reason-chips button, a.tone-chip),
+  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .button, .btn-pack, .quick-action-btn, .refund-action-btn, .order-text-action, .order-section-nav button, button.shopify-pill, .reason-chips button, a.tone-chip, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .exchange-mode-tab, .exchange-sku-option),
   .shopify-order-page.order-workspace .order-copy-chip {
     min-height: 44px;
   }
-  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .order-copy-chip) { min-width: 44px; }
+  .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .order-copy-chip, .modal-close-btn) { min-width: 44px; }
   .shopify-order-page.order-workspace .address-copy-btn { width: 44px; height: 44px; top: 0; right: 0; border: 0; background: transparent; }
   .shopify-order-page.order-workspace .address-card { padding-right: 48px; }
   .shopify-order-page.order-workspace .refund-copy-chip { min-height: 44px; padding: 0 12px; }
@@ -726,4 +726,228 @@
 @media (prefers-reduced-motion: reduce) {
   .shopify-order-page.order-workspace *, .order-workspace *::before { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .shopify-order-page.order-workspace :is(.button, .shopify-btn, .btn-pack, .quick-action-btn):is(:hover, :active) { transform: none !important; }
+}
+
+/* ─── Flattened Payment Routing, RTO Assessment & Modals (2 boxes max) ─── */
+.payment-routing-box {
+  border: 1px solid var(--line);
+  border-radius: var(--od-r-control);
+  padding: 16px;
+  margin-bottom: 16px;
+  background: var(--surface-elevated);
+}
+.payment-routing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.payment-routing-head > span:first-child {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.payment-routing-flow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.payment-routing-partner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.payment-routing-partner img {
+  height: 18px;
+  object-fit: contain;
+}
+.payment-routing-partner strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.payment-routing-partner span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.payment-routing-partner span.is-success {
+  color: var(--tone-success-fg);
+  font-weight: 600;
+}
+.payment-routing-facts {
+  margin: 12px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 16px;
+}
+.payment-routing-facts dt {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.payment-routing-facts dd {
+  margin: 0;
+}
+
+.rto-assessment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rto-assessment-summary {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.rto-assessment-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.rto-assessment-head .detail-label {
+  margin: 0;
+}
+.rto-assessment-head .tone-ok,
+.rto-assessment-facts .tone-ok {
+  color: var(--tone-success-fg);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.rto-assessment-head .tone-warn,
+.rto-assessment-facts .tone-warn {
+  color: var(--tone-warning-fg);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.rto-assessment-summary p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+.rto-assessment-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.rto-assessment-facts dt {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.rto-assessment-facts dd {
+  margin: 3px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+@media (max-width: 520px) {
+  .rto-assessment-facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+.shopify-tag-pill.tag-confirmed {
+  color: var(--tone-success-fg);
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-border);
+}
+
+.exchange-mode-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-elevated);
+  border-radius: var(--od-r-control);
+  border: 1px solid var(--line);
+}
+.exchange-mode-tab {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: var(--od-r-chip);
+  border: 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color var(--od-m-out) var(--od-ease), color var(--od-m-out) var(--od-ease);
+}
+.exchange-mode-tab:hover {
+  color: var(--ink);
+}
+.exchange-mode-tab.is-active {
+  background: var(--ink);
+  color: var(--panel);
+}
+
+.exchange-selected-sku {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--tone-info-bg);
+  border: 1px solid var(--tone-info-border);
+  border-radius: var(--od-r-control);
+  gap: 12px;
+}
+.exchange-sku-chip {
+  background: var(--blue);
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: var(--od-r-chip);
+  font-size: 12px;
+  font-weight: 650;
+}
+.exchange-sku-chip-subtle {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+  padding: 1px 6px;
+  border-radius: var(--od-r-chip);
+  font-size: 12px;
+  font-weight: 650;
+}
+.exchange-sku-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: var(--panel);
+  border-radius: var(--od-r-control);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+.exchange-sku-option {
+  width: 100%;
+  text-align: left;
+  background: var(--panel);
+  border: 0;
+  padding: 9px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background-color var(--od-m-out) var(--od-ease);
+  font-family: inherit;
+}
+.exchange-sku-option:hover,
+.exchange-sku-option:focus-visible {
+  background: var(--surface-elevated);
 }

@@ -1,4 +1,4 @@
-import { accountsStatus, classifyOrderTab } from '../../../src/modules/orders/order-tabs'
+import { accountsStatus, classifyOrderTab, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
 import { formatMoney, shortDate, isVelocityCourier } from '../lib'
 import type { Order } from '../types'
 import { Button, Icon, type IconName } from './UI'
@@ -94,7 +94,15 @@ function nextStep(p: OrderNextStepProps): Step {
       action: { label: `Dispatch with ${isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber) ? 'Velocity' : 'Delhivery'}`, icon: 'package', onClick: p.onDispatch, loading: p.dispatching, disabled: !p.canDispatch || p.dispatching },
     }
   }
-  if (tab === 'new' && order.paymentMethod === 'COD' && !p.isCodConfirmed) {
+  if (tab === 'new' && p.isPrepaid && !isPrepaidConfirmed(order)) {
+    return {
+      tone: 'warn',
+      title: 'Prepaid awaiting confirmation',
+      text: 'Confirm this prepaid order manually to add the #CONFIRMED tag on Shopify and move it to Ready to Dispatch.',
+      action: p.canDispatch ? { label: 'Confirm order', icon: 'check', onClick: p.onConfirmCod, loading: p.confirmingCod } : undefined,
+    }
+  }
+  if (tab === 'new' && !p.isPrepaid && !p.isCodConfirmed) {
     return {
       tone: 'warn',
       title: 'COD not confirmed yet',

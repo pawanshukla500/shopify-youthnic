@@ -2259,7 +2259,7 @@ class ShopifyService {
     // Label / fulfillment exists but Delhivery has not reported a pickup scan.
     if (labelOnly) return 'DISPATCHED';
 
-    if (paymentMethod === 'Pre-paid' || isCodConfirmed(tagInput)) {
+    if (isApprovedForDispatch(tagInput)) {
       return 'DISPATCH_PENDING';
     }
 
@@ -2535,6 +2535,40 @@ class ShopifyService {
       }
     }
 
+    // Preserve OMS confirmation tags (#CONFIRMED / COD_CONFIRMED) if an in-flight
+    // Shopify webhook/poll arrives before Shopify tag propagation finishes.
+    let mergedTags = order.tags || null;
+    const storedTagsRaw = (existingDispatch as any)?.tags as string | null | undefined;
+    if (storedTagsRaw && !(order as any).cancelled_at && !isHighRtoCancel({ tags: order.tags })) {
+      const incomingSet = new Set(
+        (order.tags || '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      );
+      const preserved = storedTagsRaw
+        .split(',')
+        .map((t) => t.trim())
+        .filter((t) => /^#?confirmed$|^cod_confirmed$|^prepaid_confirmed$/i.test(t));
+      if (preserved.length > 0) {
+        let changed = false;
+        for (const p of preserved) {
+          const alreadyHas = Array.from(incomingSet).some((inc) => inc.toLowerCase() === p.toLowerCase());
+          if (!alreadyHas) {
+            incomingSet.add(p);
+            changed = true;
+          }
+        }
+        if (changed) {
+          mergedTags = Array.from(incomingSet).join(', ');
+          const mergedTagInput = { tags: mergedTags, paymentMethod, financialStatus: order.financial_status };
+          if (status === 'NEW' && isApprovedForDispatch(mergedTagInput)) {
+            status = 'DISPATCH_PENDING' as OrderStatus;
+          }
+        }
+      }
+    }
+
     // Returns and refunds are run by the OMS, not Shopify. A refund's own
     // orders/updated webhook would otherwise flip REFUNDED back to DELIVERED.
     const storedStatus = (existingDispatch as any)?.status as string | undefined;
@@ -2593,7 +2627,7 @@ class ShopifyService {
           dispatchDelayed,
           financialStatus: order.financial_status || null,
           fulfillmentStatus: order.fulfillment_status || null,
-          tags: order.tags || null,
+          tags: mergedTags,
           sourceName,
           salesChannel,
           status,
@@ -2657,7 +2691,7 @@ class ShopifyService {
           dispatchDelayed,
           financialStatus: order.financial_status || null,
           fulfillmentStatus: order.fulfillment_status || null,
-          tags: order.tags || null,
+          tags: mergedTags,
           sourceName,
           salesChannel,
           status,

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import axios from 'axios';
 import orderService from '../modules/orders/order.service';
-import { classifyOrderTab, isCodConfirmed, isHighRtoCancel, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
+import { classifyOrderTab, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
 import returnService from '../modules/returns/return.service';
 import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
 import trackingService from '../modules/tracking/tracking.service';
@@ -387,6 +387,21 @@ router.get('/dashboard/stats', async (req: Request, res: Response): Promise<void
         description: 'New orders require AWB generation and shipping labels to be printed.',
         actionText: 'View Dispatch Queue',
         filterParam: 'status=NEW',
+      });
+    }
+    const unconfirmedIntake = allOrders.filter(
+      (o) => tabOf(o) === 'new' && !isApprovedForDispatch(o) && !isHighRtoCancel(o)
+    );
+    const unconfirmedPrepaidIntake = unconfirmedIntake.filter((o) => isPrepaidOrder(o));
+    if (unconfirmedPrepaidIntake.length > 0) {
+      actionItems.push({
+        id: 'unconfirmed_prepaid_intake',
+        priority: 'high',
+        category: 'Order Confirmation',
+        title: `${unconfirmedPrepaidIntake.length} prepaid order${unconfirmedPrepaidIntake.length > 1 ? 's' : ''} awaiting manual #CONFIRMED tag`,
+        description: 'Confirm prepaid orders manually to add #CONFIRMED on Shopify and move them to Ready to Dispatch.',
+        actionText: 'Confirm Prepaid Orders',
+        filterParam: 'tab=new',
       });
     }
     const unverifiedPrepaid = allOrders.filter(
@@ -1225,7 +1240,7 @@ router.post('/orders/:id/omsguru/sync', async (req: Request, res: Response): Pro
         order.status === 'IN_TRANSIT' || order.status === 'SHIPPED' || order.shipment.status === 'IN_TRANSIT'
           ? 'tracking_in_transit'
           : 'dispatch_awb';
-    } else if (isPrepaidOrder(order) || isCodConfirmed(order)) {
+    } else if (isApprovedForDispatch(order)) {
       trigger = 'ready_to_dispatch';
     } else {
       trigger = 'shopify_import';
@@ -1234,7 +1249,12 @@ router.post('/orders/:id/omsguru/sync', async (req: Request, res: Response): Pro
       awb: order.shipment?.waybillNumber || undefined,
       courier: order.shipment?.courier || undefined,
     });
-    res.json({ success: true, trigger, omsGuru: result });
+    let externalReconcile: any = undefined;
+    if (result?.shipmentTracker && !order.shipment?.waybillNumber) {
+      externalReconcile = await orderService.fetchAndReconcileOrderFulfillment(orderId).catch(() => undefined);
+      invalidateDashboardStatsCache();
+    }
+    res.json({ success: true, trigger, omsGuru: result, ...(externalReconcile ? { externalReconcile } : {}) });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
@@ -2022,7 +2042,34 @@ router.post('/orders/:id/track', async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const isVel = isVelocityCourier(order.shipment.courier, order.shipment.labelUrl, order.shipment.waybillNumber);
+    let isVel = isVelocityCourier(order.shipment.courier, order.shipment.labelUrl, order.shipment.waybillNumber);
+    const explicitDelhivery =
+      /delhivery/i.test(order.shipment.courier || '') || /delhivery/i.test(order.shipment.labelUrl || '');
+
+    // If processed externally (e.g. via OMS Guru using Velocity API with sub-carrier name like Xpressbees / Shadowfax),
+    // verify against Velocity API so tracking logs, charges, and remittance are fetched cleanly.
+    if (!isVel && !explicitDelhivery && config.velocity.apiToken) {
+      try {
+        const probe = await velocityService.findShipmentForReconciliation({
+          candidateOrderIds: [order.shopifyOrderId, order.shopifyOrderName, String(order.shopifyOrderNumber || '')].filter(Boolean),
+          shopifyOrderName: order.shopifyOrderName,
+          knownAwb: order.shipment.waybillNumber,
+        });
+        if (probe && probe.awbCode.toLowerCase() === order.shipment.waybillNumber.trim().toLowerCase()) {
+          isVel = true;
+          await prisma.shipment.update({
+            where: { id: order.shipment.id },
+            data: {
+              courier: 'Velocity',
+              ...(probe.labelUrl && !order.shipment.labelUrl ? { labelUrl: probe.labelUrl } : {}),
+            },
+          });
+        }
+      } catch {
+        // Fall through to standard courier routing
+      }
+    }
+
     if (isVel) {
       const { velocityFinancialSyncService } = await import('../modules/velocity/velocity-financial-sync.service');
       const vResult = await velocityFinancialSyncService.syncSingleOrderVelocityDetails(order.id, (req as AuthenticatedRequest).user);
@@ -2130,10 +2177,14 @@ router.post('/delhivery/pickup', async (req: AuthenticatedRequest, res: Response
   } catch (error: any) { res.status(400).json({ error: error.message }); }
 });
 
-// Confirm COD order (adds COD_CONFIRMED tag on Shopify & DB, moves order to dispatch queue)
-router.post('/orders/:id/confirm-cod', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+// Confirm Prepaid or COD order manually (adds #CONFIRMED tag on Shopify & DB, plus COD_CONFIRMED for COD, moves order to dispatch queue)
+const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const orderId = parseInt(req.params.id, 10);
+    if (Number.isNaN(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Valid order ID is required' });
+      return;
+    }
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: { items: true, shipment: true },
@@ -2144,20 +2195,33 @@ router.post('/orders/:id/confirm-cod', async (req: AuthenticatedRequest, res: Re
     }
 
     const currentTags = order.tags || '';
-    if (order.paymentMethod !== 'COD' || !['NEW', 'DISPATCH_PENDING'].includes(order.status) || order.shipment?.waybillNumber || isHighRtoCancel(order)) {
-      res.status(409).json({ error: 'Only an unshipped, non-cancelled COD order can be approved.' });
+    const hasLiveShipment =
+      Boolean(order.shipment?.waybillNumber) &&
+      !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
+
+    if (!['NEW', 'DISPATCH_PENDING'].includes(order.status) || hasLiveShipment || isHighRtoCancel(order)) {
+      res.status(409).json({ error: 'Only an unshipped, non-cancelled order can be confirmed.' });
       return;
     }
+
+    const prepaid = isPrepaidOrder(order);
     const tagSet = new Set(currentTags.split(',').map((t) => t.trim()).filter(Boolean));
-    tagSet.add('COD_CONFIRMED');
-    tagSet.add('Confirmed');
+    tagSet.add('#CONFIRMED');
+    if (!prepaid) {
+      tagSet.add('COD_CONFIRMED');
+      tagSet.add('Confirmed');
+    }
     const updatedTags = Array.from(tagSet).join(', ');
 
     // Push tag update to Shopify
     try {
       await shopifyService.updateOrderTags(order.shopifyOrderId, Array.from(tagSet));
     } catch (shopifyErr: any) {
-      logger.warn('Failed to update tags on Shopify directly, continuing with DB update', { error: shopifyErr.message });
+      logger.warn('Failed to update tags on Shopify directly, continuing with DB update', {
+        orderId,
+        orderName: order.shopifyOrderName,
+        error: shopifyErr.message,
+      });
     }
 
     // Update in database
@@ -2165,41 +2229,55 @@ router.post('/orders/:id/confirm-cod', async (req: AuthenticatedRequest, res: Re
       where: { id: orderId, status: order.status, tags: order.tags },
       data: { tags: updatedTags, status: 'DISPATCH_PENDING' },
     });
-    if (claimed.count !== 1) { res.status(409).json({ error: 'Order changed while confirming COD. Reload before trying again.' }); return; }
+    if (claimed.count !== 1) {
+      res.status(409).json({ error: 'Order changed while confirming. Reload before trying again.' });
+      return;
+    }
     const updated = await prisma.order.findUnique({ where: { id: orderId }, include: { items: true, shipment: true } });
 
-    // Snapshot the Firebase actor so future account changes do not erase who approved COD.
     await recordAccountTrailEvent({
       orderId,
-      eventType: 'COD_APPROVED',
-      externalReference: 'COD_CONFIRMED',
+      eventType: prepaid ? 'PREPAID_APPROVED' : 'COD_APPROVED',
+      externalReference: prepaid ? '#CONFIRMED' : 'COD_CONFIRMED',
       actorType: 'USER',
       actor: req.user,
       source: 'OMS_UI',
       status: 'COMPLETED',
-      note: 'COD order approved for dispatch.',
-      metadata: { previousStatus: order.status },
+      note: prepaid
+        ? 'Prepaid order manually confirmed (#CONFIRMED) for dispatch.'
+        : 'COD order approved (#CONFIRMED) for dispatch.',
+      metadata: { previousStatus: order.status, tagAdded: '#CONFIRMED', paymentMethod: order.paymentMethod },
     }).catch((auditError: any) => {
-      logger.error('COD approval succeeded but account-trail event could not be written', {
+      logger.error('Order confirmation succeeded but account-trail event could not be written', {
         orderId,
         actorUid: req.user?.uid,
         error: auditError.message,
       });
     });
 
-invalidateDashboardStatsCache();
-    // Mirror Ready to Dispatch → OMS Guru Packed (read-back / blocked-write audit).
+    orderService.clearTabCountsCache();
+    invalidateDashboardStatsCache();
+    // Mirror Ready to Dispatch -> OMS Guru Packed (read-back / blocked-write audit).
     omsGuruSyncService.enqueue(orderId, 'ready_to_dispatch');
-    logger.info('COD order confirmed and moved to dispatch queue', { orderId, orderName: order.shopifyOrderName, approvedBy: req.user?.email });
+    logger.info('Order manually confirmed (#CONFIRMED) and moved to dispatch queue', {
+      orderId,
+      orderName: order.shopifyOrderName,
+      paymentMethod: order.paymentMethod,
+      approvedBy: req.user?.email,
+    });
     res.json({
       success: true,
-      message: `Order ${order.shopifyOrderName} confirmed! Moved to Dispatch queue.`,
+      tagAdded: '#CONFIRMED',
+      message: `Order ${order.shopifyOrderName} confirmed (#CONFIRMED)! Moved to Ready to Dispatch.`,
       order: updated,
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
-});
+};
+
+router.post('/orders/:id/confirm', confirmOrderForDispatchHandler);
+router.post('/orders/:id/confirm-cod', confirmOrderForDispatchHandler);
 
 // Live RTO Risk Prediction via GoKwik Predict API (/v2/rto/predict)
 router.post('/orders/:id/check-rto-risk', async (req: Request, res: Response): Promise<void> => {

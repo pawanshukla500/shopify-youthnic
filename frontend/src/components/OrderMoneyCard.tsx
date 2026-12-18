@@ -3,7 +3,7 @@ import { accountsStatus, RETURN_WINDOW_DAYS } from '../../../src/modules/orders/
 import { apiError, markPaymentReceived } from '../api'
 import { formatMoney, isVelocityCourier, shortDate } from '../lib'
 import type { Order } from '../types'
-import { Button, FormField, Panel, PanelHeading, useToast } from './UI'
+import { Button, FormField, Icon, Panel, PanelHeading, useToast } from './UI'
 
 const SOURCE_LABELS: Record<string, string> = {
   DELHIVERY_REMITTANCE: 'Delhivery COD remittance',
@@ -305,7 +305,7 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
                         }}
                       >
                         <code>{tx.txnId}</code>
-                        <span style={{ fontSize: '12px', opacity: 0.6 }}>📋</span>
+                        <Icon name="copy" size={12} />
                       </span>
                     </td>
                     <td style={{ padding: '7px 10px' }}>
@@ -315,8 +315,8 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
                           padding: '1.5px 7px',
                           borderRadius: '4px',
                           fontSize: '12px',
-                          fontWeight: 750,
-                          textTransform: 'uppercase',
+                          fontWeight: 600,
+                          textTransform: 'capitalize',
                           background: tx.type === 'credit' ? 'var(--tone-success-bg)' : 'var(--tone-danger-bg)',
                           color: tx.type === 'credit' ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)',
                         }}

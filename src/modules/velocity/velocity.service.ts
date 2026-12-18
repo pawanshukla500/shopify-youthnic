@@ -589,6 +589,138 @@ export class VelocityService {
     return null;
   }
 
+  /**
+   * Finds any non-cancelled Velocity shipment for external OMS (e.g. OMS Guru) reconciliation.
+   * Unlike findExistingShipment, this ALSO matches shipments already in terminal delivery/RTO
+   * states, checks direct AWB order-details/tracking, and searches multiple candidate order IDs.
+   */
+  async findShipmentForReconciliation(params: {
+    candidateOrderIds: string[];
+    shopifyOrderName: string;
+    knownAwb?: string | null;
+  }): Promise<VelocityForwardShipmentResult | null> {
+    const cleanName = params.shopifyOrderName.replace(/^#/, '').trim();
+    const knownAwb = (params.knownAwb || '').trim();
+    const idsToSearch = Array.from(
+      new Set(
+        [
+          ...params.candidateOrderIds,
+          params.shopifyOrderName,
+          cleanName,
+          cleanName ? `#${cleanName}` : '',
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
+
+    const parseOrderPayload = (details: any, fallbackOrderId: string): VelocityForwardShipmentResult | null => {
+      const p = details?.payload || details?.data || details?.result || details;
+      if (!p || typeof p !== 'object') return null;
+      const awb = String(p?.awb_code || p?.awb || p?.tracking_number || '').trim();
+      const orderStatus = String(p?.status || p?.shipment_status || p?.order_status || '').toUpperCase();
+      if (!awb || ['CANCELLED', 'CANCELED'].includes(orderStatus)) return null;
+      return {
+        orderId: String(p.order_id || fallbackOrderId),
+        shipmentId: String(p.shipment_id || p.order_id || p.id || ''),
+        awbCode: awb,
+        courierName: 'Velocity',
+        courierCompanyId: p.courier_company_id || p.carrier_id,
+        labelUrl: p.label_url || '',
+        assignedDateTime: p.assigned_date_time?.date || p.assigned_date_time,
+        charges: p.charges,
+        raw: details,
+        status: orderStatus || 'READY_FOR_PICKUP',
+      };
+    };
+
+    if (knownAwb) {
+      try {
+        const byAwb = await this.getForwardOrderDetails({ awb: knownAwb });
+        const parsed = parseOrderPayload(byAwb, cleanName);
+        if (parsed) return parsed;
+      } catch {
+        // Continue to orderId / shipments list / direct tracking checks
+      }
+    }
+
+    for (const id of idsToSearch) {
+      try {
+        const details = await this.getForwardOrderDetails({ orderId: id });
+        const parsed = parseOrderPayload(details, id);
+        if (parsed) return parsed;
+      } catch {
+        // Non-fatal per-identifier lookup
+      }
+    }
+
+    const normalizedTargets = new Set(idsToSearch.map((id) => id.replace(/^#/, '').toLowerCase()));
+    const searchTerms = Array.from(new Set([knownAwb, cleanName].filter(Boolean)));
+    for (const term of searchTerms) {
+      try {
+        const listRes = await this.getShipmentsList({ search: term });
+        const items = Array.isArray(listRes?.data) ? listRes.data : [];
+        const match = items.find((item: any) => {
+          const attr = item?.attributes || item || {};
+          const itemAwb = String(attr.tracking_number || attr.awb_code || attr.awb || '').trim();
+          if (!itemAwb) return false;
+          const itemStatus = String(attr.status || attr.shipment_status || item.status || '').toUpperCase();
+          if (['CANCELLED', 'CANCELED'].includes(itemStatus)) return false;
+          if (knownAwb && itemAwb.toLowerCase() === knownAwb.toLowerCase()) return true;
+          const dId = String(attr.order?.display_id || attr.order?.external_id || attr.order_id || '')
+            .replace(/^#/, '')
+            .trim()
+            .toLowerCase();
+          return Boolean(dId && normalizedTargets.has(dId));
+        });
+        if (match) {
+          const attr = match.attributes || match;
+          const awb = String(attr.tracking_number || attr.awb_code || attr.awb).trim();
+          const itemStatus = String(attr.status || attr.shipment_status || match.status || 'READY_FOR_PICKUP').toUpperCase();
+          return {
+            orderId: String(attr.order?.display_id || attr.order?.external_id || cleanName),
+            shipmentId: String(attr.shipment_id || attr.id || ''),
+            awbCode: awb,
+            courierName: 'Velocity',
+            courierCompanyId: attr.carrier?.id || attr.carrier_id,
+            labelUrl: attr.label_url || '',
+            assignedDateTime: attr.assigned_date_time || attr.created_at,
+            charges: attr.charges,
+            raw: match,
+            status: itemStatus,
+          };
+        }
+      } catch (err: any) {
+        logger.debug('Velocity reconciliation shipments list search skipped', { term, error: err.message });
+      }
+    }
+
+    if (knownAwb) {
+      try {
+        const tracked = await this.trackShipment(knownAwb);
+        const statusStr = String(tracked?.shipmentStatus || tracked?.currentStatus || '').trim();
+        const hasRealScan =
+          (Array.isArray(tracked?.activities) && tracked.activities.length > 0) ||
+          (Boolean(statusStr) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(statusStr));
+        if (hasRealScan) {
+          return {
+            orderId: cleanName,
+            shipmentId: '',
+            awbCode: knownAwb,
+            courierName: 'Velocity',
+            labelUrl: '',
+            raw: tracked,
+            status: statusStr.toUpperCase() || 'IN_TRANSIT',
+          };
+        }
+      } catch {
+        // Not a Velocity-tracked AWB
+      }
+    }
+
+    return null;
+  }
+
   async createForwardShipment(
     order: Order & { items: OrderItem[] },
     options?: VelocityForwardOrderOptions

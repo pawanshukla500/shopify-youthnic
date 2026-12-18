@@ -895,14 +895,27 @@ export class VelocityFinancialSyncService {
         courier: courierToSave,
       };
 
+      // Backfill Velocity labelUrl when shipment was created externally (e.g. via OMS Guru)
+      if (!order.shipment.labelUrl) {
+        try {
+          const fwd = await this.vService.getForwardOrderDetails({ awb: waybill });
+          const payload = fwd?.payload || fwd?.data || fwd?.result || fwd;
+          if (payload?.label_url) {
+            updateData.labelUrl = String(payload.label_url);
+          }
+        } catch {
+          // Non-fatal label lookup
+        }
+      }
+
       if (vTracking.pickupDate && !order.shipment.omsManifestedAt) {
         updateData.omsManifestedAt = new Date(vTracking.pickupDate);
       }
       const isCodOrder = order.paymentMethod === 'COD' || order.shipment.paymentMode === 'COD';
-      if (vTracking.deliveredDate && isCodOrder) {
+      if ((vTracking.deliveredDate || mapped.shipmentStatus === 'DELIVERED') && isCodOrder) {
         updateData.codCollected = true;
         if (!order.shipment.codCollectedAt) {
-          updateData.codCollectedAt = new Date(vTracking.deliveredDate);
+          updateData.codCollectedAt = vTracking.deliveredDate ? new Date(vTracking.deliveredDate) : new Date();
         }
       }
       if (mapped.shipmentStatus !== order.shipment.status) {
@@ -914,26 +927,42 @@ export class VelocityFinancialSyncService {
         data: updateData,
       });
 
-      if (vTracking.deliveredDate && order.status !== 'DELIVERED') {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'DELIVERED', deliveredAt: new Date(vTracking.deliveredDate) },
-        });
-      } else if (mapped.shipmentStatus === 'RTO_DELIVERED' && order.status !== 'RTO_DELIVERED') {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'RTO_DELIVERED' },
-        });
-      } else if (mapped.shipmentStatus === 'RTO' && order.status !== 'RTO_INITIATED') {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'RTO_INITIATED' },
-        });
-      } else if (mapped.shipmentStatus === 'FAILED' && order.status !== 'FAILED_DELIVERY') {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'FAILED_DELIVERY' },
-        });
+      const protectedStatuses = new Set([
+        'RETURN_REQUESTED',
+        'RETURN_DISPATCHED',
+        'RETURN_RECEIVED',
+        'REFUNDED',
+      ]);
+      if (!protectedStatuses.has(order.status)) {
+        const orderPatch: Record<string, any> = {};
+        if (!order.dispatchedAt && mapped.shipmentStatus !== 'CANCELLED') {
+          orderPatch.dispatchedAt = vTracking.pickupDate ? new Date(vTracking.pickupDate) : new Date();
+        }
+        if (vTracking.deliveredDate || mapped.shipmentStatus === 'DELIVERED') {
+          if (order.status !== 'DELIVERED') orderPatch.status = 'DELIVERED';
+          if (!order.deliveredAt) {
+            orderPatch.deliveredAt = vTracking.deliveredDate ? new Date(vTracking.deliveredDate) : new Date();
+          }
+        } else if (mapped.shipmentStatus === 'RTO_DELIVERED' && order.status !== 'RTO_DELIVERED') {
+          orderPatch.status = 'RTO_DELIVERED';
+        } else if (mapped.shipmentStatus === 'RTO' && order.status !== 'RTO_INITIATED') {
+          orderPatch.status = 'RTO_INITIATED';
+        } else if (mapped.shipmentStatus === 'FAILED' && order.status !== 'FAILED_DELIVERY') {
+          orderPatch.status = 'FAILED_DELIVERY';
+        } else if (
+          mapped.orderStatus &&
+          mapped.orderStatus !== 'CANCELLED' &&
+          mapped.orderStatus !== order.status &&
+          order.status !== 'CANCELLED'
+        ) {
+          orderPatch.status = mapped.orderStatus;
+        }
+        if (Object.keys(orderPatch).length > 0) {
+          await prisma.order.update({
+            where: { id: order.id },
+            data: orderPatch,
+          });
+        }
       }
     } catch (trackErr: any) {
       syncErrors.push(`Tracking: ${trackErr.message}`);

@@ -1289,6 +1289,29 @@ await shopifyService.syncOrderToDb(order);
     };
   }
 
+  private isEligibleForDispatchThis(order: {
+    tags?: string | null;
+    status?: string | null;
+    paymentMethod?: string | null;
+    paymentGateway?: string | null;
+    financialStatus?: string | null;
+    fulfillmentStatus?: string | null;
+    shipment?: { waybillNumber?: string | null; status?: string | null } | null;
+    returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
+  }): boolean {
+    const hasLiveAwb =
+      Boolean(order.shipment?.waybillNumber) &&
+      !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
+
+    return (
+      order.status === 'DISPATCH_PENDING' &&
+      !hasLiveAwb &&
+      order.fulfillmentStatus !== 'fulfilled' &&
+      !isHighRtoCancel(order) &&
+      classifyOrderTab(order as any) === 'dispatch'
+    );
+  }
+
   /**
    * Ensure a single order entering/sitting under Ready to Dispatch carries the `#DISPATCH_THIS` tag
    * in Postgres and on Shopify (idempotent; skips cancelled, already-shipped, and synthetic exchange IDs).
@@ -1306,17 +1329,7 @@ await shopifyService.syncOrderToDb(order);
     shipment?: { waybillNumber?: string | null; status?: string | null } | null;
     returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
   }): Promise<{ updated: boolean; shopifySynced: boolean; tags: string | null }> {
-    const hasLiveAwb =
-      Boolean(order.shipment?.waybillNumber) &&
-      !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
-
-    if (
-      order.status !== 'DISPATCH_PENDING' ||
-      hasLiveAwb ||
-      order.fulfillmentStatus === 'fulfilled' ||
-      isHighRtoCancel(order) ||
-      classifyOrderTab(order as any) !== 'dispatch'
-    ) {
+    if (!this.isEligibleForDispatchThis(order)) {
       return { updated: false, shopifySynced: false, tags: order.tags ?? null };
     }
 
@@ -1348,14 +1361,17 @@ await shopifyService.syncOrderToDb(order);
       }
     }
 
-    // Re-read current tags after the awaited Shopify call so concurrent updates are not overwritten.
-    let latestRow: { tags?: string | null } | null | undefined;
+    // Re-read current order state after the awaited Shopify call so concurrent tag edits or dispatch/cancel transitions are respected.
+    let latestRow: Record<string, any> | null | undefined;
     try {
       latestRow = await Promise.resolve(
-        prisma.order.findUnique({ where: { id: order.id }, select: { tags: true } })
+        prisma.order.findUnique({
+          where: { id: order.id },
+          include: { shipment: true, returns: true },
+        })
       );
     } catch (readErr: any) {
-      logger.warn('Failed to re-read order tags after Shopify #DISPATCH_THIS push; deferring DB update', {
+      logger.warn('Failed to re-read order state after Shopify #DISPATCH_THIS push; deferring DB update', {
         orderId: order.id,
         orderName: order.shopifyOrderName,
         error: readErr?.message,
@@ -1365,11 +1381,11 @@ await shopifyService.syncOrderToDb(order);
     if (latestRow === null) {
       return { updated: false, shopifySynced, tags: order.tags ?? null };
     }
-    const baseTags = latestRow !== undefined ? latestRow.tags : order.tags;
-    if (hasDispatchThisTag(baseTags)) {
-      return { updated: false, shopifySynced, tags: baseTags ?? null };
+    const freshOrder = latestRow !== undefined ? { ...order, ...latestRow } : order;
+    if (!this.isEligibleForDispatchThis(freshOrder) || hasDispatchThisTag(freshOrder.tags)) {
+      return { updated: false, shopifySynced, tags: freshOrder.tags ?? null };
     }
-    const updatedTags = appendOrderTagString(baseTags, DISPATCH_THIS_TAG);
+    const updatedTags = appendOrderTagString(freshOrder.tags, DISPATCH_THIS_TAG);
 
     await prisma.order.update({
       where: { id: order.id },
@@ -1388,18 +1404,23 @@ await shopifyService.syncOrderToDb(order);
    * Backfill `#DISPATCH_THIS` onto existing Ready to Dispatch (`DISPATCH_PENDING`) orders
    * using bounded cursor pagination so ineligible rows cannot starve newer orders or load unbounded tables.
    */
-  async backfillDispatchThisTags(limit: number = 250): Promise<{
+  async backfillDispatchThisTags(
+    limit: number = 250,
+    options?: { reconcileShopify?: boolean }
+  ): Promise<{
     scanned: number;
     updated: number;
     shopifySynced: number;
   }> {
+    const reconcileShopify = Boolean(options?.reconcileShopify);
     const pageSize = Math.min(Math.max(limit * 2, 100), 250);
     let lastId: number | undefined;
     let scanned = 0;
     let updated = 0;
     let shopifySynced = 0;
+    let processed = 0;
 
-    while (updated < limit) {
+    while (processed < limit) {
       const batch = await prisma.order.findMany({
         where: {
           status: 'DISPATCH_PENDING',
@@ -1425,12 +1446,14 @@ await shopifyService.syncOrderToDb(order);
       lastId = batch[batch.length - 1].id;
 
       for (const order of batch) {
-        if (updated >= limit) break;
-        if (classifyOrderTab(order as any) !== 'dispatch' || hasDispatchThisTag(order.tags)) continue;
+        if (processed >= limit) break;
+        if (classifyOrderTab(order as any) !== 'dispatch') continue;
+        if (!reconcileShopify && hasDispatchThisTag(order.tags)) continue;
         try {
           const res = await this.ensureDispatchThisTag(order);
           if (res.updated) updated++;
           if (res.shopifySynced) shopifySynced++;
+          if (res.updated || res.shopifySynced) processed++;
         } catch (err: any) {
           logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
             orderId: order.id,

@@ -400,7 +400,7 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       },
     };
     await syncHandler({ body: { limit: 100 } }, resSync);
-    expect(backfillSpy).toHaveBeenCalledWith(100);
+    expect(backfillSpy).toHaveBeenCalledWith(100, { reconcileShopify: true });
     expect(resSync.body.success).toBe(true);
     expect(resSync.body.tag).toBe('#DISPATCH_THIS');
     expect(resSync.body.updated).toBe(3);
@@ -497,5 +497,40 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       tags: 'Prepaid, #CONFIRMED',
     });
     expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 761 } }));
+
+    // Re-read reveals the order was dispatched concurrently while Shopify push was in flight -> skip DB write
+    prismaStub.order.findUnique.mockResolvedValueOnce({
+      id: 762,
+      status: 'DISPATCHED',
+      fulfillmentStatus: 'fulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: { waybillNumber: 'AWB762', status: 'MANIFESTED' },
+      returns: [],
+    });
+    const concurrentlyDispatched = {
+      id: 762,
+      shopifyOrderId: '6200000000762',
+      shopifyOrderName: '#26YOU7762',
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: null,
+      returns: [],
+    };
+    const skippedDispatched = await orderService.ensureDispatchThisTag(concurrentlyDispatched);
+    expect(skippedDispatched).toEqual({
+      updated: false,
+      shopifySynced: true,
+      tags: 'Prepaid, #CONFIRMED',
+    });
+    expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 762 } }));
+
+    // Manual backfill with { reconcileShopify: true } pushes Shopify even if Postgres already carries #DISPATCH_THIS
+    prismaStub.order.findMany.mockResolvedValueOnce([dbTaggedOrder]);
+    prismaStub.order.findUnique.mockResolvedValueOnce(dbTaggedOrder);
+    const reconciledBatch = await orderService.backfillDispatchThisTags(10, { reconcileShopify: true });
+    expect(reconciledBatch).toEqual({ scanned: 1, updated: 0, shopifySynced: 1 });
   });
 });

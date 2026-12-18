@@ -784,14 +784,14 @@ router.get('/orders/lookup', async (req: Request, res: Response): Promise<void> 
 router.post('/orders/sync-dispatch-tags', async (req: Request, res: Response): Promise<void> => {
   try {
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || 250), 10) || 250, 1), 1000);
-    const result = await orderService.backfillDispatchThisTags(limit);
+    const result = await orderService.backfillDispatchThisTags(limit, { reconcileShopify: true });
     res.json({
       success: true,
       ...result,
       tag: DISPATCH_THIS_TAG,
       message:
-        result.updated > 0
-          ? `Added ${DISPATCH_THIS_TAG} to ${result.updated} Ready to Dispatch order(s) (${result.shopifySynced} synced to Shopify).`
+        result.updated > 0 || result.shopifySynced > 0
+          ? `Synced ${DISPATCH_THIS_TAG}: ${result.updated} DB order(s) updated, ${result.shopifySynced} synced to Shopify.`
           : `All Ready to Dispatch orders already carry ${DISPATCH_THIS_TAG}.`,
     });
   } catch (error: any) {

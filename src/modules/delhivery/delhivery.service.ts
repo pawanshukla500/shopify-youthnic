@@ -543,10 +543,10 @@ class DelhiveryService {
           include: { shipment: true, returns: true },
         })
       ).catch(() => null);
-      const { default: os } = await import('../orders/order.service');
-      await os.ensureDispatchThisTag?.(
-        freshOrder || ({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null } as any)
-      );
+      if (freshOrder) {
+        const { default: os } = await import('../orders/order.service');
+        await os.ensureDispatchThisTag?.(freshOrder);
+      }
     } catch (tagErr: any) {
       logger.warn('Failed to sync #DISPATCH_THIS tag after manifest reset', {
         orderId: order.id,

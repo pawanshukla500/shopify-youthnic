@@ -4,7 +4,7 @@ import prisma from '../src/database/prisma';
 
 async function main() {
   const limit = Math.min(Math.max(parseInt(process.argv[2] || '500', 10) || 500, 1), 2000);
-  const result = await orderService.backfillDispatchThisTags(limit);
+  const result = await orderService.backfillDispatchThisTags(limit, { reconcileShopify: true });
   console.log(JSON.stringify({ success: true, tag: '#DISPATCH_THIS', ...result }, null, 2));
 }
 

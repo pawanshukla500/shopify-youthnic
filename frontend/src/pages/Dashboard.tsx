@@ -1142,7 +1142,7 @@ export function Dashboard() {
                                 #CONFIRMED
                               </span>
                             )}
-                            {hasDispatchThisTag(order.tags) && queueModal === 'dispatch' && (
+                            {hasDispatchThisTag(order.tags) && needsDispatchAction && (
                               <span className="dash-badge blue" title="Queued for dispatch (#DISPATCH_THIS on Shopify)">
                                 #DISPATCH_THIS
                               </span>

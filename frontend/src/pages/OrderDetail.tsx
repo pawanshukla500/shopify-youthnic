@@ -271,7 +271,6 @@ export function OrderDetail() {
       if (!isSendingWhatsApp) setShowWhatsAppModal(false)
       if (!action.isPending) setShowCarrierModal(false)
       if (!updateCourierMutation.isPending) setShowSwitchCourierModal(false)
-      setShowExchangeModal(false)
     }
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
@@ -3370,6 +3369,15 @@ function ExchangeModal({
 
   useEffect(() => {
     if (!isOpen) return
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose()
+    }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  }, [isOpen, submitting, onClose])
+
+  useEffect(() => {
+    if (!isOpen) return
     let cancelled = false
     setLoadingOptions(true)
     api.get(`/api/orders/${order.id}/exchange-options`)
@@ -3503,11 +3511,10 @@ function ExchangeModal({
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Exchange Mode Switcher */}
-          <div className="exchange-mode-tabs" role="tablist" aria-label="Exchange mode">
+          <div className="exchange-mode-tabs" role="group" aria-label="Exchange mode">
             <button
               type="button"
-              role="tab"
-              aria-selected={exchangeType === 'SIZE'}
+              aria-pressed={exchangeType === 'SIZE'}
               className={`exchange-mode-tab ${exchangeType === 'SIZE' ? 'is-active' : ''}`}
               onClick={() => setExchangeType('SIZE')}
             >
@@ -3515,8 +3522,7 @@ function ExchangeModal({
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={exchangeType === 'SKU'}
+              aria-pressed={exchangeType === 'SKU'}
               className={`exchange-mode-tab ${exchangeType === 'SKU' ? 'is-active' : ''}`}
               onClick={() => setExchangeType('SKU')}
             >

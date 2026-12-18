@@ -1326,10 +1326,12 @@ export function Orders() {
           return (
             <button
               key={tab.key}
+              id={`orders-stage-tab-${tab.key}`}
               type="button"
               role="tab"
               tabIndex={isActive ? 0 : -1}
               aria-selected={isActive}
+              aria-controls="orders-stage-panel"
               className={`analytics-tab-btn ${isActive ? 'active' : ''}`}
               onClick={() => setTabAndUrl(tab.key)}
               title={tab.hint}
@@ -1458,6 +1460,7 @@ export function Orders() {
 
       {query.isError && <ErrorBox message={apiError(query.error)} />}
 
+      <div id="orders-stage-panel" role="tabpanel" aria-labelledby={`orders-stage-tab-${activeTab}`}>
       <Panel className="table-panel">
         {query.isLoading ? (
           <LoadingState label="Loading orders with SKUs and images…" />
@@ -1705,6 +1708,7 @@ export function Orders() {
         )}
         {selectedOrderIds.size > 0 && <div className="bulk-spacer" />}
       </Panel>
+      </div>
 
       {/* Real-time Bulk Dispatch Floating Progress Banner */}
       {bulkDispatchProgress && (

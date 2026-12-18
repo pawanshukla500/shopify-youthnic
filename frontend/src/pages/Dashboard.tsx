@@ -383,10 +383,12 @@ export function Dashboard() {
             {PERIOD_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
+                id={`dash-period-tab-${opt.key}`}
                 type="button"
                 role="tab"
                 tabIndex={period === opt.key ? 0 : -1}
                 aria-selected={period === opt.key}
+                aria-controls="dash-overview-panel"
                 className={`dash-period-btn ${period === opt.key ? 'active' : ''}`}
                 onClick={() => setPeriod(opt.key)}
               >
@@ -441,6 +443,12 @@ export function Dashboard() {
         </div>
       </header>
 
+      <div
+        id="dash-overview-panel"
+        role="tabpanel"
+        aria-labelledby={`dash-period-tab-${period}`}
+        style={{ display: 'contents' }}
+      >
       {/* ─── 2. Operational Triage Strip (Opens Pop-up Drawers) ───── */}
       <section className="dash-triage-grid" aria-label="Immediate operational queues">
         <button type="button" className="dash-triage-card" onClick={() => setQueueModal('dispatch')}>
@@ -1057,6 +1065,7 @@ export function Dashboard() {
           />
         )}
       </section>
+      </div>
 
       {/* ─── POP-UP 1: Dispatch & Operational Queue Modal ────────── */}
       {queueModal && (

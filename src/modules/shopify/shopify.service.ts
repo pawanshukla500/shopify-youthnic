@@ -2463,10 +2463,12 @@ class ShopifyService {
         ? new Date(order.updated_at).getTime() - new Date(storedLocalUpdatedAt).getTime()
         : 0;
     const withinTagPropagationWindow = propagationDeltaMs <= 15 * 60 * 1000;
+    const incomingFinancial = (order.financial_status || '').toLowerCase();
     if (
       storedTagsRaw &&
       withinTagPropagationWindow &&
       !(order as any).cancelled_at &&
+      !['voided', 'refunded'].includes(incomingFinancial) &&
       !isHighRtoCancel({ tags: order.tags })
     ) {
       const incomingSet = new Set(

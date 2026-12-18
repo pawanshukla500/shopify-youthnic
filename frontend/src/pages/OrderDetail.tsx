@@ -28,7 +28,7 @@ import {
   type SkuListingOption,
 } from '../api'
 import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../lib'
-import { classifyOrderTab, hasConfirmedTag, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import { Button, ButtonGroup, CopyableBadge, EmptyState, ErrorBox, FormField, Icon, InfoCard, LoadingState, PageIntro, Panel, PanelHeading, StatCard, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderNextStep } from '../components/OrderNextStep'
 import { OrderMoneyCard } from '../components/OrderMoneyCard'
@@ -352,6 +352,7 @@ export function OrderDetail() {
   const isCodConf = isCodConfirmed(order)
   const isConfirmedForDispatch = isApprovedForDispatch(order)
   const hasConfirmedTagPill = hasConfirmedTag(order.tags)
+  const hasDispatchThisTagPill = hasDispatchThisTag(order.tags)
   // Prepaid orders carry no COD return risk, so an unscored prepaid order is Low, not Medium
   const rtoLevel = order.rtoRiskLevel || (order.paymentMethod !== 'COD' ? 'LOW' : 'MEDIUM')
   const isDispatchNeeded = classifyOrderTab(order) === 'dispatch'
@@ -837,6 +838,9 @@ export function OrderDetail() {
         <span className={`shopify-pill ${fulfillmentPill.tone}`}>{fulfillmentPill.label}</span>
         {hasConfirmedTagPill && (
           <span className="shopify-pill shopify-pill-paid" title="Manually confirmed (#CONFIRMED tag on Shopify)">#CONFIRMED</span>
+        )}
+        {hasDispatchThisTagPill && isDispatchNeeded && (
+          <span className="shopify-pill shopify-pill-progress" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">#DISPATCH_THIS</span>
         )}
         <span className="shopify-order-stage" title={stageTab?.hint}>{stageTab?.label || labelize(order.status)}</span>
         {(order.tags?.includes('EXCHANGE_FORWARD') || order.shopifyOrderName.includes('-EX-FWD')) && (
@@ -1596,8 +1600,12 @@ export function OrderDetail() {
                 <div>
                   <dt>Dispatch confirmation</dt>
                   <dd className={isConfirmedForDispatch ? 'tone-ok' : 'tone-warn'}>
-                    {hasConfirmedTagPill
+                    {hasConfirmedTagPill && hasDispatchThisTagPill
+                      ? '#CONFIRMED · #DISPATCH_THIS'
+                      : hasConfirmedTagPill
                       ? '#CONFIRMED'
+                      : hasDispatchThisTagPill
+                      ? '#DISPATCH_THIS'
                       : isConfirmedForDispatch
                       ? 'Confirmed'
                       : order.paymentMethod === 'COD'
@@ -1631,6 +1639,7 @@ export function OrderDetail() {
                       const lower = tag.toLowerCase()
                       let modifier = 'tag-default'
                       if (lower === '#confirmed') modifier = 'tag-confirmed'
+                      else if (hasDispatchThisTag(tag)) modifier = 'tag-dispatch-this'
                       else if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
                       else if (lower.includes('rebilled')) modifier = 'tag-rebilled'
                       else if (lower.includes('gokwik') || lower.includes('kwik')) modifier = 'tag-gokwik'

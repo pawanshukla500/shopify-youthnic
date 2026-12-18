@@ -23,8 +23,11 @@ import logger from '../../utils/logger';
 import { Order } from '@prisma/client';
 import { ShopifyOrderWebhook } from '../../types';
 import {
+  DISPATCH_THIS_TAG,
+  appendOrderTagString,
   classifyOrderTab,
   hasConfirmedTag,
+  hasDispatchThisTag,
   isApprovedForDispatch,
   isCodConfirmed as orderIsCodConfirmed,
   isCodRiskHold,
@@ -38,8 +41,11 @@ import {
 } from './order-tabs';
 
 export {
+  DISPATCH_THIS_TAG,
+  appendOrderTagString,
   classifyOrderTab,
   hasConfirmedTag,
+  hasDispatchThisTag,
   isApprovedForDispatch,
   isCodConfirmed,
   isCodRiskHold,
@@ -312,6 +318,18 @@ if (newOrder) {
     } catch (reconcileErr: any) {
       logger.warn('Delhivery channel reconciliation encountered non-fatal error', {
         error: reconcileErr.message,
+      });
+    }
+
+    // Ensure every open order sitting under Ready to Dispatch carries #DISPATCH_THIS onward.
+    try {
+      const tagged = await this.backfillDispatchThisTags(100);
+      if (tagged.updated > 0) {
+        logger.info('Applied missing #DISPATCH_THIS tags to Ready to Dispatch orders', tagged);
+      }
+    } catch (tagErr: any) {
+      logger.warn('Non-fatal Ready to Dispatch #DISPATCH_THIS tag backfill error', {
+        error: tagErr.message,
       });
     }
 
@@ -1269,6 +1287,207 @@ await shopifyService.syncOrderToDb(order);
       message: 'No external fulfillment found on Shopify, OMS Guru, Velocity, or Delhivery ONE for this order.',
       order,
     };
+  }
+
+  private isEligibleForDispatchThis(order: {
+    tags?: string | null;
+    status?: string | null;
+    paymentMethod?: string | null;
+    paymentGateway?: string | null;
+    financialStatus?: string | null;
+    fulfillmentStatus?: string | null;
+    shipment?: { waybillNumber?: string | null; status?: string | null } | null;
+    returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
+  }): boolean {
+    const hasLiveAwb =
+      Boolean(order.shipment?.waybillNumber) &&
+      !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
+
+    return (
+      order.status === 'DISPATCH_PENDING' &&
+      !hasLiveAwb &&
+      order.fulfillmentStatus !== 'fulfilled' &&
+      !isHighRtoCancel(order) &&
+      classifyOrderTab(order as any) === 'dispatch'
+    );
+  }
+
+  /**
+   * Ensure a single order entering/sitting under Ready to Dispatch carries the `#DISPATCH_THIS` tag
+   * in Postgres and on Shopify (idempotent; skips cancelled, already-shipped, and synthetic exchange IDs).
+   */
+  async ensureDispatchThisTag(order: {
+    id: number;
+    shopifyOrderId?: string | null;
+    shopifyOrderName?: string | null;
+    tags?: string | null;
+    status?: string | null;
+    paymentMethod?: string | null;
+    paymentGateway?: string | null;
+    financialStatus?: string | null;
+    fulfillmentStatus?: string | null;
+    shipment?: { waybillNumber?: string | null; status?: string | null } | null;
+    returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
+  }): Promise<{ updated: boolean; shopifySynced: boolean; tags: string | null }> {
+    if (!this.isEligibleForDispatchThis(order)) {
+      return { updated: false, shopifySynced: false, tags: order.tags ?? null };
+    }
+
+    const shopifyId = String(order.shopifyOrderId || '').trim();
+    const shouldPushShopify = Boolean(
+      shopifyId && !/^EX[-_]/i.test(shopifyId) && typeof shopifyService.addOrderTags === 'function'
+    );
+    let shopifySynced = false;
+
+    if (shouldPushShopify) {
+      try {
+        const res = await shopifyService.addOrderTags(shopifyId, [DISPATCH_THIS_TAG]);
+        shopifySynced = Boolean(res?.success);
+      } catch (err: any) {
+        logger.warn('Shopify #DISPATCH_THIS push failed; leaving DB untagged for retry', {
+          orderId: order.id,
+          orderName: order.shopifyOrderName,
+          error: err.message,
+        });
+        return { updated: false, shopifySynced: false, tags: order.tags ?? null };
+      }
+
+      if (!shopifySynced) {
+        logger.warn('Shopify #DISPATCH_THIS push returned failure; leaving DB untagged for retry', {
+          orderId: order.id,
+          orderName: order.shopifyOrderName,
+        });
+        return { updated: false, shopifySynced: false, tags: order.tags ?? null };
+      }
+    }
+
+    // Re-read current order state after the awaited Shopify call so concurrent tag edits or dispatch/cancel transitions are respected.
+    let latestRow: Record<string, any> | null | undefined;
+    try {
+      latestRow = await Promise.resolve(
+        prisma.order.findUnique({
+          where: { id: order.id },
+          include: { shipment: true, returns: true },
+        })
+      );
+    } catch (readErr: any) {
+      logger.warn('Failed to re-read order state after Shopify #DISPATCH_THIS push; deferring DB update', {
+        orderId: order.id,
+        orderName: order.shopifyOrderName,
+        error: readErr?.message,
+      });
+      return { updated: false, shopifySynced, tags: order.tags ?? null };
+    }
+    if (latestRow === null) {
+      return { updated: false, shopifySynced, tags: order.tags ?? null };
+    }
+    const freshOrder = latestRow !== undefined ? { ...order, ...latestRow } : order;
+    if (!this.isEligibleForDispatchThis(freshOrder) || hasDispatchThisTag(freshOrder.tags)) {
+      return { updated: false, shopifySynced, tags: freshOrder.tags ?? null };
+    }
+    const updatedTags = appendOrderTagString(freshOrder.tags, DISPATCH_THIS_TAG);
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { tags: updatedTags },
+    });
+
+    logger.info('Added #DISPATCH_THIS tag to Ready to Dispatch order', {
+      orderId: order.id,
+      orderName: order.shopifyOrderName,
+      shopifySynced,
+    });
+    return { updated: true, shopifySynced, tags: updatedTags };
+  }
+
+  /**
+   * Backfill `#DISPATCH_THIS` onto existing Ready to Dispatch (`DISPATCH_PENDING`) orders
+   * using bounded cursor pagination so ineligible rows cannot starve newer orders or load unbounded tables.
+   */
+  async backfillDispatchThisTags(
+    limit: number = 250,
+    options?: { reconcileShopify?: boolean }
+  ): Promise<{
+    scanned: number;
+    updated: number;
+    shopifySynced: number;
+  }> {
+    const reconcileShopify = Boolean(options?.reconcileShopify);
+    const pageSize = Math.min(Math.max(limit * 2, 100), 250);
+    let lastId: number | undefined;
+    let scanned = 0;
+    let updated = 0;
+    let shopifySynced = 0;
+    let attempted = 0;
+    const taggedToReconcile: any[] = [];
+
+    const processOrder = async (order: any) => {
+      attempted++;
+      try {
+        const res = await this.ensureDispatchThisTag(order);
+        if (res.updated) updated++;
+        if (res.shopifySynced) shopifySynced++;
+      } catch (err: any) {
+        logger.warn('Failed to apply #DISPATCH_THIS tag during backfill', {
+          orderId: order.id,
+          orderName: order.shopifyOrderName,
+          error: err.message,
+        });
+      }
+    };
+
+    while (attempted < limit) {
+      const batch = await prisma.order.findMany({
+        where: {
+          status: 'DISPATCH_PENDING',
+          OR: [{ fulfillmentStatus: null }, { fulfillmentStatus: { not: 'fulfilled' } }],
+          AND: [
+            {
+              OR: [
+                { shipment: null },
+                { shipment: { waybillNumber: null } },
+                { shipment: { status: { in: ['ERROR', 'CANCELLED'] } } },
+              ],
+            },
+            ...(lastId ? [{ id: { gt: lastId } }] : []),
+          ],
+        },
+        include: { shipment: true, returns: true },
+        orderBy: { id: 'asc' },
+        take: pageSize,
+      });
+
+      if (!batch.length) break;
+      scanned += batch.length;
+      lastId = batch[batch.length - 1].id;
+
+      for (const order of batch) {
+        if (attempted >= limit) break;
+        if (classifyOrderTab(order as any) !== 'dispatch') continue;
+        if (hasDispatchThisTag(order.tags)) {
+          if (reconcileShopify && taggedToReconcile.length < limit) {
+            taggedToReconcile.push(order);
+          }
+          continue;
+        }
+        await processOrder(order);
+      }
+
+      if (batch.length < pageSize) break;
+    }
+
+    // Reconcile DB-tagged rows only with remaining budget so untagged orders are never starved.
+    if (reconcileShopify && attempted < limit) {
+      for (const order of taggedToReconcile) {
+        if (attempted >= limit) break;
+        await processOrder(order);
+      }
+    }
+
+    if (updated > 0) {
+      this.clearTabCountsCache();
+    }
+    return { scanned, updated, shopifySynced };
   }
 
   /**

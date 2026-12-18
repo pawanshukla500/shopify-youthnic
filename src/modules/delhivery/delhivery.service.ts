@@ -512,24 +512,46 @@ class DelhiveryService {
         },
       });
 
-      const leaveAsIs = [
-        'CANCELLED',
-        'RTO_INITIATED',
-        'RTO_DELIVERED',
-        'RETURN_REQUESTED',
-        'RETURN_DISPATCHED',
-        'RETURN_RECEIVED',
-        'DELIVERED',
-        'REFUNDED',
-      ];
-      if (!leaveAsIs.includes(order.status)) {
-        await prisma.order.update({
-          where: { id: order.id },
-          data: { status: 'DISPATCH_PENDING' },
-        });
-      }
+      await this.markResetToDispatchPending(order);
 
       throw error;
+    }
+  }
+
+  private async markResetToDispatchPending(order: Order): Promise<void> {
+    const leaveAsIs = [
+      'CANCELLED',
+      'RTO_INITIATED',
+      'RTO_DELIVERED',
+      'RETURN_REQUESTED',
+      'RETURN_DISPATCHED',
+      'RETURN_RECEIVED',
+      'DELIVERED',
+      'REFUNDED',
+    ];
+    if (leaveAsIs.includes(order.status)) return;
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'DISPATCH_PENDING' },
+    });
+
+    try {
+      const freshOrder = await Promise.resolve(
+        prisma.order.findUnique({
+          where: { id: order.id },
+          include: { shipment: true, returns: true },
+        })
+      ).catch(() => null);
+      if (freshOrder) {
+        const { default: os } = await import('../orders/order.service');
+        await os.ensureDispatchThisTag?.(freshOrder);
+      }
+    } catch (tagErr: any) {
+      logger.warn('Failed to sync #DISPATCH_THIS tag after manifest reset', {
+        orderId: order.id,
+        error: tagErr?.message,
+      });
     }
   }
 
@@ -567,22 +589,7 @@ class DelhiveryService {
       },
     });
 
-    const leaveAsIs = [
-      'CANCELLED',
-      'RTO_INITIATED',
-      'RTO_DELIVERED',
-      'RETURN_REQUESTED',
-      'RETURN_DISPATCHED',
-      'RETURN_RECEIVED',
-      'DELIVERED',
-      'REFUNDED',
-    ];
-    if (!leaveAsIs.includes(order.status)) {
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { status: 'DISPATCH_PENDING' },
-      });
-    }
+    await this.markResetToDispatchPending(order);
   }
 
   /**

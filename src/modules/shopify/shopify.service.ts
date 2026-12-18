@@ -10,6 +10,9 @@ import { OrderStatus } from '@prisma/client';
 import { shopifyTokenProvider } from './token.provider';
 import { mapReturnReason, selectReturnFulfillmentLines } from '../returns/return-reasons';
 import {
+  DISPATCH_THIS_TAG,
+  appendOrderTagString,
+  hasDispatchThisTag,
   isApprovedForDispatch,
   isCodConfirmed,
   isConfirmationTagToken,
@@ -2592,6 +2595,46 @@ class ShopifyService {
     let dispatchedAt: Date | null = existingDispatch?.dispatchedAt ?? null;
     if (!dispatchedAt && (activeFulfillments.length > 0 || hasActiveWaybill)) {
       dispatchedAt = fulfillmentDispatchedAt || new Date();
+    }
+
+    // Automatically tag orders entering Ready to Dispatch (DISPATCH_PENDING) with #DISPATCH_THIS
+    // on Shopify first, then persist to Youthnic DB only once Shopify confirms (leaving DB untagged for retry on failure).
+    const existingHasLiveAwb = Boolean(
+      existingDispatch?.shipment?.waybillNumber &&
+      !['ERROR', 'CANCELLED'].includes(existingDispatch?.shipment?.status || '')
+    );
+    const shouldTagDispatchThis =
+      status === 'DISPATCH_PENDING' &&
+      !hasActiveWaybill &&
+      !existingHasLiveAwb &&
+      !isCodBlocked &&
+      !(order as any).cancelled_at &&
+      !['voided', 'refunded'].includes(incomingFinancial) &&
+      order.fulfillment_status !== 'fulfilled' &&
+      !hasDispatchThisTag(mergedTags);
+    if (shouldTagDispatchThis) {
+      let shopifyTagged = typeof this.addOrderTags !== 'function';
+      if (typeof this.addOrderTags === 'function') {
+        try {
+          const tagRes = await this.addOrderTags(order.id.toString(), [DISPATCH_THIS_TAG]);
+          shopifyTagged = Boolean(tagRes?.success);
+          if (!shopifyTagged) {
+            logger.warn('#DISPATCH_THIS Shopify tag push returned failure during order sync; leaving DB untagged for retry', {
+              shopifyOrderId: order.id,
+              orderName: order.name,
+            });
+          }
+        } catch (tagErr: any) {
+          logger.warn('Non-fatal #DISPATCH_THIS Shopify tag push failed during order sync; leaving DB untagged for retry', {
+            shopifyOrderId: order.id,
+            orderName: order.name,
+            error: tagErr?.message,
+          });
+        }
+      }
+      if (shopifyTagged) {
+        mergedTags = appendOrderTagString(mergedTags, DISPATCH_THIS_TAG);
+      }
     }
 
     try {

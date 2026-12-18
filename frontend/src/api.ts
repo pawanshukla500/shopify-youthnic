@@ -221,6 +221,7 @@ export async function getDashboardStats(params?: { period?: string; fresh?: bool
 export async function confirmOrder(orderId: number): Promise<{
   success: boolean
   tagAdded?: string
+  tagsAdded?: string[]
   message: string
   order: import('./types').Order
 }> {
@@ -231,10 +232,23 @@ export async function confirmOrder(orderId: number): Promise<{
 export async function confirmCodOrder(orderId: number): Promise<{
   success: boolean
   tagAdded?: string
+  tagsAdded?: string[]
   message: string
   order: import('./types').Order
 }> {
   const response = await api.post(`/api/orders/${orderId}/confirm-cod`)
+  return response.data
+}
+
+export async function syncDispatchTags(limit: number = 250): Promise<{
+  success: boolean
+  scanned: number
+  updated: number
+  shopifySynced: number
+  tag: string
+  message: string
+}> {
+  const response = await api.post('/api/orders/sync-dispatch-tags', { limit })
   return response.data
 }
 

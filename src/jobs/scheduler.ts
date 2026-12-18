@@ -107,6 +107,11 @@ class Scheduler {
         } catch (error: any) {
           logger.error('[CRON] Pending refund details sync error', { error: error.message });
         }
+        try {
+          await orderService.backfillDispatchThisTags(100);
+        } catch (error: any) {
+          logger.error('[CRON] Ready to Dispatch #DISPATCH_THIS tag backfill error', { error: error.message });
+        }
         // Accounts: fill delivery dates, close orders that reached Payment
         // Received, and send last month's accounts pack if the 12th was missed.
         try {

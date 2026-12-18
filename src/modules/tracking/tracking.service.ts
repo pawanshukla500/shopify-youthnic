@@ -271,7 +271,7 @@ class TrackingService {
             if (!shipment.waybillNumber) continue;
             const wb = shipment.waybillNumber.trim();
             try {
-              const vTracking = bulkMap ? bulkMap[wb] : await velocityService.trackShipment(wb);
+              const vTracking = bulkMap?.[wb] ?? (await velocityService.trackShipment(wb));
               if (!vTracking) {
                 await prisma.shipment.update({
                   where: { id: shipment.id },

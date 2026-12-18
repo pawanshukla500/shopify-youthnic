@@ -587,4 +587,92 @@ describe('Anywhere Order-ID Sync, Velocity Tracking Parity & OMS Guru Continuity
       })
     );
   });
+
+  it('reconcilePendingChannelOrders skips marking seller-cancelled Delhivery AWBs fulfilled and adopts replacement Velocity AWB', async () => {
+    (config.velocity as any).apiToken = 'vel-test-token';
+    const order = {
+      id: 971,
+      shopifyOrderId: '6200000000971',
+      shopifyOrderName: '#26YOU9710',
+      shopifyOrderNumber: 9710,
+      totalAmount: 1499,
+      paymentMethod: 'Pre-paid',
+      fulfillmentStatus: null,
+      dispatchedAt: null,
+      additionalDetails: null,
+    };
+    prismaStub.order.findMany.mockResolvedValueOnce([order]);
+    delhiveryStub.fetchPackagesByRefIds.mockResolvedValueOnce([
+      {
+        Shipment: {
+          AWB: '1411999900971',
+          ReferenceNo: '26YOU9710',
+          Status: { Status: 'Cancelled', StatusType: 'UD', Instructions: 'Seller cancelled' },
+        },
+      },
+    ]);
+    vi.spyOn(velocityService, 'getShipmentsList').mockResolvedValueOnce({
+      data: [
+        {
+          id: 'vel-replace',
+          tracking_number: 'SF971000001VE',
+          external_id: '26YOU9710',
+          status: 'IN_TRANSIT',
+        },
+      ],
+    } as any);
+    const fulfillSpy = vi.spyOn(shopifyService, 'fulfillOrderOnShopify').mockResolvedValue({ success: true });
+    vi.spyOn(velocityFinancialSyncService, 'syncSingleOrderVelocityDetails').mockResolvedValueOnce({
+      success: true,
+      orderId: 971,
+      waybillNumber: 'SF971000001VE',
+    } as any);
+
+    const count = await orderService.reconcilePendingChannelOrders();
+
+    expect(count).toBe(1);
+    expect(fulfillSpy).not.toHaveBeenCalledWith('6200000000971', '1411999900971', expect.anything());
+    expect(fulfillSpy).toHaveBeenCalledWith(
+      '6200000000971',
+      'SF971000001VE',
+      'Velocity',
+      'https://www.velocityshipping.in/track/SF971000001VE'
+    );
+  });
+
+  it('trackingService.syncAllTracking(true) falls back to single trackShipment when bulkMap omits an AWB', async () => {
+    (config.velocity as any).apiToken = 'vel-test-token';
+    prismaStub.shipment.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 981,
+          orderId: 982,
+          waybillNumber: 'VEL982000111',
+          courier: 'Velocity',
+          status: 'CREATED',
+          paymentMode: 'Pre-paid',
+          codAmount: 0,
+          labelUrl: null,
+          deliveredAt: null,
+          ndrReason: null,
+          ndrCount: 0,
+          order: { id: 982, shopifyOrderName: '#26YOU982', paymentMethod: 'Pre-paid', status: 'DISPATCHED' },
+        },
+      ]);
+    vi.spyOn(velocityService, 'trackShipmentsBulk').mockResolvedValueOnce({});
+    const singleSpy = vi.spyOn(velocityService, 'trackShipment').mockResolvedValueOnce({
+      awb: 'VEL982000111',
+      shipmentStatus: 'IN_TRANSIT',
+      currentStatus: 'In Transit',
+      statusCode: 'IT',
+      activities: [{ date: '2026-12-18T08:00:00Z', activity: 'In Transit', location: 'Surat' }],
+      raw: { shipment_status: 'IN_TRANSIT' },
+    } as any);
+
+    const updated = await trackingService.syncAllTracking(true);
+
+    expect(singleSpy).toHaveBeenCalledWith('VEL982000111');
+    expect(updated).toBe(1);
+  });
 });

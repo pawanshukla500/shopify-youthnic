@@ -476,6 +476,14 @@ await shopifyService.syncOrderToDb(order);
         },
       });
 
+      if (isSellerCancelled) {
+        logger.info('Skipping seller-cancelled Delhivery AWB during channel reconcile so replacement AWB can link', {
+          orderId: order.id,
+          awb,
+        });
+        continue;
+      }
+
       // Orders that are Manifested or Not Picked remain DISPATCH_PENDING (with AWB recorded)
       // They are only marked IN_TRANSIT or DELIVERED once physically picked up by Delhivery
       let newOrderStatus: any = 'DISPATCH_PENDING';
@@ -1426,7 +1434,7 @@ await shopifyService.syncOrderToDb(order);
     // Pre-dispatch guard across Shopify, OMS Guru, Velocity API, and Delhivery ONE so orders
     // already processed externally are adopted & synced rather than double-booked.
     const cancelledLocalAwb =
-      verifiedOrder.shipment?.status === 'CANCELLED' && verifiedOrder.shipment?.waybillNumber
+      ['CANCELLED', 'ERROR'].includes(verifiedOrder.shipment?.status || '') && verifiedOrder.shipment?.waybillNumber
         ? String(verifiedOrder.shipment.waybillNumber).trim()
         : null;
     const candidateRefIds = Array.from(

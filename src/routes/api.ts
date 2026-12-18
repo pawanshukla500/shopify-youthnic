@@ -1190,7 +1190,7 @@ router.get('/orders/:id/omsguru', async (req: Request, res: Response): Promise<v
     res.json({
       success: true,
       enabled: omsGuruSyncService.isEnabled(),
-      velocityEnabled: Boolean(config.velocity.apiToken),
+      velocityEnabled: Boolean(config.velocity.apiToken && config.velocity.enabled !== false),
       orderId: order.id,
       shopifyOrderName: order.shopifyOrderName,
       shopifyOrderId: order.shopifyOrderId,

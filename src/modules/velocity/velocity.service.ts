@@ -299,19 +299,6 @@ export interface VelocityCodRemittanceEntry {
   error?: string;
 }
 
-/**
- * Velocity Shipping API Client & Integration Service
- * Base URL: https://shazam.velocity.in
- *
- * Provides full integration with Velocity Shipping:
- * - Serviceability checking
- * - Forward order orchestration (creates order, assigns best courier, manifests, generates AWB & label)
- * - Order tracking (single & bulk)
- * - Shipment cancellation
- * - Reverse pickup order orchestration
- * - Shipping rate calculation
- * - Webhook HMAC verification
- */
 /** Extract every Velocity order identifier variant (display_id, external_id, order_id, etc.) from a shipment item. */
 export function extractVelocityShipmentOrderIds(attr: any): string[] {
   if (!attr || typeof attr !== 'object') return [];
@@ -342,6 +329,19 @@ export function hasRealVelocityTrackingData(tracked?: VelocityTrackingResult | n
   return Boolean(explicitStatus) && !/^(unknown|not[\s_-]*found|error|invalid)$/i.test(explicitStatus);
 }
 
+/**
+ * Velocity Shipping API Client & Integration Service
+ * Base URL: https://shazam.velocity.in
+ *
+ * Provides full integration with Velocity Shipping:
+ * - Serviceability checking
+ * - Forward order orchestration (creates order, assigns best courier, manifests, generates AWB & label)
+ * - Order tracking (single & bulk)
+ * - Shipment cancellation
+ * - Reverse pickup order orchestration
+ * - Shipping rate calculation
+ * - Webhook HMAC verification
+ */
 export class VelocityService {
   private client: AxiosInstance;
 

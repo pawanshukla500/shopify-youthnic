@@ -129,8 +129,10 @@ export function OrderOmsGuru({ order, id = 'order-omsguru' }: { order: Order; id
                   ? `Generated (${isVel ? 'Velocity' : order.shipment?.courier || 'Courier'})`
                   : guruAwb
                   ? 'Generated in OMS Guru (syncing)'
-                  : view?.velocityEnabled
+                  : view?.enabled && view?.velocityEnabled
                   ? 'Not generated yet (Velocity & OMS Guru ready)'
+                  : view?.velocityEnabled
+                  ? 'Not generated yet (Velocity ready)'
                   : 'Not generated yet'}
               </dd>
             </div>

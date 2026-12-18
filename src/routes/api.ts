@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import axios from 'axios';
 import orderService from '../modules/orders/order.service';
-import { classifyOrderTab, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
+import { DISPATCH_THIS_TAG, classifyOrderTab, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
 import returnService from '../modules/returns/return.service';
 import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
 import trackingService from '../modules/tracking/tracking.service';
@@ -776,6 +776,26 @@ router.get('/orders/lookup', async (req: Request, res: Response): Promise<void> 
         : partial;
     res.json({ orders });
   } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Backfill #DISPATCH_THIS onto existing Ready to Dispatch (DISPATCH_PENDING) orders
+router.post('/orders/sync-dispatch-tags', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const limit = Math.min(Math.max(parseInt(String(req.body?.limit || 250), 10) || 250, 1), 1000);
+    const result = await orderService.backfillDispatchThisTags(limit);
+    res.json({
+      success: true,
+      ...result,
+      tag: DISPATCH_THIS_TAG,
+      message:
+        result.updated > 0
+          ? `Added ${DISPATCH_THIS_TAG} to ${result.updated} Ready to Dispatch order(s) (${result.shopifySynced} synced to Shopify).`
+          : `All Ready to Dispatch orders already carry ${DISPATCH_THIS_TAG}.`,
+    });
+  } catch (error: any) {
+    logger.error('Dispatch tag backfill failed', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -2216,6 +2236,7 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     const prepaid = isPrepaidOrder(order);
     const tagSet = new Set(currentTags.split(',').map((t) => t.trim()).filter(Boolean));
     tagSet.add('#CONFIRMED');
+    tagSet.add(DISPATCH_THIS_TAG);
     if (!prepaid) {
       tagSet.add('COD_CONFIRMED');
       tagSet.add('Confirmed');
@@ -2253,9 +2274,14 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
       source: 'OMS_UI',
       status: 'COMPLETED',
       note: prepaid
-        ? 'Prepaid order manually confirmed (#CONFIRMED) for dispatch.'
-        : 'COD order approved (#CONFIRMED) for dispatch.',
-      metadata: { previousStatus: order.status, tagAdded: '#CONFIRMED', paymentMethod: order.paymentMethod },
+        ? `Prepaid order manually confirmed (#CONFIRMED & ${DISPATCH_THIS_TAG}) for dispatch.`
+        : `COD order approved (#CONFIRMED & ${DISPATCH_THIS_TAG}) for dispatch.`,
+      metadata: {
+        previousStatus: order.status,
+        tagAdded: '#CONFIRMED',
+        tagsAdded: ['#CONFIRMED', DISPATCH_THIS_TAG],
+        paymentMethod: order.paymentMethod,
+      },
     }).catch((auditError: any) => {
       logger.error('Order confirmation succeeded but account-trail event could not be written', {
         orderId,
@@ -2268,7 +2294,7 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     invalidateDashboardStatsCache();
     // Mirror Ready to Dispatch -> OMS Guru Packed (read-back / blocked-write audit).
     omsGuruSyncService.enqueue(orderId, 'ready_to_dispatch');
-    logger.info('Order manually confirmed (#CONFIRMED) and moved to dispatch queue', {
+    logger.info('Order manually confirmed (#CONFIRMED & #DISPATCH_THIS) and moved to dispatch queue', {
       orderId,
       orderName: order.shopifyOrderName,
       paymentMethod: order.paymentMethod,
@@ -2277,7 +2303,8 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     res.json({
       success: true,
       tagAdded: '#CONFIRMED',
-      message: `Order ${order.shopifyOrderName} confirmed (#CONFIRMED)! Moved to Ready to Dispatch.`,
+      tagsAdded: ['#CONFIRMED', DISPATCH_THIS_TAG],
+      message: `Order ${order.shopifyOrderName} confirmed (#CONFIRMED & ${DISPATCH_THIS_TAG})! Moved to Ready to Dispatch.`,
       order: updated,
     });
   } catch (error: any) {
@@ -3734,6 +3761,13 @@ router.post(['/delhivery/shipment/:waybill/cancel', '/api/shipments/:waybill/can
           },
         }),
       ]);
+      const resetOrder = await prisma.order.findUnique({
+        where: { id: shipment.orderId },
+        include: { shipment: true },
+      }).catch(() => null);
+      if (resetOrder) {
+        await orderService.ensureDispatchThisTag(resetOrder).catch(() => undefined);
+      }
     }
 
     await recordOrderAction(shipment.orderId, 'SHIPMENT_CANCEL_REQUESTED', (req as AuthenticatedRequest).user, {

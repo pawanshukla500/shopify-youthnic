@@ -527,6 +527,11 @@ class DelhiveryService {
           where: { id: order.id },
           data: { status: 'DISPATCH_PENDING' },
         });
+        import('../orders/order.service')
+          .then(({ default: os }) =>
+            os.ensureDispatchThisTag?.({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null })
+          )
+          .catch(() => undefined);
       }
 
       throw error;
@@ -582,6 +587,11 @@ class DelhiveryService {
         where: { id: order.id },
         data: { status: 'DISPATCH_PENDING' },
       });
+      import('../orders/order.service')
+        .then(({ default: os }) =>
+          os.ensureDispatchThisTag?.({ ...(order as any), status: 'DISPATCH_PENDING', shipment: null })
+        )
+        .catch(() => undefined);
     }
   }
 

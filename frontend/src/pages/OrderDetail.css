@@ -864,6 +864,12 @@
   border-color: var(--tone-success-border);
 }
 
+.shopify-tag-pill.tag-dispatch-this {
+  color: var(--tone-info-fg);
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+}
+
 .exchange-mode-tabs {
   display: flex;
   gap: 4px;

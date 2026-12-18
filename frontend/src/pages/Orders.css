@@ -507,6 +507,13 @@
   border-color: var(--tone-success-border);
 }
 
+.orders-table .flag-chip.is-dispatch-tag,
+.shopify-tag-pill.tag-dispatch-this {
+  color: var(--tone-info-fg);
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+}
+
 [data-theme='dark'] .orders-table .flag-chip.is-warning {
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.12);

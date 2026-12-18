@@ -13,7 +13,7 @@ import {
   getOrders,
 } from '../api'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../lib'
-import { hasConfirmedTag, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
+import { hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
 import { useAuth } from '../context/AuthContext'
 import {
   Button,
@@ -1140,6 +1140,11 @@ export function Dashboard() {
                             {confirmedTagged && (
                               <span className="dash-badge green" title="Confirmed on Shopify (#CONFIRMED)">
                                 #CONFIRMED
+                              </span>
+                            )}
+                            {hasDispatchThisTag(order.tags) && queueModal === 'dispatch' && (
+                              <span className="dash-badge blue" title="Queued for dispatch (#DISPATCH_THIS on Shopify)">
+                                #DISPATCH_THIS
                               </span>
                             )}
                             <span className={`dash-badge ${isCod ? 'amber' : 'blue'}`}>

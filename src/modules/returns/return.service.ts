@@ -431,7 +431,7 @@ class ReturnService {
             financialStatus: 'paid',
             fulfillmentStatus: exchangeForwardAwb ? 'fulfilled' : 'unfulfilled',
             status: exchangeForwardAwb ? 'DISPATCHED' : 'DISPATCH_PENDING',
-            tags: `EXCHANGE_FORWARD,REPLACEMENT,Parent:${order.shopifyOrderName},Size:${params.exchangeTitle || 'Replacement'},${exchangeForwardAwb ? `${isVel ? 'Velocity' : carrierName}-AWB:${exchangeForwardAwb},ReadyToShip` : 'NeedsDispatch'}`,
+            tags: `EXCHANGE_FORWARD,REPLACEMENT,Parent:${order.shopifyOrderName},Size:${params.exchangeTitle || 'Replacement'},${exchangeForwardAwb ? `${isVel ? 'Velocity' : carrierName}-AWB:${exchangeForwardAwb},ReadyToShip` : 'NeedsDispatch,#DISPATCH_THIS'}`,
             shopifyNote: `Replacement size exchange forward order for parent ${order.shopifyOrderName}. Replacement: ${params.exchangeTitle || 'New Size'} (${params.exchangeSku || returnItem.sku}). Forward AWB: ${exchangeForwardAwb || 'Pending'}.`,
             salesChannel: 'Exchange Desk',
             sourceName: 'oms_exchange',

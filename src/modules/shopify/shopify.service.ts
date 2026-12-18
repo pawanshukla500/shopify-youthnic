@@ -10,6 +10,9 @@ import { OrderStatus } from '@prisma/client';
 import { shopifyTokenProvider } from './token.provider';
 import { mapReturnReason, selectReturnFulfillmentLines } from '../returns/return-reasons';
 import {
+  DISPATCH_THIS_TAG,
+  appendOrderTagString,
+  hasDispatchThisTag,
   isApprovedForDispatch,
   isCodConfirmed,
   isConfirmationTagToken,
@@ -2594,6 +2597,25 @@ class ShopifyService {
       dispatchedAt = fulfillmentDispatchedAt || new Date();
     }
 
+    // Automatically tag orders entering Ready to Dispatch (DISPATCH_PENDING) with #DISPATCH_THIS
+    // on both Youthnic DB and Shopify so downstream OMS/shipping rules stay synced onward.
+    const existingHasLiveAwb = Boolean(
+      existingDispatch?.shipment?.waybillNumber &&
+      !['ERROR', 'CANCELLED'].includes(existingDispatch?.shipment?.status || '')
+    );
+    const shouldTagDispatchThis =
+      status === 'DISPATCH_PENDING' &&
+      !hasActiveWaybill &&
+      !existingHasLiveAwb &&
+      !isCodBlocked &&
+      !(order as any).cancelled_at &&
+      !['voided', 'refunded'].includes(incomingFinancial) &&
+      order.fulfillment_status !== 'fulfilled' &&
+      !hasDispatchThisTag(mergedTags);
+    if (shouldTagDispatchThis) {
+      mergedTags = appendOrderTagString(mergedTags, DISPATCH_THIS_TAG);
+    }
+
     try {
       const dbOrder = await prisma.order.upsert({
         where: { shopifyOrderId: order.id.toString() },
@@ -2710,6 +2732,16 @@ class ShopifyService {
         },
         include: { shipment: true },
       });
+
+      if (shouldTagDispatchThis && typeof this.addOrderTags === 'function') {
+        this.addOrderTags(order.id.toString(), [DISPATCH_THIS_TAG]).catch((tagErr: any) => {
+          logger.warn('Non-fatal #DISPATCH_THIS Shopify tag push failed during order sync', {
+            shopifyOrderId: order.id,
+            orderName: order.name,
+            error: tagErr?.message,
+          });
+        });
+      }
 
       // ─── Sync / Update Line Items ───
       if (order.line_items && order.line_items.length > 0) {

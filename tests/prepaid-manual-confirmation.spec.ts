@@ -162,10 +162,11 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.tagAdded).toBe('#CONFIRMED');
-    expect(tagSpy).toHaveBeenCalledWith('6200000000401', ['GoKwik', 'Prepaid', '#CONFIRMED']);
+    expect(res.body.tagsAdded).toEqual(['#CONFIRMED', '#DISPATCH_THIS']);
+    expect(tagSpy).toHaveBeenCalledWith('6200000000401', ['GoKwik', 'Prepaid', '#CONFIRMED', '#DISPATCH_THIS']);
     expect(prismaStub.order.updateMany).toHaveBeenCalledWith({
       where: { id: 401, status: 'NEW', tags: 'GoKwik, Prepaid' },
-      data: { tags: 'GoKwik, Prepaid, #CONFIRMED', status: 'DISPATCH_PENDING' },
+      data: { tags: 'GoKwik, Prepaid, #CONFIRMED, #DISPATCH_THIS', status: 'DISPATCH_PENDING' },
     });
     expect(trailStub.recordAccountTrailEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -215,7 +216,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     await handler({ params: { id: '402' }, user: { uid: 'op-1', email: 'ops@youthnic.in' } }, res);
 
     expect(res.statusCode).toBe(200);
-    expect(tagSpy).toHaveBeenCalledWith('6200000000402', ['COD', '#CONFIRMED', 'COD_CONFIRMED', 'Confirmed']);
+    expect(tagSpy).toHaveBeenCalledWith('6200000000402', ['COD', '#CONFIRMED', '#DISPATCH_THIS', 'COD_CONFIRMED', 'Confirmed']);
     expect(trailStub.recordAccountTrailEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         orderId: 402,

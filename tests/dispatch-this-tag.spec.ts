@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DISPATCH_THIS_TAG,
+  appendOrderTagString,
+  classifyOrderTab,
+  hasDispatchThisTag,
+  isApprovedForDispatch,
+  isConfirmationTagToken,
+} from '../src/modules/orders/order-tabs';
+import { config } from '../src/config';
+
+const { prismaStub, trailStub, omsguruStub } = vi.hoisted(() => {
+  const stub: any = {
+    order: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(async () => []),
+      update: vi.fn(async (args: any) => ({ id: args?.where?.id, ...args?.data })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      upsert: vi.fn(async () => ({ id: 501, shipment: null })),
+    },
+    orderItem: {
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async () => ({})),
+      update: vi.fn(async () => ({})),
+    },
+    shipment: {
+      findFirst: vi.fn(async () => null),
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+      update: vi.fn(async () => ({})),
+    },
+    $transaction: vi.fn(async (ops: any) => (Array.isArray(ops) ? Promise.all(ops) : ops(stub))),
+  };
+  return {
+    prismaStub: stub,
+    trailStub: {
+      recordAccountTrailEvent: vi.fn(async () => ({ id: 1 })),
+      presentAccountTrailEvent: vi.fn(async (e: any) => e),
+      getOrderAccountTrail: vi.fn(async () => []),
+      recordManualRefund: vi.fn(async () => ({})),
+    },
+    omsguruStub: {
+      isEnabled: vi.fn(() => false),
+      enqueue: vi.fn(),
+      getLinkFromOrder: vi.fn(() => null),
+    },
+  };
+});
+
+vi.mock('../src/utils/logger', () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+vi.mock('../src/database/prisma', () => ({ default: prismaStub }));
+vi.mock('../src/modules/accounts/account-trail.service', () => trailStub);
+vi.mock('../src/modules/omsguru/omsguru-sync.service', () => ({
+  default: omsguruStub,
+  omsGuruSyncService: omsguruStub,
+}));
+vi.mock('../src/modules/delhivery/delhivery.service', () => ({
+  default: {
+    cancelShipment: vi.fn(async () => true),
+  },
+}));
+vi.mock('../src/modules/orders/order-activity.service', () => ({
+  addStaffNote: vi.fn(async () => undefined),
+  getOrderActivity: vi.fn(async () => []),
+  recordOrderAction: vi.fn(async () => undefined),
+}));
+vi.mock('axios', () => {
+  const client = {
+    interceptors: { request: { use: vi.fn() } },
+    get: vi.fn(async () => ({ data: {} })),
+    post: vi.fn(async () => ({ data: {} })),
+    put: vi.fn(async () => ({ data: {} })),
+  };
+  return { default: { create: vi.fn(() => client) } };
+});
+
+function routeHandler(router: any, method: 'post', path: string) {
+  const layer = (router.stack || []).find((entry: any) => {
+    const p = entry.route?.path;
+    const matches = Array.isArray(p) ? p.includes(path) : p === path;
+    return matches && entry.route?.methods?.[method];
+  });
+  if (!layer) throw new Error(`Route not found: ${method.toUpperCase()} ${path}`);
+  const stack = layer.route.stack;
+  return stack[stack.length - 1].handle;
+}
+
+describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prismaStub.order.findMany.mockResolvedValue([]);
+    prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('recognizes #DISPATCH_THIS, preserves it across webhook checks, and treats it as dispatch-approved', () => {
+    expect(hasDispatchThisTag('COD, #DISPATCH_THIS')).toBe(true);
+    expect(hasDispatchThisTag('GoKwik, dispatch_this')).toBe(true);
+    expect(hasDispatchThisTag('GoKwik, #CONFIRMED')).toBe(false);
+    expect(isConfirmationTagToken('#DISPATCH_THIS')).toBe(true);
+
+    expect(appendOrderTagString('GoKwik, Prepaid', DISPATCH_THIS_TAG, '#dispatch_this')).toBe(
+      'GoKwik, Prepaid, #DISPATCH_THIS'
+    );
+
+    const prepaidTagged = {
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      tags: 'Prepaid, #DISPATCH_THIS',
+      shipment: null,
+    };
+    const codTagged = {
+      status: 'DISPATCH_PENDING',
+      paymentMethod: 'COD',
+      financialStatus: 'pending',
+      tags: 'COD, #DISPATCH_THIS',
+      shipment: null,
+    };
+    const cancelledOverride = { ...codTagged, tags: 'COD, #DISPATCH_THIS, COD_CANCELLED' };
+
+    expect(isApprovedForDispatch(prepaidTagged)).toBe(true);
+    expect(isApprovedForDispatch(codTagged)).toBe(true);
+    expect(classifyOrderTab(prepaidTagged)).toBe('dispatch');
+    expect(classifyOrderTab(codTagged)).toBe('dispatch');
+    expect(isApprovedForDispatch(cancelledOverride)).toBe(false);
+    expect(classifyOrderTab(cancelledOverride)).toBe('cancel');
+  });
+
+  it('shopifyService.syncOrderToDb appends #DISPATCH_THIS and pushes to Shopify only for DISPATCH_PENDING orders', async () => {
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({ success: true, tags: ['#DISPATCH_THIS'] });
+    const after = new Date(config.shopify.syncStartDate.getTime() + 48 * 3600 * 1000).toISOString();
+
+    // 1. Unconfirmed Prepaid stays NEW and must NOT receive #DISPATCH_THIS
+    prismaStub.order.findUnique.mockResolvedValueOnce(null);
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 501, shipment: null });
+    await shopifyService.syncOrderToDb({
+      id: 7201,
+      name: '#26YOU7201',
+      number: 7201,
+      created_at: after,
+      updated_at: after,
+      currency: 'INR',
+      total_price: '999.00',
+      financial_status: 'paid',
+      fulfillment_status: null,
+      tags: 'Prepaid',
+      source_name: 'web',
+      customer: { first_name: 'Riya', last_name: 'Sen', email: 'riya@example.com' },
+      shipping_address: { address1: '1 Main', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Top', quantity: 1, price: '999.00' }],
+      fulfillments: [],
+    } as any);
+
+    expect(prismaStub.order.upsert.mock.calls[0][0].create.tags).toBe('Prepaid');
+    expect(addTagSpy).not.toHaveBeenCalled();
+
+    // 2. Approved COD (COD_CONFIRMED -> DISPATCH_PENDING) gets #DISPATCH_THIS in DB + Shopify
+    prismaStub.order.findUnique.mockResolvedValueOnce(null);
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 502, shipment: null });
+    await shopifyService.syncOrderToDb({
+      id: 7202,
+      name: '#26YOU7202',
+      number: 7202,
+      created_at: after,
+      updated_at: after,
+      currency: 'INR',
+      total_price: '1199.00',
+      financial_status: 'pending',
+      fulfillment_status: null,
+      tags: 'COD, COD_CONFIRMED',
+      source_name: 'web',
+      customer: { first_name: 'Riya', last_name: 'Sen', email: 'riya@example.com' },
+      shipping_address: { address1: '1 Main', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Kurti', quantity: 1, price: '1199.00' }],
+      fulfillments: [],
+    } as any);
+
+    expect(prismaStub.order.upsert.mock.calls[1][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[1][0].create.tags).toBe('COD, COD_CONFIRMED, #DISPATCH_THIS');
+    expect(addTagSpy).toHaveBeenCalledWith('7202', ['#DISPATCH_THIS']);
+  });
+
+  it('orderService.backfillDispatchThisTags tags existing Dispatch queue orders, skips ineligible/EX pushes, and avoids duplicates', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({ success: true, tags: ['#DISPATCH_THIS'] });
+
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      {
+        id: 601,
+        shopifyOrderId: '6200000000601',
+        shopifyOrderName: '#26YOU7601',
+        status: 'DISPATCH_PENDING',
+        paymentMethod: 'Pre-paid',
+        fulfillmentStatus: 'unfulfilled',
+        tags: 'Prepaid, #CONFIRMED',
+        shipment: null,
+        returns: [],
+      },
+      {
+        id: 602,
+        shopifyOrderId: 'EX-602-1',
+        shopifyOrderName: '#26YOU7602-EX-FWD',
+        status: 'DISPATCH_PENDING',
+        paymentMethod: 'EXCHANGE',
+        financialStatus: 'paid',
+        fulfillmentStatus: 'unfulfilled',
+        tags: 'EXCHANGE_FORWARD, NeedsDispatch, #CONFIRMED',
+        shipment: null,
+        returns: [],
+      },
+      {
+        id: 603,
+        shopifyOrderId: '6200000000603',
+        shopifyOrderName: '#26YOU7603',
+        status: 'DISPATCH_PENDING',
+        paymentMethod: 'COD',
+        fulfillmentStatus: 'unfulfilled',
+        tags: 'COD, #CONFIRMED, #DISPATCH_THIS',
+        shipment: null,
+        returns: [],
+      },
+    ]);
+
+    const result = await orderService.backfillDispatchThisTags(250);
+
+    expect(result).toEqual({ scanned: 3, updated: 2, shopifySynced: 1 });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 601 },
+      data: { tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS' },
+    });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 602 },
+      data: { tags: 'EXCHANGE_FORWARD, NeedsDispatch, #CONFIRMED, #DISPATCH_THIS' },
+    });
+    expect(addTagSpy).toHaveBeenCalledTimes(1);
+    expect(addTagSpy).toHaveBeenCalledWith('6200000000601', ['#DISPATCH_THIS']);
+  });
+
+  it('POST /api/orders/sync-dispatch-tags triggers backfill and POST /api/shipments/:waybill/cancel ensures #DISPATCH_THIS on reset', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const apiRouter = (await import('../src/routes/api')).default;
+
+    const backfillSpy = vi.spyOn(orderService, 'backfillDispatchThisTags').mockResolvedValueOnce({
+      scanned: 4,
+      updated: 3,
+      shopifySynced: 3,
+    });
+    const syncHandler = routeHandler(apiRouter, 'post', '/orders/sync-dispatch-tags');
+    const resSync: any = {
+      statusCode: 200,
+      body: null as any,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await syncHandler({ body: { limit: 100 } }, resSync);
+    expect(backfillSpy).toHaveBeenCalledWith(100);
+    expect(resSync.body.success).toBe(true);
+    expect(resSync.body.tag).toBe('#DISPATCH_THIS');
+    expect(resSync.body.updated).toBe(3);
+
+    prismaStub.shipment.findUnique.mockResolvedValueOnce({
+      id: 91,
+      orderId: 701,
+      waybillNumber: '1411000000701',
+      courier: 'Delhivery',
+      status: 'CREATED',
+      labelUrl: null,
+    });
+    prismaStub.order.findUnique.mockResolvedValueOnce({
+      id: 701,
+      shopifyOrderId: '6200000000701',
+      shopifyOrderName: '#26YOU7701',
+      status: 'DISPATCH_PENDING',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'Prepaid, #CONFIRMED',
+      shipment: { status: 'CANCELLED', waybillNumber: '1411000000701' },
+    });
+    const ensureSpy = vi.spyOn(orderService, 'ensureDispatchThisTag').mockResolvedValueOnce({
+      updated: true,
+      shopifySynced: true,
+      tags: 'Prepaid, #CONFIRMED, #DISPATCH_THIS',
+    });
+
+    const cancelHandler = routeHandler(apiRouter, 'post', '/delhivery/shipment/:waybill/cancel');
+    const resCancel: any = {
+      statusCode: 200,
+      body: null as any,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await cancelHandler({ params: { waybill: '1411000000701' }, user: { uid: 'op-1' } }, resCancel);
+    expect(resCancel.statusCode).toBe(200);
+    expect(ensureSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 701, status: 'DISPATCH_PENDING' }));
+  });
+});

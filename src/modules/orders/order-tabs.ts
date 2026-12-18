@@ -174,12 +174,14 @@ const COD_CONFIRMED_TAGS = new Set([
   'c2p_converted',
   'c2p_prepaid_order',
   'confirmed',
+  'dispatch_this',
 ]);
 
 const PREPAID_CONFIRMED_TAGS = new Set([
   'confirmed',
   'prepaid_confirmed',
   'prepaidconfirmed',
+  'dispatch_this',
 ]);
 
 /** The order was actually cancelled before pickup. A risk flag is not a cancel. */
@@ -210,15 +212,19 @@ export function orderTagTokens(tags?: string | null): string[] {
     .filter(Boolean);
 }
 
+/** Canonical Shopify/OMS tag applied to orders entering the Ready to Dispatch queue. */
+export const DISPATCH_THIS_TAG = '#DISPATCH_THIS';
+
 const PRESERVED_CONFIRMATION_TOKENS = new Set([
   'confirmed',
   'cod_confirmed',
   'codconfirmed',
   'prepaid_confirmed',
   'prepaidconfirmed',
+  'dispatch_this',
 ]);
 
-/** True when an individual raw Shopify tag is a confirmation approval token. */
+/** True when an individual raw Shopify tag is a confirmation or dispatch-queue approval token. */
 export function isConfirmationTagToken(tag: string): boolean {
   const token = String(tag || '')
     .trim()
@@ -233,6 +239,35 @@ export function hasConfirmedTag(tags?: string | null): boolean {
   return (tags || '')
     .split(',')
     .some((tag) => tag.trim().toUpperCase() === '#CONFIRMED');
+}
+
+/** True when the raw tag list carries #DISPATCH_THIS (or DISPATCH_THIS, case-insensitive). */
+export function hasDispatchThisTag(tags?: string | null): boolean {
+  return (tags || '')
+    .split(',')
+    .some((tag) => {
+      const upper = tag.trim().toUpperCase();
+      return upper === DISPATCH_THIS_TAG || upper === 'DISPATCH_THIS';
+    });
+}
+
+/** Append one or more tags to a comma-separated Shopify tag string without case-insensitive duplicates. */
+export function appendOrderTagString(existingTags?: string | null, ...tagsToAdd: string[]): string {
+  const list = (existingTags || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const seen = new Set(list.map((t) => t.toLowerCase()));
+  for (const raw of tagsToAdd) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (!seen.has(lower)) {
+      list.push(clean);
+      seen.add(lower);
+    }
+  }
+  return list.join(', ');
 }
 
 export function isDelhiveryCourierName(courier?: string | null): boolean {

@@ -17,9 +17,10 @@ import {
   downloadBulkLabelsAndInvoicesDirectFile,
   downloadBulkInvoicesDirectFile,
   syncBulkExternalFulfillments,
+  syncDispatchTags,
 } from '../api'
 import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../lib'
-import { classifyOrderTab, hasConfirmedTag, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
@@ -92,6 +93,7 @@ export function ShopifyTagList({ tags }: { tags?: string | null }) {
         const lower = tag.toLowerCase()
         let modifier = 'tag-default'
         if (lower === '#confirmed') modifier = 'tag-confirmed'
+        else if (lower === '#dispatch_this' || lower === 'dispatch_this') modifier = 'tag-dispatch-this'
         else if (lower.includes('weight-mismatch') || lower.includes('mismatch')) modifier = 'tag-mismatch'
         else if (lower.includes('rebilled')) modifier = 'tag-rebilled'
         else if (lower.includes('gokwik') || lower.includes('kwik')) modifier = 'tag-gokwik'
@@ -449,6 +451,21 @@ export function Orders() {
       toast.toast('error', apiError(err))
     } finally {
       setIsSyncingExternal(false)
+    }
+  }
+
+  // Sync / backfill #DISPATCH_THIS onto Ready to Dispatch orders (Shopify + DB)
+  const [isSyncingDispatchTags, setIsSyncingDispatchTags] = useState(false)
+  const handleSyncDispatchTags = async () => {
+    setIsSyncingDispatchTags(true)
+    try {
+      const res = await syncDispatchTags(250)
+      toast.toast('success', res.message)
+      await queryClient.invalidateQueries({ queryKey: ['orders'] })
+    } catch (err: any) {
+      toast.toast('error', apiError(err))
+    } finally {
+      setIsSyncingDispatchTags(false)
     }
   }
 
@@ -1437,6 +1454,19 @@ export function Orders() {
             <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch external AWBs'}</span>
           </button>
 
+          {activeTab === 'dispatch' && (
+            <button
+              type="button"
+              className="btn-export"
+              onClick={handleSyncDispatchTags}
+              disabled={isSyncingDispatchTags}
+              title="Apply #DISPATCH_THIS tag on Shopify and database for all Ready to Dispatch orders"
+            >
+              <Icon name="tag" size={15} />
+              <span>{isSyncingDispatchTags ? 'Tagging dispatch…' : 'Sync #DISPATCH_THIS'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="btn-export"
@@ -1526,6 +1556,11 @@ export function Orders() {
                             {hasConfirmedTag(order.tags) && (
                               <span className="flag-chip is-confirmed" title="Manually confirmed (#CONFIRMED tag on Shopify)">
                                 #CONFIRMED
+                              </span>
+                            )}
+                            {hasDispatchThisTag(order.tags) && classifyOrderTab(order) === 'dispatch' && (
+                              <span className="flag-chip is-dispatch-tag" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">
+                                #DISPATCH_THIS
                               </span>
                             )}
                             {order.isDispatchOverdue && (

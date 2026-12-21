@@ -13,7 +13,8 @@ import {
   getOrders,
 } from '../api'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../lib'
-import { hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
+import { hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
+import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { useAuth } from '../context/AuthContext'
 import {
   Button,
@@ -51,6 +52,7 @@ export function Dashboard() {
   const [queueModal, setQueueModal] = useState<QueueModalKind>(null)
   const [settlementModalBatchId, setSettlementModalBatchId] = useState<string | null>(null)
   const [rateModalOpen, setRateModalOpen] = useState(false)
+  const [ndrModalOrder, setNdrModalOrder] = useState<Order | null>(null)
 
   // Modal in-flight tracking
   const [dispatchingOrderId, setDispatchingOrderId] = useState<number | null>(null)
@@ -91,8 +93,9 @@ export function Dashboard() {
     queryFn: () => getGatewayBatchDetail(settlementModalBatchId!),
   })
 
-  // Escape key & focus trap for open pop-up modals
+  // Escape key & focus trap for open pop-up modals (deferred when NDR resolution modal sits on top)
   useEffect(() => {
+    if (ndrModalOrder) return
     if (!queueModal && !settlementModalBatchId && !rateModalOpen) return
     const previous = document.activeElement as HTMLElement | null
     const dialog = document.querySelector<HTMLElement>('.dash-modal-card')
@@ -132,7 +135,7 @@ export function Dashboard() {
       window.removeEventListener('keydown', onKeyDown)
       previous?.focus()
     }
-  }, [queueModal, settlementModalBatchId, rateModalOpen, isBulkDispatching])
+  }, [queueModal, settlementModalBatchId, rateModalOpen, isBulkDispatching, ndrModalOrder])
 
   const refreshAllOperationalQueries = async () => {
     await Promise.all([
@@ -313,7 +316,7 @@ export function Dashboard() {
     },
     ndr: {
       title: 'NDR & delivery exceptions',
-      desc: 'Shipments with failed delivery attempts or active RTO initiation.',
+      desc: 'Active failed-delivery shipments waiting on courier re-attempt or RTO decision.',
       tone: 'red',
       fullPath: '/orders?filter=NDR',
     },
@@ -1160,6 +1163,14 @@ export function Dashboard() {
                         </div>
 
                         <div className="dash-modal-item-actions">
+                          {queueModal === 'ndr' && isActiveNdrOrder(order) && (
+                            <Button
+                              className="button-danger button-small"
+                              onClick={() => setNdrModalOrder(order)}
+                            >
+                              Resolve NDR
+                            </Button>
+                          )}
                           {needsDispatchAction && (
                             <Button
                               className="button-primary button-small"
@@ -1497,6 +1508,13 @@ export function Dashboard() {
           </div>
         </div>
       )}
+
+      <NdrResolutionModal
+        order={ndrModalOrder}
+        onClose={() => setNdrModalOrder(null)}
+        onSuccess={refreshAllOperationalQueries}
+        toast={toast.toast}
+      />
     </div>
   )
 }

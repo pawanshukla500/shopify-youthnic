@@ -9,7 +9,6 @@ import {
   cancelOrder,
   deleteOrder,
   processRtoRefund,
-  handleNdrAction,
   syncOrders,
   syncChannelOrders,
   getDelhiveryChannelStatus,
@@ -18,13 +17,15 @@ import {
   downloadBulkInvoicesDirectFile,
   syncBulkExternalFulfillments,
   syncDispatchTags,
+  syncNdrStatuses,
 } from '../api'
-import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../lib'
-import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
+import { ORDER_TABS, tabForStatus, formatDate, formatMoney, isVelocityCourier, type OrderTabKey } from '../lib'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
-import type { Order, OrderStatus } from '../types'
+import { NdrResolutionModal } from '../components/NdrResolutionModal'
+import type { NdrActionType, Order, OrderStatus } from '../types'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import './Orders.css'
 
@@ -153,29 +154,9 @@ export function Orders() {
   const [orderToDelete, setOrderToDelete] = useState<Order | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  // NDR Resolution Modal States
-  const [orderForNdr, setOrderForNdr] = useState<Order | null>(null)
-  const [ndrActionType, setNdrActionType] = useState<'RE-ATTEMPT' | 'RTO' | 'DEFER_DLV' | 'EDIT_DETAILS'>('RE-ATTEMPT')
-  const [ndrNotes, setNdrNotes] = useState('')
-  const [ndrDeferDate, setNdrDeferDate] = useState(() => new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10))
-  const [ndrEditPhone, setNdrEditPhone] = useState('')
-  const [ndrEditAddress, setNdrEditAddress] = useState('')
-  const [isSubmittingNdr, setIsSubmittingNdr] = useState(false)
-
-  // Prefill correction fields + reset action when the NDR modal opens
-  useEffect(() => {
-    if (orderForNdr) {
-      setNdrActionType('RE-ATTEMPT')
-      setNdrNotes('')
-      setNdrDeferDate(new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10))
-      setNdrEditPhone(orderForNdr.customerPhone || '')
-      setNdrEditAddress(
-        [orderForNdr.customerAddress, orderForNdr.customerCity, orderForNdr.customerState, orderForNdr.customerPincode]
-          .filter(Boolean)
-          .join(', ')
-      )
-    }
-  }, [orderForNdr])
+  // NDR Resolution Modal State (shared Velocity + Delhivery popup)
+  const [ndrTarget, setNdrTarget] = useState<{ order: Order; initialAction?: NdrActionType } | null>(null)
+  const [isSyncingNdr, setIsSyncingNdr] = useState(false)
 
   // RTO Auto-Refund action state
   const [refundingOrderId, setRefundingOrderId] = useState<number | null>(null)
@@ -328,42 +309,22 @@ export function Orders() {
     }
   }
 
-  // Handle NDR Action confirmation
-  // RE-ATTEMPT/RTO go through the order-level flow (internal status + WhatsApp);
-  // DEFER_DLV/EDIT_DETAILS call Delhivery's async NDR API directly (returns UPL id).
-  const handleConfirmNdr = async () => {
-    if (!orderForNdr) return
-    setIsSubmittingNdr(true)
+  // Reconcile active Velocity (`ndr_raised`) & Delhivery NDR queue against live courier status
+  const handleSyncNdr = async () => {
+    setIsSyncingNdr(true)
     try {
-      if (ndrActionType === 'DEFER_DLV' || ndrActionType === 'EDIT_DETAILS') {
-        const waybill = orderForNdr.shipment?.waybillNumber
-        if (!waybill) throw new Error('No AWB on this order — cannot raise a Delhivery NDR action.')
-        if (ndrActionType === 'DEFER_DLV' && !/^\d{4}-\d{2}-\d{2}$/.test(ndrDeferDate)) {
-          throw new Error('Pick a deferred date (YYYY-MM-DD, within 6 days).')
-        }
-        if (ndrActionType === 'EDIT_DETAILS' && !ndrEditPhone.trim() && !ndrEditAddress.trim()) {
-          throw new Error('Enter a corrected phone and/or address.')
-        }
-        const res = await api.post('/api/delhivery/ndr', {
-          waybill,
-          action: ndrActionType,
-          deferredDate: ndrActionType === 'DEFER_DLV' ? ndrDeferDate : undefined,
-          phone: ndrActionType === 'EDIT_DETAILS' ? ndrEditPhone.trim() || undefined : undefined,
-          address: ndrActionType === 'EDIT_DETAILS' ? ndrEditAddress.trim() || undefined : undefined,
-        })
-        const uplId = res.data?.uplId
-        toast.toast('success', `Delhivery NDR ${ndrActionType} submitted${uplId ? ` · UPL: ${uplId}` : ''}! Check status via AWB Tracking.`)
-      } else {
-        const res = await handleNdrAction(orderForNdr.id, ndrActionType, ndrNotes)
-        toast.toast('success', res.message || 'NDR action recorded successfully!')
-      }
-      setOrderForNdr(null)
-      setNdrNotes('')
+      const res = await syncNdrStatuses()
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
+      await queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+      const summary = `${res.activeNdrs} active NDR${res.activeNdrs === 1 ? '' : 's'} (${res.byCourier.velocity} Velocity, ${res.byCourier.delhivery} Delhivery)`
+      toast.toast(
+        res.warning ? 'error' : 'success',
+        res.warning ? `${res.warning} · ${summary}` : `NDR queue synced: ${summary} · ${res.updated} order${res.updated === 1 ? '' : 's'} updated.`
+      )
     } catch (err: any) {
       toast.toast('error', apiError(err))
     } finally {
-      setIsSubmittingNdr(false)
+      setIsSyncingNdr(false)
     }
   }
 
@@ -486,12 +447,12 @@ export function Orders() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  // Escape key & focus trap for all Orders pop-up dialogs
+  // Escape key & focus trap for Orders dialogs (NDR modal owns its own trap/Escape)
   useEffect(() => {
-    const anyModalOpen = Boolean(showPickupModal || orderToCancel || orderToDelete || orderForNdr)
+    const anyModalOpen = Boolean(showPickupModal || orderToCancel || orderToDelete)
     if (!anyModalOpen) return
     const previous = document.activeElement as HTMLElement | null
-    const dialog = document.querySelector<HTMLElement>('.orders-page .modal-card')
+    const dialog = document.querySelector<HTMLElement>('.orders-page .modal-card:not(.ndr-modal-card)')
     const getControls = () =>
       Array.from(
         dialog?.querySelectorAll<HTMLElement>(
@@ -506,7 +467,6 @@ export function Orders() {
         if (!isSubmittingPickup) setShowPickupModal(false)
         if (!isCancelling) setOrderToCancel(null)
         if (!isDeleting) setOrderToDelete(null)
-        if (!isSubmittingNdr) setOrderForNdr(null)
         return
       }
       if (event.key === 'Tab') {
@@ -529,7 +489,7 @@ export function Orders() {
       window.removeEventListener('keydown', onKeyDown)
       previous?.focus()
     }
-  }, [showPickupModal, orderToCancel, orderToDelete, orderForNdr, isSubmittingPickup, isCancelling, isDeleting, isSubmittingNdr])
+  }, [showPickupModal, orderToCancel, orderToDelete, isSubmittingPickup, isCancelling, isDeleting])
 
   // Extract unique customer states for the State dropdown filter
   const uniqueStates = useMemo(() => {
@@ -562,12 +522,7 @@ export function Orders() {
           (['NEW', 'DISPATCH_PENDING'].includes(o.status) && (o.dispatchOverdueHours ?? 0) > 0)
       )
     } else if (channelFilter === 'NDR') {
-      list = list.filter(
-        (o) =>
-          o.hasNdrException ||
-          ['FAILED_DELIVERY', 'RTO_INITIATED'].includes(o.status) ||
-          (o.shipment?.trackingStatus && /fail|attempt|undeliver|ndr/i.test(o.shipment.trackingStatus))
-      )
+      list = list.filter((o) => isActiveNdrOrder(o))
     } else if (channelFilter === 'COD') {
       list = list.filter((o) => o.paymentMethod === 'COD' || o.shipment?.paymentMode === 'COD')
     } else if (channelFilter === 'GOKWIK') {
@@ -667,6 +622,8 @@ export function Orders() {
     let needsDispatchCount = 0
     let delayedDispatchCount = 0
     let ndrCount = 0
+    let ndrVelocityCount = 0
+    let ndrDelhiveryCount = 0
     let pendingAwbCount = 0
 
     for (const o of all) {
@@ -687,12 +644,13 @@ export function Orders() {
       ) {
         delayedDispatchCount++
       }
-      if (
-        o.hasNdrException ||
-        ['FAILED_DELIVERY', 'RTO_INITIATED'].includes(o.status) ||
-        (o.shipment?.trackingStatus && /fail|attempt|undeliver/i.test(o.shipment.trackingStatus))
-      ) {
+      if (isActiveNdrOrder(o)) {
         ndrCount++
+        if (isVelocityCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber)) {
+          ndrVelocityCount++
+        } else {
+          ndrDelhiveryCount++
+        }
       }
 
       totalAmt += o.totalAmount || 0
@@ -740,6 +698,8 @@ export function Orders() {
       needsDispatchCount,
       delayedDispatchCount,
       ndrCount,
+      ndrVelocityCount,
+      ndrDelhiveryCount,
       pendingAwbCount,
       totalShippingCost,
       avgShippingCost,
@@ -1281,8 +1241,10 @@ export function Orders() {
               <span className="kpi-stat-label">
                 <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">NDR exceptions</span>
               </span>
-              <span className="kpi-stat-value is-warning">{metrics.ndrCount} failed</span>
-              <span className="kpi-stat-sub">Action needed</span>
+              <span className="kpi-stat-value is-warning">{metrics.ndrCount} open</span>
+              <span className="kpi-stat-sub">
+                {metrics.ndrVelocityCount} Velocity · {metrics.ndrDelhiveryCount} Delhivery
+              </span>
             </button>
           )}
           </div>
@@ -1312,6 +1274,35 @@ export function Orders() {
             onClick={() => setSlaDismissed(true)}
             title="Dismiss warning"
             aria-label="Dismiss SLA warning"
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+
+      {channelFilter === 'NDR' && (
+        <div className="sla-strip" role="status">
+          <span className="sla-strip-icon">
+            <Icon name="alert" size={15} />
+          </span>
+          <span className="sla-strip-text">
+            <strong>{metrics.ndrCount} open NDR exception{metrics.ndrCount === 1 ? '' : 's'}</strong>
+            {' '}({metrics.ndrVelocityCount} Velocity · {metrics.ndrDelhiveryCount} Delhivery) — RTO Initiated and delivered shipments are excluded.
+          </span>
+          <button
+            type="button"
+            className="sla-strip-action"
+            onClick={handleSyncNdr}
+            disabled={isSyncingNdr}
+          >
+            {isSyncingNdr ? 'Syncing NDRs…' : 'Sync live NDRs'}
+          </button>
+          <button
+            type="button"
+            className="sla-strip-dismiss"
+            onClick={() => setChannelFilter('ALL')}
+            title="Clear NDR filter"
+            aria-label="Clear NDR filter"
           >
             <Icon name="close" size={12} />
           </button>
@@ -1455,6 +1446,19 @@ export function Orders() {
             <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch external AWBs'}</span>
           </button>
 
+          {(metrics.ndrCount > 0 || channelFilter === 'NDR') && (
+            <button
+              type="button"
+              className="btn-export"
+              onClick={handleSyncNdr}
+              disabled={isSyncingNdr}
+              title="Reconcile open NDRs from Velocity and Delhivery tracking and clear resolved RTO/Delivered orders"
+            >
+              <Icon name="refresh" size={15} />
+              <span>{isSyncingNdr ? 'Syncing NDRs…' : 'Sync NDRs'}</span>
+            </button>
+          )}
+
           {activeTab === 'dispatch' && (
             <button
               type="button"
@@ -1569,10 +1573,19 @@ export function Orders() {
                                 +{order.dispatchOverdueHours}h
                               </span>
                             )}
-                            {(order.hasNdrException || order.status === 'FAILED_DELIVERY') && (
-                              <span className="flag-chip is-danger" title="Delivery attempt failed. Action needed with courier / customer.">
-                                NDR
-                              </span>
+                            {isActiveNdrOrder(order) && (
+                              <button
+                                type="button"
+                                className="flag-chip is-danger"
+                                style={{ cursor: 'pointer' }}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setNdrTarget({ order })
+                                }}
+                                title={`${order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'} — click to resolve NDR`}
+                              >
+                                NDR{order.ndrAttempts && order.ndrAttempts > 1 ? ` · ${order.ndrAttempts}x` : ''}
+                              </button>
                             )}
                             {order.hasUrgentSupport && (
                               <span
@@ -1591,19 +1604,27 @@ export function Orders() {
                             {formatDate(order.shopifyCreatedAt || order.createdAt)} · #{order.shopifyOrderId} · Shopify
                           </span>
                           {order.shipment?.status === 'CANCELLED' ? (
-                            <span className="order-state-pill is-cancelled" title="Delhivery shipment cancelled by seller">
+                            <span className="order-state-pill is-cancelled" title="Shipment cancelled by seller">
                               <span className="state-dot" /> Cancelled
                             </span>
                           ) : order.shipment?.status === 'ERROR' ? (
                             <span className="order-state-pill is-failed" title={order.shipment.errorMessage || 'Manifest failed'}>
                               <span className="state-dot" /> Manifest failed
                             </span>
+                          ) : isActiveNdrOrder(order) ? (
+                            <span className="order-state-pill is-failed" title={order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}>
+                              <span className="state-dot" /> {order.ndrReason || 'Delivery failed (NDR)'}
+                            </span>
+                          ) : order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO' ? (
+                            <span className="order-state-pill is-cancelled" title={`AWB: ${order.shipment?.waybillNumber || ''}`}>
+                              <span className="state-dot" /> RTO initiated
+                            </span>
                           ) : order.shipment?.waybillNumber ? (
                             <span className="order-state-pill is-manifested" title={`AWB: ${order.shipment.waybillNumber}`}>
                               <span className="state-dot" /> Manifested
                             </span>
                           ) : order.fulfillmentStatus !== 'fulfilled' && order.status !== 'CANCELLED' ? (
-                            <span className="order-state-pill is-pending" title="Pending Delhivery AWB assignment">
+                            <span className="order-state-pill is-pending" title="Pending courier AWB assignment">
                               <span className="state-dot" /> Pending AWB
                             </span>
                           ) : null}
@@ -1716,7 +1737,8 @@ export function Orders() {
                           onConfirmCod={() => handleConfirmCod(order.id, prepaidOrder(order))}
                           onCancel={() => setOrderToCancel(order)}
                           onDelete={() => setOrderToDelete(order)}
-                          onNdr={() => setOrderForNdr(order)}
+                          onNdr={() => setNdrTarget({ order })}
+                          onNdrQuickAction={(action) => setNdrTarget({ order, initialAction: action })}
                           onRefund={() => handleProcessRtoRefund(order)}
                           onEmail={() => navigate(`/communications?orderId=${order.id}`)}
                           onChanged={() => queryClient.invalidateQueries({ queryKey: ['orders'] })}
@@ -2112,197 +2134,16 @@ export function Orders() {
       )}
 
       {/* ─── NDR Exception Resolution Modal ─── */}
-      {orderForNdr && (
-        <div className="modal-backdrop" onClick={() => !isSubmittingNdr && setOrderForNdr(null)}>
-          <div
-            className="modal-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="orders-ndr-modal-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <div className="modal-header-left">
-                <div className="modal-icon-badge danger">
-                  <Icon name="alert" size={20} />
-                </div>
-                <div>
-                  <h3 id="orders-ndr-modal-title" className="modal-title">NDR exception: {orderForNdr.shopifyOrderName}</h3>
-                  <p className="modal-desc">Delivery attempt failed · Choose follow-up action</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="modal-close-btn"
-                aria-label="Close NDR dialog"
-                disabled={isSubmittingNdr}
-                onClick={() => setOrderForNdr(null)}
-              >
-                <Icon name="close" size={16} />
-              </button>
-            </div>
-
-            <div className="modal-body">
-              <div className="modal-order-summary-box">
-                <div className="modal-order-summary-left">
-                  <span className="modal-order-name">{orderForNdr.shopifyOrderName} · {orderForNdr.customerName}</span>
-                  <span className="modal-order-sub">
-                    {orderForNdr.customerPhone} · {orderForNdr.customerCity}, {orderForNdr.customerState} ({orderForNdr.customerPincode})
-                  </span>
-                </div>
-                <span className="modal-order-amount">{formatMoney(orderForNdr.totalAmount, orderForNdr.currency)}</span>
-              </div>
-
-              {orderForNdr.shipment && (
-                <div className="orders-modal-note is-danger">
-                  <div style={{ width: '100%' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', gap: '8px', flexWrap: 'wrap' }}>
-                      <strong>
-                        {orderForNdr.shipment.courier || 'Delhivery'} (AWB: {orderForNdr.shipment.waybillNumber})
-                      </strong>
-                      <strong>
-                        {orderForNdr.shipment.trackingStatus || 'Failed delivery attempt'}
-                      </strong>
-                    </div>
-                    <div>
-                      Location: {orderForNdr.shipment.trackingLocation || 'Destination delivery center'}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <FormField label="Select NDR action">
-                <div className="orders-ndr-grid">
-                  <label className={`orders-ndr-choice ${ndrActionType === 'RE-ATTEMPT' ? 'is-selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name="ndrAction"
-                      value="RE-ATTEMPT"
-                      checked={ndrActionType === 'RE-ATTEMPT'}
-                      onChange={() => setNdrActionType('RE-ATTEMPT')}
-                    />
-                    <strong>Re-attempt delivery</strong>
-                    <p>Request courier re-attempt tomorrow and notify customer via WhatsApp.</p>
-                  </label>
-
-                  <label className={`orders-ndr-choice ${ndrActionType === 'DEFER_DLV' ? 'is-selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name="ndrAction"
-                      value="DEFER_DLV"
-                      checked={ndrActionType === 'DEFER_DLV'}
-                      onChange={() => setNdrActionType('DEFER_DLV')}
-                    />
-                    <strong>Defer delivery date</strong>
-                    <p>Schedule delivery up to 6 days out via Delhivery async NDR API.</p>
-                  </label>
-
-                  <label className={`orders-ndr-choice ${ndrActionType === 'EDIT_DETAILS' ? 'is-selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name="ndrAction"
-                      value="EDIT_DETAILS"
-                      checked={ndrActionType === 'EDIT_DETAILS'}
-                      onChange={() => setNdrActionType('EDIT_DETAILS')}
-                    />
-                    <strong>Correct phone or address</strong>
-                    <p>Push corrected consignee details to Delhivery while parcel is pending.</p>
-                  </label>
-
-                  <label className={`orders-ndr-choice is-danger ${ndrActionType === 'RTO' ? 'is-selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name="ndrAction"
-                      value="RTO"
-                      checked={ndrActionType === 'RTO'}
-                      onChange={() => setNdrActionType('RTO')}
-                    />
-                    <strong>Return to origin (RTO)</strong>
-                    <p>Cancel delivery and return parcel to Surat warehouse.</p>
-                  </label>
-                </div>
-              </FormField>
-
-              {ndrActionType === 'DEFER_DLV' && (
-                <FormField label="Deferred delivery date (max 6 days out)">
-                  <input
-                    type="date"
-                    value={ndrDeferDate}
-                    min={new Date().toISOString().slice(0, 10)}
-                    max={new Date(Date.now() + 6 * 86400000).toISOString().slice(0, 10)}
-                    onChange={(e) => setNdrDeferDate(e.target.value)}
-                    disabled={isSubmittingNdr}
-                    style={{ width: '100%' }}
-                  />
-                </FormField>
-              )}
-
-              {ndrActionType === 'EDIT_DETAILS' && (
-                <>
-                  <FormField label="Corrected phone">
-                    <input
-                      type="text"
-                      placeholder="10-digit customer phone"
-                      value={ndrEditPhone}
-                      onChange={(e) => setNdrEditPhone(e.target.value)}
-                      disabled={isSubmittingNdr}
-                      style={{ width: '100%' }}
-                    />
-                  </FormField>
-                  <FormField label="Corrected address">
-                    <input
-                      type="text"
-                      placeholder="Full corrected delivery address with pincode"
-                      value={ndrEditAddress}
-                      onChange={(e) => setNdrEditAddress(e.target.value)}
-                      disabled={isSubmittingNdr}
-                      style={{ width: '100%' }}
-                    />
-                  </FormField>
-                </>
-              )}
-
-              <FormField label="Courier remarks (optional)">
-                <input
-                  type="text"
-                  placeholder="e.g. Customer requested evening delivery / Verified alternate phone"
-                  value={ndrNotes}
-                  onChange={(e) => setNdrNotes(e.target.value)}
-                  disabled={isSubmittingNdr}
-                  style={{ width: '100%' }}
-                />
-              </FormField>
-            </div>
-
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={isSubmittingNdr}
-                onClick={() => setOrderForNdr(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className={ndrActionType === 'RTO' ? 'modal-btn-danger' : 'button button-primary'}
-                disabled={isSubmittingNdr}
-                onClick={handleConfirmNdr}
-              >
-                {isSubmittingNdr
-                  ? 'Submitting action…'
-                  : ndrActionType === 'RE-ATTEMPT'
-                    ? 'Schedule re-attempt'
-                    : ndrActionType === 'DEFER_DLV'
-                      ? 'Defer delivery'
-                      : ndrActionType === 'EDIT_DETAILS'
-                        ? 'Push corrected details'
-                        : 'Mark return to origin'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <NdrResolutionModal
+        order={ndrTarget?.order ?? null}
+        initialAction={ndrTarget?.initialAction}
+        onClose={() => setNdrTarget(null)}
+        onSuccess={async () => {
+          await queryClient.invalidateQueries({ queryKey: ['orders'] })
+          await queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+        }}
+        toast={toast.toast}
+      />
     </div>
   )
 }

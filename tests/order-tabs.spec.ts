@@ -6,7 +6,7 @@ import {
   resolveOrderTabFilter,
   type OrderTab,
 } from '../src/modules/orders/order.service';
-import { classifyOrderTab, type OrderTabSnapshot } from '../src/modules/orders/order-tabs';
+import { classifyOrderTab, extractOrderNdrSummary, isActiveNdrOrder, type OrderTabSnapshot } from '../src/modules/orders/order-tabs';
 
 function order(partial: OrderTabSnapshot): OrderTabSnapshot {
   return { status: 'NEW', paymentMethod: 'COD', tags: 'COD', ...partial };
@@ -411,5 +411,37 @@ describe('classifyOrderTab — Delhivery live tracking and Shopify tags', () => 
     for (const sample of samples) {
       expect(tabs).toContain(classifyOrderTab(sample));
     }
+  });
+});
+
+describe('isActiveNdrOrder — open NDR exception accuracy', () => {
+  it('excludes RTO_INITIATED, RTO_DELIVERED, DELIVERED, CANCELLED, and manifest failures', () => {
+    expect(isActiveNdrOrder({ status: 'RTO_INITIATED', shipment: { status: 'RTO', trackingStatus: 'Return to Origin Initiated' } })).toBe(false);
+    expect(isActiveNdrOrder({ status: 'RTO_INITIATED', shipment: { status: 'FAILED', trackingStatus: 'Delivery Attempt Failed (NDR)' } })).toBe(false);
+    expect(isActiveNdrOrder({ status: 'DELIVERED', shipment: { status: 'DELIVERED', trackingStatus: 'Delivered' } })).toBe(false);
+    expect(isActiveNdrOrder({ status: 'RTO_DELIVERED', shipment: { status: 'RTO_DELIVERED', trackingStatus: 'RTO Delivered' } })).toBe(false);
+    expect(isActiveNdrOrder({ status: 'CANCELLED', shipment: { status: 'CANCELLED', trackingStatus: 'Cancelled' } })).toBe(false);
+    expect(isActiveNdrOrder({ status: 'DISPATCH_PENDING', shipment: { status: 'ERROR', trackingStatus: 'Manifest failed' } })).toBe(false);
+  });
+
+  it('matches active delivery failure and extracts NDR reason/attempt summary', () => {
+    const activeVel = {
+      status: 'FAILED_DELIVERY',
+      shipment: {
+        courier: 'Velocity',
+        waybillNumber: 'VELC9988399973',
+        status: 'FAILED',
+        trackingStatus: 'Delivery Attempt Failed (NDR) · Consignee not available',
+        trackingHistory: [
+          { activity: 'Delivery Attempt Failed (NDR)', remark: 'Consignee not available', location: 'Mumbai' },
+          { activity: 'Out for delivery', location: 'Mumbai' },
+        ],
+      },
+    };
+    expect(isActiveNdrOrder(activeVel)).toBe(true);
+    expect(extractOrderNdrSummary(activeVel)).toEqual({
+      reason: 'Consignee not available',
+      attempts: 1,
+    });
   });
 });

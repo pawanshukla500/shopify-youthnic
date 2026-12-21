@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import axios from 'axios';
 import orderService from '../modules/orders/order.service';
-import { DISPATCH_THIS_TAG, classifyOrderTab, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
+import { DISPATCH_THIS_TAG, classifyOrderTab, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
 import returnService from '../modules/returns/return.service';
 import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
 import trackingService from '../modules/tracking/tracking.service';
@@ -220,10 +220,7 @@ router.get('/dashboard/stats', async (req: Request, res: Response): Promise<void
       return orderAgeHours > 24;
     });
     const delayedDispatchCount = delayedDispatchOrders.length;
-    const ndrExceptions = allOrders.filter((o) =>
-      ['FAILED_DELIVERY', 'RTO_INITIATED'].includes(o.status) ||
-      Boolean(o.shipment?.trackingStatus && /fail|attempt|undeliver|ndr/i.test(o.shipment.trackingStatus))
-    ).length;
+    const ndrExceptions = allOrders.filter((o) => isActiveNdrOrder(o)).length;
     const totalReturnsCount = periodReturns.length;
     const returnRate = totalOrders > 0 ? (totalReturnsCount / totalOrders) * 100 : 0;
 
@@ -797,6 +794,18 @@ router.post('/orders/sync-dispatch-tags', async (req: Request, res: Response): P
   } catch (error: any) {
     logger.error('Dispatch tag backfill failed', { error: error.message });
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Reconcile active NDRs with Velocity (`status: ndr_raised`) and Delhivery live tracking
+router.post('/orders/sync-ndr', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await orderService.syncNdrStatuses();
+    invalidateDashboardStatsCache();
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    logger.error('Error syncing NDR queue', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -2577,23 +2586,59 @@ router.post('/orders/:id/rto-refund', async (req: Request, res: Response): Promi
   }
 });
 
-// Handle NDR exception action (Re-attempt with courier or Mark RTO)
-router.post('/orders/:id/ndr-action', async (req: Request, res: Response): Promise<void> => {
+// Live NDR diagnostics for an order (Velocity + Delhivery)
+router.get('/orders/:id/ndr-details', async (req: Request, res: Response): Promise<void> => {
   try {
-    const orderId = parseInt(req.params.id, 10);
-    const { action, notes } = req.body;
-    if (!action || !['RE-ATTEMPT', 'RTO'].includes(action)) {
-      res.status(400).json({ error: 'Valid action (RE-ATTEMPT or RTO) is required' });
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid order ID is required' });
       return;
     }
-    const result = await orderService.handleNdrAction(orderId, action, notes);
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const details = await orderService.getOrderNdrDetails(orderId, refresh);
+    res.json({ success: true, details });
+  } catch (error: any) {
+    const status = /not found/i.test(error.message) ? 404 : 500;
+    res.status(status).json({ success: false, error: error.message });
+  }
+});
+
+// Handle NDR exception action (Re-attempt, Defer delivery, Edit phone/address, or Initiate RTO) across Velocity & Delhivery
+router.post('/orders/:id/ndr-action', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid order ID is required' });
+      return;
+    }
+    const { action, notes, deferredDate, phone, address, landmark } = req.body;
+    if (!action || !['RE-ATTEMPT', 'DEFER_DLV', 'EDIT_DETAILS', 'RTO'].includes(action)) {
+      res.status(400).json({ error: 'Valid action (RE-ATTEMPT, DEFER_DLV, EDIT_DETAILS, or RTO) is required' });
+      return;
+    }
+    const result = await orderService.handleNdrAction(orderId, action, {
+      notes,
+      deferredDate,
+      phone,
+      address,
+      landmark,
+    });
+    invalidateDashboardStatsCache();
     await recordOrderAction(orderId, 'NDR_ACTION', (req as AuthenticatedRequest).user, {
-      note: `Requested ${action}${notes ? `: ${String(notes).slice(0, 1000)}` : ''}.`,
+      note: `Requested ${action} (${result.courier})${result.uplId ? ` · UPL ${result.uplId}` : ''}${notes ? `: ${String(notes).slice(0, 1000)}` : ''}.`,
     });
     res.json(result);
   } catch (error: any) {
     logger.error('Error handling NDR action', { orderId: req.params.id, error: error.message });
-    res.status(500).json({ success: false, error: error.message });
+    const msg = error.message || 'NDR action failed';
+    const status = /not found/i.test(msg)
+      ? 404
+      : /only supported|required|valid|10-digit|enter a corrected/i.test(msg)
+        ? 400
+        : /already initiated|cannot accept/i.test(msg)
+          ? 409
+          : 500;
+    res.status(status).json({ success: false, error: msg });
   }
 });
 

@@ -755,7 +755,25 @@ case 'IN_TRANSIT':
       };
     }
 
-    const mapped = velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus || vTracking.currentStatus);
+    const candidates = [vTracking.currentStatus, vTracking.shipmentStatus, vTracking.subStatus]
+      .filter((v): v is string => Boolean(v && String(v).trim()));
+    const mappedOptions = candidates.map((c) => velocityService.mapTrackingToShipmentStatus(c));
+    const priorityOrder: Partial<Record<ShipmentStatus, number>> = {
+      RTO_DELIVERED: 7,
+      DELIVERED: 6,
+      CANCELLED: 5,
+      RTO: 4,
+      FAILED: 3,
+      OUT_FOR_DELIVERY: 2,
+      PICKED_UP: 1,
+      CREATED: 0,
+      IN_TRANSIT: -1,
+    };
+    const mapped =
+      mappedOptions.sort(
+        (a, b) => (priorityOrder[b.shipmentStatus] ?? -2) - (priorityOrder[a.shipmentStatus] ?? -2)
+      )[0] || velocityService.mapTrackingToShipmentStatus(vTracking.shipmentStatus || vTracking.currentStatus);
+
     const terminalProtected = ['DELIVERED', 'RTO_DELIVERED'].includes(shipment.status);
     const freshLabel = vTracking.raw?.label_url;
     if (terminalProtected && mapped.shipmentStatus !== shipment.status) {
@@ -791,6 +809,22 @@ case 'IN_TRANSIT':
         vTracking.destination || vTracking.origin
       );
       progressed = true;
+    } else if (
+      shipment.order &&
+      !isCarrierLockedOrderStatus(shipment.order.status) &&
+      mapped.orderStatus &&
+      shipment.order.status !== mapped.orderStatus &&
+      ['RTO_INITIATED', 'FAILED_DELIVERY', 'DELIVERED', 'RTO_DELIVERED'].includes(mapped.orderStatus)
+    ) {
+      // Self-heal drifted order status when shipment status already matches (e.g. shipment=RTO but order stayed FAILED_DELIVERY).
+      await prisma.order.update({
+        where: { id: shipment.order.id },
+        data: {
+          status: mapped.orderStatus as any,
+          ...(mapped.orderStatus === 'DELIVERED' ? { deliveredAt: shipment.order.deliveredAt || new Date() } : {}),
+        },
+      }).catch(() => undefined);
+      progressed = true;
     }
 
     if (vTracking.activities && vTracking.activities.length > 0) {
@@ -809,13 +843,18 @@ case 'IN_TRANSIT':
           newScans.push({
             status: act.activity,
             location: act.location || null,
-            remark: null,
+            remark: act.remark || (mapped.shipmentStatus === 'FAILED' ? vTracking.ndrReason || null : null),
             scannedAt: actDate,
           });
         }
       }
       await this.saveNewTrackingLogs(shipment.id, newScans);
     }
+
+    const trackingText =
+      mapped.shipmentStatus === 'FAILED' && vTracking.ndrReason
+        ? `${mapped.description} · ${vTracking.ndrReason}`
+        : mapped.description;
 
     const latestLoc =
       vTracking.activities?.find((a) => Boolean(a.location))?.location ||
@@ -827,7 +866,7 @@ case 'IN_TRANSIT':
       where: { id: shipment.id },
       data: {
         courier: 'Velocity',
-        trackingStatus: mapped.description,
+        trackingStatus: trackingText,
         trackingLocation: latestLoc,
         trackingUpdatedAt: new Date(),
         trackingHistory: vTracking.activities as any,
@@ -839,7 +878,7 @@ case 'IN_TRANSIT':
     return {
       shipment: updatedShipment,
       tracking: {
-        status: mapped.description,
+        status: trackingText,
         courier: 'Velocity',
         waybill: shipment.waybillNumber,
         trackUrl: vTracking.trackUrl,
@@ -847,10 +886,15 @@ case 'IN_TRANSIT':
           status: a.activity,
           dateTime: a.date,
           location: a.location,
+          remark: a.remark,
         })),
       },
       progressed: progressed || (vTracking.activities?.length ?? 0) > 0,
     };
+  }
+
+  public async applyVelocityResult(shipment: any, vTracking: VelocityTrackingResult): Promise<{ shipment: any; tracking: any; progressed: boolean }> {
+    return this.applyVelocityTrackingUpdate(shipment, vTracking);
   }
 
   /**

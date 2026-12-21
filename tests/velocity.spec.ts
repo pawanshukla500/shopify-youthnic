@@ -325,22 +325,82 @@ describe('Velocity Shipping Integration', () => {
       expect(service.verifyWebhookSignature(payload, undefined as any, secret)).toBe(false);
     });
 
-    it('submits NDR re-attempt action successfully', async () => {
+    it('submits NDR re-attempt, address update, initiate-rto, and fetches open ndr_raised shipments', async () => {
       mockAxios.post.mockResolvedValueOnce({
-        data: { status: 'SUCCESS', message: 'Reattempt scheduled' },
+        data: { success: true, message: 'Reattempt initiated successfully' },
       });
 
       const res = await service.submitNdrAction({
         awb: 'VEL123456789IN',
         action: 'reattempt',
+        phone: '9876543210',
+        address: 'Flat 202, Lotus Heights',
+        landmark: 'Near Metro',
         remarks: 'Customer requested evening delivery',
       });
 
       expect(res.success).toBe(true);
-      expect(mockAxios.post).toHaveBeenCalledWith('/custom/api/v1/ndr-action', expect.objectContaining({
+      expect(mockAxios.post).toHaveBeenCalledWith('/custom/api/v1/reattempt', {
         awb: 'VEL123456789IN',
-        action: 'REATTEMPT',
-      }));
+        updated_phone_number: '+919876543210',
+        updated_address: {
+          address_line: 'Flat 202, Lotus Heights',
+          landmark: 'Near Metro',
+        },
+        comments: 'Customer requested evening delivery',
+      });
+
+      mockAxios.post.mockResolvedValueOnce({
+        data: { status: 'SUCCESS', message: 'RTO initiated' },
+      });
+      const rtoRes = await service.submitNdrAction({
+        awb: 'VEL123456789IN',
+        action: 'rto',
+      });
+      expect(rtoRes.success).toBe(true);
+      expect(mockAxios.post).toHaveBeenCalledWith('/custom/api/v1/initiate-rto', {
+        awb: 'VEL123456789IN',
+      });
+
+      mockAxios.post.mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: { message: 'Maximum delivery attempts exhausted; cannot reattempt' },
+        },
+      });
+      await expect(
+        service.submitNdrAction({ awb: 'VEL123456789IN', action: 'reattempt' })
+      ).rejects.toThrow('Velocity reattempt failed: Maximum delivery attempts exhausted; cannot reattempt');
+
+      mockAxios.post.mockResolvedValueOnce({
+        data: {
+          data: [
+            {
+              tracking_number: 'VELNDR001',
+              status: 'ndr_raised',
+              ndr_reason: 'Consignee unavailable',
+              attempts_count: 1,
+              courier_name: 'Ekart Standard',
+              order: { display_id: '#26YOU9001' },
+            },
+          ],
+          meta: { pagination: { total_pages: 1 } },
+        },
+      });
+      const openNdrs = await service.fetchOpenNdrShipments();
+      expect(mockAxios.post).toHaveBeenCalledWith('/custom/api/v1/shipments', {
+        page: 1,
+        per_page: 50,
+        status: 'ndr_raised',
+      });
+      expect(openNdrs).toHaveLength(1);
+      expect(openNdrs[0]).toMatchObject({
+        awb: 'VELNDR001',
+        ndrReason: 'Consignee unavailable',
+        attemptsCount: 1,
+        courierName: 'Ekart Standard',
+        orderIds: ['#26YOU9001'],
+      });
     });
 
     it('submits order update request successfully', async () => {

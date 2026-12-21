@@ -38,7 +38,9 @@ export interface OrderTabShipment {
   status?: string | null;
   waybillNumber?: string | null;
   trackingStatus?: string | null;
+  trackingLocation?: string | null;
   trackingUpdatedAt?: Date | string | null;
+  trackingHistory?: unknown;
   courier?: string | null;
   errorMessage?: string | null;
   codRemitted?: boolean | null;
@@ -584,6 +586,119 @@ export function classifyOrderTab(order: OrderTabSnapshot): OperationalTab {
 
 export function isOperationalTab(tab?: string | null): tab is OperationalTab {
   return OPERATIONAL_TABS.includes((tab || '') as OperationalTab);
+}
+
+const NDR_CLOSED_ORDER_STATUSES = new Set([
+  'DELIVERED',
+  'RTO_INITIATED',
+  'RTO_DELIVERED',
+  'CANCELLED',
+  'REFUNDED',
+  'RETURN_REQUESTED',
+  'EXCHANGE_REQUESTED',
+  'RETURN_DISPATCHED',
+  'RETURN_RECEIVED',
+]);
+
+const NDR_CLOSED_SHIPMENT_STATUSES = new Set([
+  'DELIVERED',
+  'RTO',
+  'RTO_DELIVERED',
+  'CANCELLED',
+  'ERROR',
+]);
+
+const NDR_NON_EXCEPTION_TEXT_RE =
+  /manifest\s*fail|seller\s*cancel|order\s*cancel|\bdelivered\b|\brto\b|return\s*to\s*origin|\bdto\b/i;
+
+const NDR_EXCEPTION_TEXT_RE =
+  /(?:delivery\s+attempt\s+failed|attempt(?:ed)?\s+fail|undeliver|\bndr\b|need\s*attention|re-?attempt|customer\s+(?:not\s+available|unavailable|refused|rejected))/i;
+
+/** True when an order has already entered RTO, delivery, cancellation, or manifest error and cannot act as an open NDR. */
+export function isClosedForNdr(order: OrderTabSnapshot): boolean {
+  const status = String(order.status || '').toUpperCase();
+  if (NDR_CLOSED_ORDER_STATUSES.has(status)) return true;
+  const shipStatus = String(order.shipment?.status || '').toUpperCase();
+  if (NDR_CLOSED_SHIPMENT_STATUSES.has(shipStatus)) return true;
+  const stage = resolveCourierStage(order);
+  if (stage === 'rto' || stage === 'delivered' || stage === 'cancel') return true;
+  const text = (order.shipment?.trackingStatus || '').trim();
+  if (text && NDR_NON_EXCEPTION_TEXT_RE.test(text)) return true;
+  return false;
+}
+
+/**
+ * Single source of truth for open, actionable NDR exceptions across backend,
+ * Dashboard KPIs, and Orders filters. Matches Velocity's active `ndr_raised` state
+ * rather than inflating counts with RTO-initiated or delivered shipments.
+ */
+export function isActiveNdrOrder(order: OrderTabSnapshot & { hasNdrException?: boolean }): boolean {
+  if (isClosedForNdr(order)) return false;
+  const status = String(order.status || '').toUpperCase();
+  const shipStatus = String(order.shipment?.status || '').toUpperCase();
+  const tracking = (order.shipment?.trackingStatus || '').trim();
+  if (status === 'FAILED_DELIVERY' || shipStatus === 'FAILED') return true;
+  if (tracking && NDR_EXCEPTION_TEXT_RE.test(tracking)) return true;
+  return Boolean(order.hasNdrException);
+}
+
+/** Extract human-readable failure reason and attempt count from stored tracking logs/history. */
+export function extractOrderNdrSummary(order: {
+  shipment?: {
+    trackingStatus?: string | null;
+    trackingHistory?: unknown;
+    trackingLogs?: Array<{
+      status?: string | null;
+      remark?: string | null;
+      instructions?: string | null;
+    }> | null;
+  } | null;
+}): { reason: string | null; attempts: number } {
+  const logs = Array.isArray(order.shipment?.trackingLogs) ? order.shipment!.trackingLogs! : [];
+  const rawHistory = Array.isArray(order.shipment?.trackingHistory)
+    ? (order.shipment!.trackingHistory as Array<Record<string, any>>)
+    : [];
+
+  let reason: string | null = null;
+  let attempts = 0;
+
+  for (const log of logs) {
+    const label = `${log.status || ''} ${log.remark || ''} ${log.instructions || ''}`.trim();
+    if (NDR_EXCEPTION_TEXT_RE.test(label) || /out\s*for\s*delivery/i.test(label)) {
+      if (NDR_EXCEPTION_TEXT_RE.test(label)) attempts += 1;
+      if (!reason) {
+        const candidate = (log.remark || log.instructions || log.status || '').trim();
+        if (candidate && !/^delivery attempt failed \(ndr\)$/i.test(candidate)) {
+          reason = candidate;
+        }
+      }
+    }
+  }
+
+  if (attempts === 0 || !reason) {
+    for (const scan of rawHistory) {
+      const activity = String(scan?.activity || scan?.status || scan?.Scan || '').trim();
+      const remark = String(scan?.remark || scan?.ndr_reason || scan?.Instructions || scan?.instructions || '').trim();
+      const combined = `${activity} ${remark}`.trim();
+      if (NDR_EXCEPTION_TEXT_RE.test(combined)) {
+        if (logs.length === 0) attempts += 1;
+        if (!reason) {
+          const candidate = remark || activity;
+          if (candidate && !/^delivery attempt failed \(ndr\)$/i.test(candidate)) {
+            reason = candidate;
+          }
+        }
+      }
+    }
+  }
+
+  if (!reason && order.shipment?.trackingStatus) {
+    const parts = order.shipment.trackingStatus.split('·').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) reason = parts.slice(1).join(' · ');
+    else if (!/^delivery attempt failed(?:\s*\(ndr\))?$/i.test(parts[0] || '')) reason = parts[0] || null;
+  }
+
+  return { reason, attempts };
 }
 
 /**

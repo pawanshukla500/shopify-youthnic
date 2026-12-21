@@ -247,10 +247,60 @@ export interface Order {
   isDispatchOverdue?: boolean
   dispatchOverdueHours?: number
   hasNdrException?: boolean
+  ndrReason?: string | null
+  ndrAttempts?: number | null
   /** Orders page queue from classifyOrderTab (new, dispatch, ready, transit, delivered, closed, return, cancel). */
   operationalTab?: string | null
   hasUrgentSupport?: boolean
   supportFlag?: string | null
+}
+
+export type NdrActionType = 'RE-ATTEMPT' | 'DEFER_DLV' | 'EDIT_DETAILS' | 'RTO'
+
+export interface OrderNdrDetails {
+  orderId: number
+  shopifyOrderName: string
+  orderStatus: OrderStatus | string
+  isActiveNdr: boolean
+  courier: 'Velocity' | 'Delhivery'
+  subCarrier?: string | null
+  waybillNumber?: string | null
+  shipmentStatus?: ShipmentStatus | string | null
+  trackingStatus?: string | null
+  trackingLocation?: string | null
+  trackingUpdatedAt?: string | null
+  ndrReason?: string | null
+  attemptsCount: number
+  maxReattempts: number
+  supportedActions: NdrActionType[]
+  liveRefreshed?: boolean
+  customer: {
+    name: string
+    phone?: string | null
+    address?: string | null
+    city?: string | null
+    state?: string | null
+    pincode?: string | null
+  }
+  payment: {
+    method: string
+    amount: number
+    currency: string
+    gateway?: string | null
+  }
+  recentScans: Array<{
+    status: string
+    location?: string | null
+    remark?: string | null
+    scannedAt?: string | null
+  }>
+  ndrNotificationsCount: number
+  lastNdrNotifiedAt?: string | null
+  previousActions: Array<{
+    id: number
+    message: string
+    createdAt: string
+  }>
 }
 
 

@@ -10,9 +10,9 @@ import {
   openPrintableOrderLabelAndInvoice,
   syncExternalOrderFulfillment,
 } from '../api'
-import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../lib'
-import { isApprovedForDispatch, isHighRtoCancel, isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
-import type { Order } from '../types'
+import { carrierTrackingUrl, isVelocityCourier } from '../lib'
+import { isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel, isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import type { NdrActionType, Order } from '../types'
 import { Icon } from './UI'
 
 type Toast = (kind: 'success' | 'error', message: string) => void
@@ -29,6 +29,7 @@ export function OrderLogisticsActions({
   onCancel,
   onDelete,
   onNdr,
+  onNdrQuickAction,
   onRefund,
   onEmail,
   onChanged,
@@ -45,6 +46,7 @@ export function OrderLogisticsActions({
   onCancel: () => void
   onDelete: () => void
   onNdr: () => void
+  onNdrQuickAction?: (action: NdrActionType) => void
   onRefund: () => void
   onEmail: () => void
   onChanged: () => void
@@ -59,7 +61,8 @@ export function OrderLogisticsActions({
   const manifestRejected = isManifestRejected(order)
   const waybill = manifestRejected ? undefined : order.shipment?.waybillNumber
   const activeReturn = (order.returns || []).find((row) => !['REFUNDED', 'CANCELLED'].includes(row.returnStatus))
-  const showNdr = Boolean(order.hasNdrException || ['FAILED_DELIVERY', 'RTO_INITIATED'].includes(order.status))
+  const showNdr = isActiveNdrOrder(order)
+  const isRtoInitiated = order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO'
   const showRtoRefund = order.status === 'RTO_DELIVERED' && order.paymentMethod !== 'COD' && order.financialStatus !== 'refunded'
   const showRestocked = order.status === 'RTO_DELIVERED' && !showRtoRefund
   const canCancel = waybill
@@ -202,8 +205,13 @@ export function OrderLogisticsActions({
         ) : null}
 
         {showNdr ? (
-          <button type="button" className="btn-pack btn-pack-danger" onClick={onNdr}>
-            NDR
+          <button
+            type="button"
+            className="btn-pack btn-pack-danger"
+            title={order.ndrReason || order.shipment?.trackingStatus || 'View NDR failure details & trigger courier action'}
+            onClick={onNdr}
+          >
+            Resolve NDR
           </button>
         ) : null}
 
@@ -290,6 +298,44 @@ export function OrderLogisticsActions({
                   Fetch AWB
                 </button>
               )}
+              {showNdr ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      if (onNdrQuickAction) onNdrQuickAction('RE-ATTEMPT')
+                      else onNdr()
+                    }}
+                  >
+                    Schedule re-attempt
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      if (onNdrQuickAction) onNdrQuickAction('EDIT_DETAILS')
+                      else onNdr()
+                    }}
+                  >
+                    {isVel ? 'Update phone / street' : 'Correct phone / address'}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="is-danger"
+                    onClick={() => {
+                      setOpen(false)
+                      if (onNdrQuickAction) onNdrQuickAction('RTO')
+                      else onNdr()
+                    }}
+                  >
+                    Initiate RTO
+                  </button>
+                </>
+              ) : null}
               {order.status === 'DELIVERED' && !activeReturn ? (
                 <Link role="menuitem" to={`/orders/${order.id}#return-panel`} onClick={() => setOpen(false)}>
                   Create reverse pickup
@@ -304,7 +350,7 @@ export function OrderLogisticsActions({
                 </button>
               ) : null}
               {showRestocked ? <span className="row-more-note">COD restocked</span> : null}
-              {canCancel ? (
+              {canCancel && !isRtoInitiated ? (
                 <button type="button" role="menuitem" className="is-danger" onClick={() => { setOpen(false); onCancel() }}>
                   Cancel order
                 </button>

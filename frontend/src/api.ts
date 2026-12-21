@@ -2226,6 +2226,16 @@ export async function auditGmailSettlements(): Promise<GmailSettlementAuditRepor
   return response.data
 }
 
+export function summarizeGmailSyncResult(res: any): { kind: 'success' | 'error'; message: string } {
+  if (!res?.configured) return { kind: 'error', message: 'Gmail API is not configured.' }
+  const errCount = Array.isArray(res.errors) ? res.errors.length : 0
+  const base = `Easebuzz Gmail sync: ${res.emailsScanned ?? 0} email(s) scanned (${res.siblingMessagesFound || 0} in shared threads), ${res.settlementsImported ?? 0} new batch(es), ${res.matchedOrdersCount ?? 0} matched orders`
+  if (errCount > 0) {
+    return { kind: 'error', message: `${base} · ${errCount} error(s): ${res.errors[0]}` }
+  }
+  return { kind: 'success', message: `${base}.` }
+}
+
 export async function getGatewayBatchDetail(batchId: string): Promise<any> {
   const response = await api.get(`/api/accounts/gateway/batches/${encodeURIComponent(batchId)}`)
   return response.data

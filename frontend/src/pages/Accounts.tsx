@@ -19,6 +19,7 @@ import {
   getProviderBills,
   saveProviderBill,
   deleteProviderBill,
+  summarizeGmailSyncResult,
   syncProviderBills,
   syncGmailSettlements,
   downloadGstRegister,
@@ -547,10 +548,8 @@ export default function AccountsPage() {
   const syncGmailBatches = useMutation({
     mutationFn: () => syncGmailSettlements({ auditMissed: true }),
     onSuccess: (res) => {
-      const msg = res.configured
-        ? `Easebuzz Gmail sync: ${res.settlementsImported} new batch(es) from ${res.emailsScanned} emails (${res.siblingMessagesFound || 0} thread siblings), ${res.matchedOrdersCount} matched orders.`
-        : 'Gmail API is not configured.'
-      toast.toast(res.errors?.length && !res.settlementsImported ? 'error' : 'success', msg)
+      const notice = summarizeGmailSyncResult(res)
+      toast.toast(notice.kind, notice.message)
       refresh()
     },
     onError: (error) => toast.toast('error', apiError(error)),

@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../api'
+import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, summarizeGmailSyncResult, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../api'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, LoadingState, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { formatDate, formatMoney } from '../lib'
 import './Remittances.css'
@@ -91,10 +91,12 @@ export function Remittances() {
     onError: (e) => toast.toast('error', apiError(e)),
   })
   const [gmailAudit, setGmailAudit] = useState<GmailSettlementAuditReport | null>(null)
+  const [showAllMissed, setShowAllMissed] = useState(false)
   const gmailStatus = useQuery({ queryKey: ['gmail-settlement-status'], queryFn: getGmailSettlementStatus, enabled: provider === 'GoKwik', retry: false })
   const gmailAuditMutation = useMutation({
     mutationFn: () => auditGmailSettlements(),
     onSuccess: (report) => {
+      setShowAllMissed(false)
       setGmailAudit(report)
       if (report.healthy) {
         toast.toast('success', `Easebuzz Gmail audit clean: ${report.gmail.messagesChecked} messages (${report.gmail.multiMessageThreads} multi-email threads), 0 missed batches.`)
@@ -107,10 +109,8 @@ export function Remittances() {
   const gmailSyncMutation = useMutation({
     mutationFn: () => syncGmailSettlements({ auditMissed: true }),
     onSuccess: async (r) => {
-      const msg = r.configured
-        ? `Easebuzz Gmail sync: ${r.emailsScanned} email(s) scanned (${r.siblingMessagesFound || 0} in shared threads), ${r.settlementsImported} new batch(es), ${r.matchedOrdersCount} matched orders.`
-        : 'Gmail API is not configured.'
-      toast.toast(r.errors?.length && !r.settlementsImported ? 'error' : 'success', msg)
+      const notice = summarizeGmailSyncResult(r)
+      toast.toast(notice.kind, notice.message)
       await Promise.all([refresh(), gmailStatus.refetch()])
       if (gmailAudit) gmailAuditMutation.mutate()
     },
@@ -169,9 +169,13 @@ export function Remittances() {
             <div style={{ minWidth: 0 }}>
               <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>GoKwik &amp; Easebuzz Settlement Sync</strong>
               <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                {gmailStatus.data?.configured
-                  ? `Gmail thread-safe sync active (${gmailStatus.data.batchCount ?? 0} batches imported${gmailStatus.data.lastSync?.syncedAt ? ` · Last sync: ${formatDate(gmailStatus.data.lastSync.syncedAt)}` : ''}). Expands multi-email threads automatically.`
-                  : 'Prepaid orders processed through GoKwik / Easebuzz. Configure Gmail credentials for auto-sync or upload reports below.'}
+                {gmailStatus.isLoading
+                  ? 'Checking Easebuzz Gmail sync status…'
+                  : gmailStatus.isError
+                    ? 'Could not verify Gmail sync status right now. Retry with Sync Easebuzz Gmail.'
+                    : gmailStatus.data?.configured
+                      ? `Gmail thread-safe sync active (${gmailStatus.data.batchCount ?? 0} batches imported${gmailStatus.data.lastSync?.syncedAt ? ` · Last sync: ${formatDate(gmailStatus.data.lastSync.syncedAt)}` : ''}). Expands multi-email threads automatically.`
+                      : 'Prepaid orders processed through GoKwik / Easebuzz. Configure Gmail credentials for auto-sync or upload reports below.'}
               </span>
             </div>
           </div>
@@ -208,11 +212,22 @@ export function Remittances() {
                 </Button>
               )}
             </div>
-            {gmailAudit.gmail.missingFromDb.slice(0, 5).map((m) => (
+            {(showAllMissed ? gmailAudit.gmail.missingFromDb : gmailAudit.gmail.missingFromDb.slice(0, 5)).map((m) => (
               <div key={m.messageId} style={{ fontSize: '12px' }}>
                 <code>{m.payoutIds.join(', ') || m.fileNames.join(', ') || m.messageId}</code> — {m.subject || 'Settlement Report'} ({m.emailDate}) · {m.reason}
               </div>
             ))}
+            {gmailAudit.gmail.missingFromDb.length > 5 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllMissed((v) => !v)}
+                  style={{ background: 'none', border: 0, padding: 0, color: 'inherit', fontWeight: 650, cursor: 'pointer', textDecoration: 'underline', fontSize: '12px' }}
+                >
+                  {showAllMissed ? 'Show fewer missed' : `+${gmailAudit.gmail.missingFromDb.length - 5} more missed — show all`}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

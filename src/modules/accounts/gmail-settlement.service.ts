@@ -122,9 +122,9 @@ export function toIstYmd(date: Date): string {
  */
 export function extractEasebuzzPayoutId(text?: string | null): string | null {
   if (!text) return null;
-  const labeled = text.match(/(?:payout|settlement)\s*(?:id|ref|reference)?\s*[:\-]\s*([A-Z0-9]{6,})/i);
-  if (labeled?.[1] && /[0-9]/.test(labeled[1])) {
-    const val = labeled[1].trim().toUpperCase();
+  const labeled = text.match(/(?:payout|settlement)\s*(?:id|ref|reference)?\s*[:\-]\s*([A-Za-z0-9]{6,})/i);
+  if (labeled?.[1] && !/[a-z]/.test(labeled[1]) && /[0-9]/.test(labeled[1])) {
+    const val = labeled[1].trim();
     if (/^PT[A-Z0-9]{5,}$/.test(val) || /^[A-Z0-9]{8,}$/.test(val)) {
       return val;
     }

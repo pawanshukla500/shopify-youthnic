@@ -206,5 +206,14 @@ describe('readSpreadsheet', () => {
     expect(xlsxSheets[0].metadata?.payoutRef).toBe('PTGN2GD6CO');
     expect(xlsxSheets[0].rows[0]['Settlement UTR']).toBe('YESF263410099222');
     expect(xlsxSheets[0].rows[0]['Payout ID']).toBe('PTGN2GD6CO');
+
+    // A table header starting with "Payout ID | Settlement UTR | ..." must NOT treat "Settlement UTR" as metadata payoutRef
+    const flatHeaderCsv = [
+      '"Payout ID","Settlement UTR","Merchant Trxn ID","Settlement Amount"',
+      '"PTHEADER99","YESF99","ORD99","150.00"',
+    ].join('\r\n');
+    const headerOnlySheets = await readSpreadsheet('2026-12-07-PTHEADER99.csv', Buffer.from(flatHeaderCsv, 'utf8'));
+    expect(headerOnlySheets[0].metadata?.payoutRef).toBeUndefined();
+    expect(headerOnlySheets[0].rows[0]['Payout ID']).toBe('PTHEADER99');
   });
 });

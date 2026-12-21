@@ -397,6 +397,8 @@ describe('Gmail Settlement Service', () => {
       const res = await gmailSettlementService.syncSettlementEmails({ unreadOnly: true });
 
       expect(extractEasebuzzPayoutId('SettlementReceipt2026.csv')).toBeNull();
+      expect(extractEasebuzzPayoutId('Payout ID: receipt123')).toBeNull();
+      expect(extractEasebuzzPayoutId('Payout ID: PTV179J56Z')).toBe('PTV179J56Z');
       expect(res.siblingMessagesFound).toBe(1);
       expect(res.threadsExpanded).toBe(1);
       expect(res.settlementsImported).toBe(2);

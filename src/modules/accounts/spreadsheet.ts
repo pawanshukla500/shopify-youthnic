@@ -364,11 +364,17 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
     }
   });
 
-  // Scan top metadata rows (before the first section marker, or top 20 rows on flat reports)
+  // Scan top metadata rows strictly above the first section marker or detected table header
   let extractedUtr: string | null = null;
   let extractedRef: string | null = null;
   const payoutMetadata: Record<string, any> = {};
-  const topLimit = markerIdxs.length > 0 ? markerIdxs[0].index : Math.min(20, grid.length);
+  const detectHeaderRow = (rows: string[][]) => {
+    const top = rows.slice(0, Math.min(30, rows.length));
+    const widest = Math.max(0, ...top.map((r) => r.filter(Boolean).length));
+    return top.findIndex((r) => r.filter(Boolean).length >= Math.max(2, Math.ceil(widest * 0.6)));
+  };
+  const topLimit = markerIdxs.length > 0 ? markerIdxs[0].index : Math.max(0, detectHeaderRow(grid));
+  const normalizeRef = (val: string) => (/^PT[A-Z0-9]{5,}$/i.test(val.trim()) ? val.trim().toUpperCase() : val.trim());
   const topRows = grid.slice(0, topLimit);
   for (const row of topRows) {
     for (let c = 0; c < row.length; c++) {
@@ -379,13 +385,13 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
       }
       if (/^payouts?\s*(?:id)?\s*[-:]\s*([a-z0-9]+)/i.test(cell)) {
         const m = cell.match(/^payouts?\s*(?:id)?\s*[-:]\s*([a-z0-9]+)/i);
-        if (m) {
-          extractedRef = m[1];
-          payoutMetadata.payoutRef = m[1];
+        if (m && /\d/.test(m[1])) {
+          extractedRef = normalizeRef(m[1]);
+          payoutMetadata.payoutRef = extractedRef;
         }
-      } else if (/^payout\s*id$/i.test(cell) && nextCell) {
-        extractedRef = nextCell;
-        payoutMetadata.payoutRef = nextCell;
+      } else if (/^payout\s*id$/i.test(cell) && /^[A-Za-z0-9_-]{6,}$/.test(nextCell) && /\d/.test(nextCell)) {
+        extractedRef = normalizeRef(nextCell);
+        payoutMetadata.payoutRef = extractedRef;
       }
       if (/^neft ref(\.|\s)?\s*no/i.test(cell) && nextCell) {
         extractedUtr = nextCell;

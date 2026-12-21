@@ -655,7 +655,7 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       ['Refund ID', 'Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Type', 'Debit', 'Settlement UTR'],
       ['RF901', 'E261207R', '#26YOU6911', 'refund', '900', 'YESF263410099999'],
     ]);
-    refundSheet.metadata = { payoutRef: 'PTGN2GD6CO', utr: 'YESF263410099999', payoutDate: '2026-12-07' };
+    refundSheet.metadata = { payoutRef: 'ptgn2gd6co', utr: 'YESF263410099999', payoutDate: '2026-12-07' };
 
     const result = await importGatewaySettlement(
       'SettlementReceipt2026.csv#msg_123',

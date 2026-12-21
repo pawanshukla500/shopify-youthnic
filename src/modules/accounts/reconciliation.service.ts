@@ -1439,14 +1439,19 @@ export async function importGatewaySettlement(
   const cleanNameForId = fileName.replace(/#[^#]+$/, '');
   const extractStrictPt = (s?: string | null) =>
     s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
+  const normalizeRef = (s?: string | null) => {
+    const v = (s || '').trim();
+    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
+  };
+  const metaRef = normalizeRef(sheetMeta.payoutRef);
+  const defaultRef = normalizeRef(defaults.remittanceRef);
   const batchId =
-    sheetMeta.payoutRef ||
+    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
     extractStrictPt(defaults.remittanceRef) ||
-    (defaults.remittanceRef && /^PT[A-Z0-9]{5,}$/i.test(defaults.remittanceRef.trim())
-      ? defaults.remittanceRef.trim().toUpperCase()
-      : null) ||
+    (defaultRef && /^PT/.test(defaultRef) ? defaultRef : null) ||
     extractStrictPt(cleanNameForId) ||
-    defaults.remittanceRef?.trim() ||
+    metaRef ||
+    defaultRef ||
     primaryUtr ||
     cleanNameForId.replace(/\.[^.]+$/, '');
 

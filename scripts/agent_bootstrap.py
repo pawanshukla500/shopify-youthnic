@@ -111,42 +111,58 @@ def run(cmd, timeout):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
 
 
+def _ensure_graphify_installed(notes: list):
+    cmd = graphify_cmd(probe_timeout=SETUP_PROBE_TIMEOUT)
+    if cmd:
+        return cmd
+    in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)  # pip refuses --user inside a virtualenv
+    try:
+        r = run([sys.executable, "-m", "pip", "install", "--quiet", GRAPHIFY_PIN] + ([] if in_venv else ["--user"]), timeout=600)
+        cmd = graphify_cmd(probe_timeout=SETUP_PROBE_TIMEOUT)
+        notes.append(f"installed {GRAPHIFY_PIN}" if cmd else f"install failed: {r.stderr.strip()[-300:]}")
+    except Exception as e:
+        notes.append(f"install failed: {e}")
+    return cmd
+
+
+def _ensure_git_hooks(cmd: list, notes: list) -> None:
+    hooks = active_hooks_dir()
+    if not hooks:
+        return
+    state = hooks_state(hooks)
+    if state == "unknown":
+        notes.append(f"git hooks in {hooks} could not be read; left untouched")
+        return
+    if state != "missing":
+        return
+    try:
+        r = run(cmd + ["hook", "install"], timeout=120)
+        if r.returncode == 0 and hooks_state(hooks) == "installed":
+            notes.append("git hooks installed")
+        else:
+            notes.append(f"git hook install did not take effect in {hooks} (exit {r.returncode}); if core.hooksPath is set, install the hooks there by hand")
+    except Exception as e:
+        notes.append(f"git hook install failed: {e}")
+
+
+def _ensure_code_graph(cmd: list, notes: list) -> None:
+    if (ROOT / "graphify-out" / "graph.json").is_file():
+        return
+    try:
+        r = run(cmd + ["update", "."], timeout=1800)
+        notes.append("code graph built" if r.returncode == 0 else "graph build failed; run `python scripts/build_graphify.py`")
+    except Exception as e:
+        notes.append(f"graph build failed ({e}); run `python scripts/build_graphify.py`")
+
+
 def setup() -> list:
     """Slow path: install pinned Graphify, git hooks and graph. Each step reports and moves on."""
     notes = []
-    cmd = graphify_cmd(probe_timeout=SETUP_PROBE_TIMEOUT)
-    if not cmd:
-        in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)  # pip refuses --user inside a virtualenv
-        try:
-            r = run([sys.executable, "-m", "pip", "install", "--quiet", GRAPHIFY_PIN] + ([] if in_venv else ["--user"]), timeout=600)
-            cmd = graphify_cmd(probe_timeout=SETUP_PROBE_TIMEOUT)
-            notes.append(f"installed {GRAPHIFY_PIN}" if cmd else f"install failed: {r.stderr.strip()[-300:]}")
-        except Exception as e:
-            notes.append(f"install failed: {e}")
+    cmd = _ensure_graphify_installed(notes)
     if not cmd:
         return notes + [f"run `pip install {GRAPHIFY_PIN}` by hand"]
-
-    hooks = active_hooks_dir()
-    if hooks:
-        state = hooks_state(hooks)
-        if state == "unknown":
-            notes.append(f"git hooks in {hooks} could not be read; left untouched")
-        elif state == "missing":
-            try:
-                r = run(cmd + ["hook", "install"], timeout=120)
-                if r.returncode == 0 and hooks_state(hooks) == "installed":
-                    notes.append("git hooks installed")
-                else:
-                    notes.append(f"git hook install did not take effect in {hooks} (exit {r.returncode}); if core.hooksPath is set, install the hooks there by hand")
-            except Exception as e:
-                notes.append(f"git hook install failed: {e}")
-
-    if not (ROOT / "graphify-out" / "graph.json").is_file():
-        try:
-            r = run(cmd + ["update", "."], timeout=1800)
-            notes.append("code graph built" if r.returncode == 0 else "graph build failed; run `python scripts/build_graphify.py`")
-        except Exception as e:
-            notes.append(f"graph build failed ({e}); run `python scripts/build_graphify.py`")
+    _ensure_git_hooks(cmd, notes)
+    _ensure_code_graph(cmd, notes)
     return notes
 
 

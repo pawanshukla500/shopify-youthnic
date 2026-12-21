@@ -1,5 +1,4 @@
 import prisma from './prisma';
-import logger from '../utils/logger';
 
 /**
  * Cleanly purge operational data (orders, items, shipments, tracking, returns, logs)
@@ -17,7 +16,7 @@ export async function clearOperationalDatabase(): Promise<{
   deletedNotifications: number;
   deletedSyncLogs: number;
 }> {
-  logger.info('Initiating database purge for fresh start from 26-Sep-2026...');
+  console.log('[clear-db] Initiating database purge for fresh start from 26-Sep-2026...');
 
   const result = await prisma.$transaction(async (tx) => {
     // 1. Delete Return Items & Returns
@@ -57,7 +56,7 @@ export async function clearOperationalDatabase(): Promise<{
     };
   });
 
-  logger.info('Database purge completed successfully', result);
+  console.log('[clear-db] Database purge completed successfully', result);
   return result;
 }
 

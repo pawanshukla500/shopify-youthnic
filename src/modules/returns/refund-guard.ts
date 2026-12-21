@@ -1,6 +1,6 @@
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
-import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
+import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.writer';
 
 /**
  * No-double-refund guardrail shared by every refund path (return QC refund,

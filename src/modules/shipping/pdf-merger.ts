@@ -1,8 +1,8 @@
-import invoiceService, { INVOICE_MAX_ROWS } from '../modules/invoice/invoice.service';
-import { YOUTHNIC_LOGO_BASE64 } from '../modules/delhivery/label-logos';
-import { config } from '../config';
+import invoiceService, { INVOICE_MAX_ROWS } from '../invoice/invoice.service';
+import { YOUTHNIC_LOGO_BASE64 } from '../delhivery/label-logos';
+import { config } from '../../config';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import logger from './logger';
+import logger from '../../utils/logger';
 
 /**
  * Merges multiple PDF buffers into a single combined PDF buffer.

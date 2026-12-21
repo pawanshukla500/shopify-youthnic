@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { isVelocityCourier, isDelhiveryCourier, normalizeCourierName } from '../src/utils/courier';
 import shippingLabelService from '../src/modules/delhivery/shipping-label.service';
-import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../src/utils/pdf-merger';
+import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../src/modules/shipping/pdf-merger';
 import { PDFDocument } from 'pdf-lib';
 
 describe('Velocity & Amazon Shipping Bulk Label Verification', () => {

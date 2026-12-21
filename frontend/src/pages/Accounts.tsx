@@ -34,7 +34,7 @@ import {
   type AccountsImportKind,
   type AccountsImportResult,
   type ProviderCode,
-} from '../api'
+} from '../shared/api'
 import {
   Button,
   ErrorBox,
@@ -47,7 +47,7 @@ import {
   useDocumentTitle,
   useToast,
 } from '../components/UI'
-import { formatDate, formatMoney } from '../lib'
+import { formatDate, formatMoney } from '../shared/lib'
 
 function defaultMonth(): string {
   const ist = new Date(Date.now() + 5.5 * 3600 * 1000)

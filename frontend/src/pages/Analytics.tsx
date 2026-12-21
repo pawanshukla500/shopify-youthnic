@@ -11,10 +11,10 @@ import {
   getPackChecks,
   PACK_FILE_NAMES,
   sendPack,
-} from '../api'
-import { formatDate, formatMoney } from '../lib'
+} from '../shared/api'
+import { formatDate, formatMoney } from '../shared/lib'
 import { Button, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, PanelHeading, SortTh, useDocumentTitle, useTableSort, useToast } from '../components/UI'
-import type { CustomerAccountItem } from '../types'
+import type { CustomerAccountItem } from '../shared/types'
 
 type ActiveTab = 'monthly' | 'courier' | 'state' | 'accounts' | 'distribution' | 'account-team'
 

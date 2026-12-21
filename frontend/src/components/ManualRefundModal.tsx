@@ -1,8 +1,8 @@
 import { useState, useId, useRef, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, apiError, revealReturnRefundDetails } from '../api'
+import { api, apiError, revealReturnRefundDetails } from '../shared/api'
 import { Button, FormField, Icon, useToast } from './UI'
-import { formatMoney } from '../lib'
+import { formatMoney } from '../shared/lib'
 
 export interface ManualRefundModalProps {
   isOpen: boolean

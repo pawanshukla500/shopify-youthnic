@@ -59,7 +59,7 @@ import {
   isPickupIssueReturn,
   paginateItems,
   returnSegment,
-} from '../frontend/src/return-segments';
+} from '../frontend/src/shared/return-segments';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3600_000);

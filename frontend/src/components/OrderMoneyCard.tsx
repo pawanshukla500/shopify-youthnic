@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { accountsStatus, RETURN_WINDOW_DAYS } from '../../../src/modules/orders/order-tabs'
-import { apiError, markPaymentReceived } from '../api'
-import { formatDate, formatMoney, isVelocityCourier, shortDate } from '../lib'
-import type { Order } from '../types'
+import { apiError, markPaymentReceived } from '../shared/api'
+import { formatDate, formatMoney, isVelocityCourier, shortDate } from '../shared/lib'
+import type { Order } from '../shared/types'
 import { Button, FormField, Icon, Panel, PanelHeading, useToast } from './UI'
 
 const SOURCE_LABELS: Record<string, string> = {

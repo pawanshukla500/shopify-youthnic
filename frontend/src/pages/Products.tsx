@@ -9,7 +9,7 @@ import {
   setProductStatus,
   setVariantInventory,
   apiError,
-} from '../api'
+} from '../shared/api'
 import {
   Button,
   EmptyState,
@@ -26,7 +26,7 @@ import type {
   ShopifyProduct,
   CreateProductInput,
   UpdateProductInput,
-} from '../types'
+} from '../shared/types'
 
 type ProductTab = 'all' | 'active' | 'draft' | 'archived' | 'low_stock'
 

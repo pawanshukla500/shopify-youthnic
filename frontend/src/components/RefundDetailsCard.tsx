@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { apiError, sendOrderRefundEmail, syncOrderRefundDetails } from '../api'
-import { formatDate, formatMoney } from '../lib'
-import { resolveBrandKey } from '../brands'
+import { apiError, sendOrderRefundEmail, syncOrderRefundDetails } from '../shared/api'
+import { formatDate, formatMoney } from '../shared/lib'
+import { resolveBrandKey } from '../shared/brands'
 import { BrandLogo } from './BrandLogo'
-import type { Order, ReturnRecord } from '../types'
+import type { Order, ReturnRecord } from '../shared/types'
 import { Icon, useToast } from './UI'
 
 interface RefundDetailsCardProps {

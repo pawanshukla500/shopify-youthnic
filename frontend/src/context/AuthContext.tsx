@@ -12,8 +12,8 @@ import {
   browserSessionPersistence,
   type User as FirebaseUser,
 } from 'firebase/auth'
-import { auth, googleProvider } from '../firebase'
-import type { AuthUser } from '../types'
+import { auth, googleProvider } from '../shared/firebase'
+import type { AuthUser } from '../shared/types'
 
 interface AuthContextType {
   user: AuthUser | null

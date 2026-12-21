@@ -1,4 +1,4 @@
-import { isPrepaidOrder } from '../../src/modules/orders/order-tabs'
+import { isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import { normalizeCourierName } from './lib'
 import type { Order, ReturnRecord } from './types'
 

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
-import { labelize, sortRows, statusTone, type SortDir } from '../lib'
+import { labelize, sortRows, statusTone, type SortDir } from '../shared/lib'
 
 export type IconName =
   | 'grid'

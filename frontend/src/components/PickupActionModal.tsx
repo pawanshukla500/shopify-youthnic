@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { apiError, reraiseReturnPickup, rescheduleReturnPickup } from '../api'
-import type { ReturnRecord } from '../types'
+import { apiError, reraiseReturnPickup, rescheduleReturnPickup } from '../shared/api'
+import type { ReturnRecord } from '../shared/types'
 import { Button, FormField, Icon, Modal, useToast } from './UI'
 
 /** Confirmation for Cancel & Re-raise / Reschedule. The button locks while the request runs. */

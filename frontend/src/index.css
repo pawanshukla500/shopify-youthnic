@@ -3350,17 +3350,21 @@ body { min-width: 0; }
 .account-trail-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .account-trail-form-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .account-trail-proof-preview { display: block; max-width: 240px; max-height: 180px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
-.account-trail-events { display: grid; gap: 10px; margin-top: 16px; }
-.account-trail-event { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid #5b8def; border-radius: 9px; background: var(--panel); }
-.account-trail-event-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.account-trail-event-heading strong { color: var(--ink); font-size: 13px; }
-.account-trail-actor { margin: 7px 0 3px; color: var(--ink); font-size: 12px; font-weight: 600; }
-.account-trail-event time { display: block; color: var(--muted); font-size: 12px; }
-.account-trail-money { margin-top: 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
-.account-trail-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; color: var(--muted); font-size: 12px; }
-.account-trail-reference { display: inline-block; margin: 6px 8px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.account-trail-note { margin: 8px 0 0; color: var(--ink); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.account-trail-evidence { display: inline-block; margin-top: 8px; color: #2563eb; font-size: 12px; font-weight: 700; }
+.account-trail-events { display: grid; gap: 0; margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
+.account-trail-event { min-width: 0; padding: 10px 14px; border-bottom: 1px solid var(--line-subtle); position: relative; padding-left: 26px; }
+.account-trail-event:last-child { border-bottom: 0; }
+.account-trail-event::before { content: ''; position: absolute; left: 11px; top: 16px; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
+.account-trail-event-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.account-trail-title-group { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.account-trail-title-group strong { color: var(--ink); font-size: 13px; font-weight: 650; }
+.account-trail-right-group { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.account-trail-actor { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.account-trail-event time { display: inline-block; color: var(--muted); font-size: 12px; }
+.account-trail-money { color: var(--ink); font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.account-trail-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.account-trail-reference { display: inline-block; margin: 4px 8px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.account-trail-note { margin: 4px 0 0; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.account-trail-evidence { display: inline-block; margin-top: 6px; color: var(--blue); font-size: 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 640px) {
   .account-trail-form-grid { grid-template-columns: 1fr; }
   .account-trail-form-actions { justify-content: stretch; }
@@ -3650,6 +3654,15 @@ button.tone-chip:hover { opacity: 0.92; }
   padding: 5px;
   flex-shrink: 0;
   box-shadow: var(--shadow-xs);
+}
+[data-theme="dark"] .logo-well-sm,
+[data-theme="dark"] .logo-well-md {
+  background: var(--surface-elevated);
+  border-color: var(--line);
+}
+[data-theme="dark"] .logo-well-sm.is-light-well,
+[data-theme="dark"] .logo-well-md.is-light-well {
+  background: #f8fafc;
 }
 
 

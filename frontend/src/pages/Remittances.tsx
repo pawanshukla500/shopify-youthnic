@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, summarizeGmailSyncResult, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../api'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, LoadingState, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { formatDate, formatMoney } from '../lib'
+import { BrandLogoWell } from '../components/BrandLogo'
 import './Remittances.css'
 
 const providers = ['Delhivery', 'Velocity', 'GoKwik', 'PhonePe', 'Other providers', 'All history']
@@ -165,7 +166,7 @@ export function Remittances() {
       <div style={{ display: 'grid', gap: '10px', marginBottom: '14px' }}>
         <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderRadius: '10px', gap: '14px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 280px', minWidth: 0 }}>
-            <div className="logo-well-md"><img src="/logos/gokwik.svg" alt="GoKwik" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
+            <BrandLogoWell brand="gokwik" size="md" />
             <div style={{ minWidth: 0 }}>
               <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>GoKwik &amp; Easebuzz Settlement Sync</strong>
               <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
@@ -234,18 +235,18 @@ export function Remittances() {
     )}
     {provider === 'PhonePe' && (
       <div className="surface-card" style={{ display: 'flex', alignItems: 'center', padding: '14px 18px', borderRadius: '10px', marginBottom: '14px', gap: '14px' }}>
-        <div className="logo-well-md"><img src="/logos/phonepe.svg" alt="PhonePe" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
+        <BrandLogoWell brand="phonepe" size="md" />
         <div>
           <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>PhonePe Payment Gateway Settlements</strong>
-          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Direct UPI and PhonePe gateway settlements. Reconcile transaction IDs, merchant fees, and bank UTRs.</span>
+          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Direct PhonePe PG v2 &amp; UPI settlements (1.85% MDR + 18% IGST). Reconcile MerchantReferenceId, PhonePeReferenceId (T26…), payment instrument &amp; per-UTR bank batches.</span>
         </div>
       </div>
     )}
     {provider === 'Delhivery' && (
       <div className="surface-card" style={{ display: 'flex', alignItems: 'center', padding: '14px 18px', borderRadius: '10px', marginBottom: '14px', gap: '14px' }}>
-        <div className="logo-well-md"><img src="/logos/delhivery.svg" alt="Delhivery" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
+        <BrandLogoWell brand="delhivery" size="md" />
         <div>
-          <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>Delhivery Courier Remittances & Freight Ledgers</strong>
+          <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>Delhivery Courier Remittances &amp; Freight Ledgers</strong>
           <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Reconcile COD remittance credits, client remittances (CRN), and freight deductions from Delhivery ONE.</span>
         </div>
       </div>
@@ -254,7 +255,7 @@ export function Remittances() {
       <>
         <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderRadius: '10px', marginBottom: '14px', gap: '16px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <div className="logo-well-md"><img src="/logos/velocity.svg" alt="Velocity" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
+            <BrandLogoWell brand="velocity" size="md" />
             <div>
               <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>Velocity Direct Finance & Remittance Sync</strong>
               <span style={{ fontSize: '12px', color: 'var(--muted)' }}>

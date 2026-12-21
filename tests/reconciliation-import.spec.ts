@@ -673,5 +673,198 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       })
     );
   });
+
+  it('imports PhonePe 15-col settlement export with negative Fee/IGST, US M/D/YYYY date fix, multi-UTR batches & REFUND row', async () => {
+    const orders = [
+      {
+        id: 101,
+        shopifyOrderName: '#26YOU5793',
+        paymentMethod: 'Pre-paid',
+        totalAmount: 1945.0,
+        paymentProviderPaymentId: 'B5nP484369a314002a749b218',
+        gatewayTransactionId: 'B5nP484369a314002a749b218',
+      },
+      {
+        id: 102,
+        shopifyOrderName: '#26YOU5815',
+        paymentMethod: 'Pre-paid',
+        totalAmount: 944.0,
+        paymentProviderPaymentId: 'K8mQ1234567890',
+        gatewayTransactionId: 'K8mQ1234567890',
+      },
+    ];
+    prismaStub.order.findMany.mockImplementation(async ({ where }: any) => {
+      const ors: any[] = where?.OR || [];
+      return orders.filter((o) =>
+        ors.some((cond) =>
+          (cond.paymentProviderPaymentId && cond.paymentProviderPaymentId === o.paymentProviderPaymentId) ||
+          (cond.gatewayTransactionId && cond.gatewayTransactionId === o.gatewayTransactionId) ||
+          (cond.shopifyOrderName && cond.shopifyOrderName === o.shopifyOrderName)
+        )
+      );
+    });
+
+    const result = await importGatewaySettlement(
+      'PhonePe_Payments.xlsx',
+      [
+        sheet('Sheet1', [
+          [
+            'PaymentType',
+            'MerchantReferenceId',
+            'PhonePeReferenceId',
+            'From',
+            'Instrument',
+            'Flow Type',
+            'CreationDate',
+            'TransactionDate',
+            'SettlementDate',
+            'BankReferenceNo',
+            'Amount',
+            'Fee',
+            'IGST',
+            'CGST',
+            'SGST',
+          ],
+          [
+            'PAYMENT',
+            'B5nP484369a314002a749b218',
+            'T2610012016550257941313',
+            'PhonePe Private Limited',
+            'UPI_QR',
+            'PG',
+            '10/1/2026',
+            '10/1/2026',
+            '10/2/2026',
+            'AXNPN2750111222',
+            '1945.00',
+            '-35.9825',
+            '-6.47685',
+            '0',
+            '0',
+          ],
+          [
+            'PAYMENT',
+            'K8mQ1234567890',
+            'T2610051120001122334455',
+            'PhonePe Private Limited',
+            'UPI_COLLECT',
+            'PG',
+            '05-10-2026',
+            '05-10-2026',
+            '06-10-2026',
+            'AXNPN2790333444',
+            '944.00',
+            '-17.464',
+            '-3.14352',
+            '0',
+            '0',
+          ],
+          [
+            'PAYMENT',
+            'rnbnnPBqQWVxU4hbUCiydtC3w',
+            'T2609242214012477495901',
+            'PhonePe Private Limited',
+            'UPI_QR',
+            'PG',
+            '24-09-2026',
+            '24-09-2026',
+            '25-09-2026',
+            'AXNPN26890434269',
+            '2022.30',
+            '-37.41255',
+            '-6.734259',
+            '0',
+            '0',
+          ],
+          [
+            'REFUND',
+            'K8mQ1234567890',
+            'R2610071200001',
+            'PhonePe Private Limited',
+            'UPI_COLLECT',
+            'PG',
+            '07-10-2026',
+            '07-10-2026',
+            '08-10-2026',
+            'AXNPN2810555666',
+            '-200.00',
+            '0',
+            '0',
+            '0',
+            '0',
+          ],
+        ]),
+      ],
+      'ops@youthnic.com',
+      'PHONEPE_SETTLEMENT'
+    );
+
+    expect(result.matchedCount).toBe(3);
+    expect(result.unmatched).toContain('rnbnnPBqQWVxU4hbUCiydtC3w');
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledTimes(4);
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { batchId: 'AXNPN2750111222' },
+        create: expect.objectContaining({
+          gateway: 'PHONEPE',
+          bankUtr: 'AXNPN2750111222',
+          settlementDate: new Date('2026-10-01T18:30:00.000Z'), // Oct 2 00:00 IST (NOT Feb 10)
+        }),
+      })
+    );
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { batchId: 'AXNPN2810555666' },
+        create: expect.objectContaining({
+          gateway: 'PHONEPE',
+          refundCount: 1,
+          refundAmount: 200,
+          netAmount: -200,
+        }),
+      })
+    );
+    expect(prismaStub.order.updateMany.mock.calls.map((c: any) => c[0].data)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          paymentReceivedAmount: 1902.54,
+          gatewayFee: 42.46,
+          paymentReceivedUtr: 'AXNPN2750111222',
+          paymentReceivedRef: 'AXNPN2750111222',
+          paymentReceivedSource: 'PHONEPE_SETTLEMENT',
+        }),
+        expect.objectContaining({
+          paymentReceivedAmount: 923.39,
+          gatewayFee: 20.61,
+          paymentReceivedUtr: 'AXNPN2790333444',
+          paymentReceivedSource: 'PHONEPE_SETTLEMENT',
+        }),
+      ])
+    );
+    expect(prismaStub.order.update.mock.calls.map((c: any) => c[0].data)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          paymentProvider: 'PhonePe',
+          paymentReference: 'T2610012016550257941313',
+          paymentInstrument: 'UPI_QR',
+        }),
+        expect.objectContaining({
+          paymentProvider: 'PhonePe',
+          paymentReference: 'T2610051120001122334455',
+          paymentInstrument: 'UPI_COLLECT',
+        }),
+      ])
+    );
+    expect(prismaStub.gatewaySettlementRefund.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            orderId: 102,
+            settlementAmount: 200,
+            easebuzzTrxnId: 'R2610071200001',
+          }),
+        ],
+      })
+    );
+  });
 });
 

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { accountsStatus, RETURN_WINDOW_DAYS } from '../../../src/modules/orders/order-tabs'
 import { apiError, markPaymentReceived } from '../api'
-import { formatMoney, isVelocityCourier, shortDate } from '../lib'
+import { formatDate, formatMoney, isVelocityCourier, shortDate } from '../lib'
 import type { Order } from '../types'
 import { Button, FormField, Icon, Panel, PanelHeading, useToast } from './UI'
 
@@ -10,8 +10,10 @@ const SOURCE_LABELS: Record<string, string> = {
   VELOCITY_REMITTANCE: 'Velocity COD remittance',
   Velocity: 'Velocity COD remittance',
   PG_SETTLEMENT_REPORT: 'Gateway settlement report',
+  PHONEPE_SETTLEMENT: 'PhonePe settlement report',
   PHONEPE_SETTLEMENT_API: 'PhonePe settlement',
   EASEBUZZ_PAYOUT_API: 'Easebuzz payout',
+  GOKWIK_SETTLEMENT: 'GoKwik settlement report',
   MANUAL: 'Entered manually',
 }
 
@@ -93,9 +95,70 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
         ? { text: 'Open', className: 'money-badge money-badge-open' }
         : { text: 'Not a sale', className: 'money-badge' }
 
+  const bankCreditVal = order.paymentReceivedAt
+    ? formatMoney(order.paymentReceivedAmount, order.currency)
+    : shipment?.codRemittedAmount
+      ? formatMoney(shipment.codRemittedAmount, order.currency)
+      : null
+  const mdrTotal = order.gatewaySettlementOrders?.length
+    ? order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.serviceCharge || 0), 0)
+    : null
+  const gstTotal = order.gatewaySettlementOrders?.length
+    ? order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.gst || 0), 0)
+    : null
+
+  const walletTxRows = shipment?.walletTransactions ?? []
+  const hasZoneOrWeight = walletTxRows.some((tx) =>
+    Boolean(tx.zone || tx.weight || (tx.status && !tx.description.includes(tx.status)))
+  )
+
   return (
     <Panel>
       <PanelHeading eyebrow="Money & accounts" title="Payment, return window & shipping cost" action={<span className={badge.className}>{badge.text}</span>} />
+
+      <div className="money-summary-strip">
+        <div className="money-summary-cell">
+          <span>Bank credit</span>
+          <strong>{bankCreditVal ?? 'Pending'}</strong>
+          <small>
+            {order.paymentReceivedAt
+              ? `${shortDate(order.paymentReceivedAt)} · ${SOURCE_LABELS[order.paymentReceivedSource || ''] || order.paymentReceivedSource || 'Settled'}`
+              : order.paymentMethod === 'COD'
+                ? 'Awaiting courier COD remittance'
+                : 'Awaiting gateway payout'}
+          </small>
+        </div>
+        <div className="money-summary-cell">
+          <span>Gateway fee &amp; MDR</span>
+          <strong>{order.gatewayFee ? formatMoney(order.gatewayFee, order.currency) : order.paymentMethod === 'COD' ? '₹0.00' : '—'}</strong>
+          <small>
+            {mdrTotal !== null && gstTotal !== null
+              ? `MDR ${formatMoney(mdrTotal, order.currency)} + GST ${formatMoney(gstTotal, order.currency)}`
+              : order.gatewayFee
+                ? 'Deducted at settlement (incl. 18% GST)'
+                : order.paymentMethod === 'COD'
+                  ? 'Settled via courier COD'
+                  : 'No fee recorded'}
+          </small>
+        </div>
+        <div className="money-summary-cell">
+          <span>Return window &amp; freight</span>
+          <strong>
+            {totalShipping !== null
+              ? `${formatMoney(totalShipping)} freight`
+              : shipment?.forwardCharge !== null && shipment?.forwardCharge !== undefined
+                ? `${formatMoney(shipment.forwardCharge)} forward`
+                : 'Freight pending'}
+          </strong>
+          <small>
+            {status.returnWindowClosesAt
+              ? status.returnWindowClosed
+                ? `Return closed ${shortDate(status.returnWindowClosesAt.toISOString())}`
+                : `Open until ${shortDate(status.returnWindowClosesAt.toISOString())}`
+              : 'Return window starts on delivery'}
+          </small>
+        </div>
+      </div>
 
       <Row label="Payment in bank">
         {order.paymentReceivedAt ? (
@@ -125,9 +188,32 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
       {order.gatewayFee ? (
         <Row label="Gateway fee">
           <strong>{formatMoney(order.gatewayFee)}</strong>
-          <span className="money-muted"> · deducted at gateway (incl. 18% GST)</span>
+          {order.gatewaySettlementOrders?.length ? (() => {
+            const mdr = order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.serviceCharge || 0), 0)
+            const gst = order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.gst || 0), 0)
+            return <span className="money-muted"> · MDR {formatMoney(mdr)} + GST {formatMoney(gst)}</span>
+          })() : (
+            <span className="money-muted"> · deducted at gateway (incl. 18% GST)</span>
+          )}
         </Row>
       ) : null}
+      {order.gatewaySettlementOrders && order.gatewaySettlementOrders.length > 0 && (
+        <Row label="Settlement details">
+          <div style={{ display: 'grid', gap: '4px', fontSize: '12.5px' }}>
+            {order.gatewaySettlementOrders.map((row) => (
+              <div key={row.id}>
+                <strong>{row.batch?.gateway === 'PHONEPE' ? 'PhonePe' : row.batch?.gateway || 'Gateway'}</strong>
+                {order.paymentInstrument ? ` (${order.paymentInstrument})` : ''}
+                {': '}Gross {formatMoney(Number(row.transactionAmount))} − MDR {formatMoney(Number(row.serviceCharge))} − GST {formatMoney(Number(row.gst))} ={' '}
+                <strong>{formatMoney(Number(row.netAmount))}</strong>
+                {row.batch?.settlementDate ? ` · settled ${shortDate(row.batch.settlementDate)}` : ''}
+                {row.easebuzzTrxnId ? <> · txn <code>{row.easebuzzTrxnId}</code></> : null}
+                {row.merchantTrxnId ? <> · ref <code>{row.merchantTrxnId}</code></> : null}
+              </div>
+            ))}
+          </div>
+        </Row>
+      )}
       {order.paymentMethod !== 'COD' && order.paymentReference && (
         <Row label="Customer payment ref">
           <code>{order.paymentReference}</code>
@@ -264,27 +350,27 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
             >
               <thead>
                 <tr style={{ background: 'var(--line-subtle)', borderBottom: '1px solid var(--line)', color: 'var(--ink-secondary)' }}>
-                  <th style={{ padding: '7px 10px', fontWeight: 650 }}>Date & Time</th>
+                  <th style={{ padding: '7px 10px', fontWeight: 650 }}>Date &amp; Time</th>
                   <th style={{ padding: '7px 10px', fontWeight: 650 }}>Txn ID</th>
                   <th style={{ padding: '7px 10px', fontWeight: 650 }}>Type</th>
                   <th style={{ padding: '7px 10px', fontWeight: 650 }}>Description / Status</th>
-                  <th style={{ padding: '7px 10px', fontWeight: 650 }}>Zone & Weight</th>
+                  {hasZoneOrWeight && <th style={{ padding: '7px 10px', fontWeight: 650 }}>Zone &amp; Weight</th>}
                   <th style={{ padding: '7px 10px', fontWeight: 650, textAlign: 'right' }}>Amount</th>
                 </tr>
               </thead>
               <tbody>
-                {shipment.walletTransactions.map((tx, idx) => (
+                {walletTxRows.map((tx, idx) => (
                   <tr
                     key={tx.txnId || idx}
                     style={{
                       borderBottom:
-                        idx < shipment.walletTransactions!.length - 1
+                        idx < walletTxRows.length - 1
                           ? '1px solid var(--line)'
                           : 'none',
                     }}
                   >
-                    <td style={{ padding: '7px 10px', whiteSpace: 'nowrap', color: 'var(--ink-secondary)' }}>
-                      {tx.date}
+                    <td style={{ padding: '7px 10px', whiteSpace: 'nowrap', color: 'var(--ink-secondary)' }} title={tx.date}>
+                      {tx.date ? formatDate(tx.date) : '—'}
                     </td>
                     <td style={{ padding: '7px 10px', fontFamily: 'monospace', fontSize: '12px' }}>
                       <span
@@ -327,11 +413,13 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
                     <td style={{ padding: '7px 10px', color: 'var(--ink)', fontWeight: 550 }}>
                       {tx.description}
                     </td>
-                    <td style={{ padding: '7px 10px', color: 'var(--muted)' }}>
-                      {tx.zone ? `Zone ${tx.zone}` : ''}
-                      {tx.weight ? ` · ${tx.weight}g` : ''}
-                      {tx.status && !tx.description.includes(tx.status) ? ` · ${tx.status}` : ''}
-                    </td>
+                    {hasZoneOrWeight && (
+                      <td style={{ padding: '7px 10px', color: 'var(--muted)' }}>
+                        {tx.zone ? `Zone ${tx.zone}` : ''}
+                        {tx.weight ? ` · ${tx.weight}g` : ''}
+                        {tx.status && !tx.description.includes(tx.status) ? ` · ${tx.status}` : ''}
+                      </td>
+                    )}
                     <td
                       style={{
                         padding: '7px 10px',

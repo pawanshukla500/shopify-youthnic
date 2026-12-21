@@ -2474,6 +2474,7 @@ await prisma.syncLog.create({
     // (each guarded so unit tests with partial Prisma stubs never fail).
     let refundTrails: any[] = [];
     let gwRefunds: any[] = [];
+    let gatewaySettlementOrders: any[] = [];
     let refundEmails: any[] = [];
     try {
       if (typeof (prisma as any)?.accountTrailEvent?.findMany === 'function') {
@@ -2487,6 +2488,33 @@ await prisma.syncLog.create({
         gwRefunds = await prisma.gatewaySettlementRefund.findMany({
           where: { orderId },
           orderBy: { createdAt: 'desc' },
+        });
+      }
+      if (typeof (prisma as any)?.gatewaySettlementOrder?.findMany === 'function') {
+        gatewaySettlementOrders = await prisma.gatewaySettlementOrder.findMany({
+          where: { orderId },
+          orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }],
+          select: {
+            id: true,
+            transactionAmount: true,
+            serviceCharge: true,
+            gst: true,
+            netAmount: true,
+            easebuzzTrxnId: true,
+            merchantTrxnId: true,
+            transactionDate: true,
+            bankUtr: true,
+            status: true,
+            batch: {
+              select: {
+                batchId: true,
+                gateway: true,
+                settlementDate: true,
+                bankUtr: true,
+                verificationStatus: true,
+              },
+            },
+          },
         });
       }
       if (typeof (prisma as any)?.emailLog?.findMany === 'function') {
@@ -2536,6 +2564,7 @@ await prisma.syncLog.create({
 
     return {
       ...enrichedOrder,
+      gatewaySettlementOrders,
       refundSummary,
     };
   }

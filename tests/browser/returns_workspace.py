@@ -352,8 +352,10 @@ def run():
                 page = context.new_page()
                 page.goto(f"{BASE}/returns")
 
-                # Heading and the three segments
+                # Heading, initial barcode scan autofocus, and the three segments
                 expect(page.get_by_role("heading", name="Returns & Refunds")).to_be_visible()
+                waybill_input = page.get_by_placeholder("Scan or enter waybill (press Enter)")
+                expect(waybill_input).to_be_focused()
                 cards = page.locator(".returns-metric-card")
                 expect(cards).to_have_count(3)
                 expect(cards.nth(0)).to_contain_text("Return in Transit")
@@ -481,11 +483,17 @@ def run():
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 21–40 of 45 returns")
                 expect(page.get_by_role("button", name="Page 2")).to_have_attribute("aria-current", "page")
 
-                # Navigate Next -> Page 3 (41–45), then Prev -> Page 2, then Page 1
+                # Navigate Next -> Page 3 (41–45; Next becomes disabled), then Prev back to Page 1 (Prev becomes disabled)
+                # Focus must move deliberately to .returns-queue-region rather than dropping to document.body.
                 page.get_by_role("button", name="Next page").click()
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 41–45 of 45 returns")
-                page.get_by_role("button", name="Page 1").click()
+                expect(page.locator(".returns-queue-region")).to_be_focused()
+
+                page.get_by_role("button", name="Page 2").click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 21–40 of 45 returns")
+                page.get_by_role("button", name="Previous page").click()
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–20 of 45 returns")
+                expect(page.locator(".returns-queue-region")).to_be_focused()
 
                 # Shopify Auto-Refund modal confirmation + Escape check
                 page.get_by_role("button", name="Shopify Auto-Refund").first.click()
@@ -523,21 +531,36 @@ def run():
                 page.screenshot(path=str(artifacts / "returns_workspace_dark.png"))
                 checks.append("dark mode parity verified")
 
-                # F: Mobile 390px layout & 44px tap targets check
+                # F: Mobile 390px layout & 44px tap targets check (including .search-clear-btn)
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.locator(".theme-toggle-topbar").click()
                 expect(page.locator("html")).to_have_attribute("data-theme", "light")
+                page.get_by_placeholder("Search order, waybill, customer…").fill("Buyer 1")
                 page.wait_for_timeout(300)
                 mobile_metrics = page.evaluate("""() => {
                     const overflow = document.documentElement.scrollWidth > window.innerWidth;
-                    const targets = Array.from(document.querySelectorAll('.returns-metric-card, .returns-tab-btn, .returns-page-btn, .scan-submit-btn'))
+                    const targets = Array.from(document.querySelectorAll('.returns-metric-card, .returns-tab-btn, .returns-page-btn, .scan-submit-btn, .search-clear-btn'))
                         .filter(el => el.offsetParent !== null)
-                        .map(el => ({ text: el.textContent.trim().slice(0, 20), h: Math.round(el.getBoundingClientRect().height) }));
+                        .map(el => ({
+                            name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 20),
+                            w: Math.round(el.getBoundingClientRect().width),
+                            h: Math.round(el.getBoundingClientRect().height),
+                        }));
+                    const clearBtn = document.querySelector('.search-clear-btn');
+                    const clearRect = clearBtn ? clearBtn.getBoundingClientRect() : null;
                     const under44 = targets.filter(t => t.h < 44);
-                    return { overflow, checkedCount: targets.length, under44 };
+                    return {
+                        overflow,
+                        checkedCount: targets.length,
+                        clearRect: clearRect ? { w: Math.round(clearRect.width), h: Math.round(clearRect.height) } : null,
+                        under44,
+                    };
                 }""")
                 assert not mobile_metrics["overflow"], mobile_metrics
+                assert mobile_metrics["clearRect"] and mobile_metrics["clearRect"]["w"] >= 44 and mobile_metrics["clearRect"]["h"] >= 44, mobile_metrics
                 assert mobile_metrics["checkedCount"] > 0 and len(mobile_metrics["under44"]) == 0, mobile_metrics
+                page.get_by_role("button", name="Clear search").click()
+                page.wait_for_timeout(150)
                 page.screenshot(path=str(artifacts / "returns_workspace_mobile.png"))
                 checks.append("390px mobile responsive layout and >=44px tap targets verified")
 

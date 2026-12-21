@@ -79,6 +79,7 @@ export function Returns() {
   const queryClient = useQueryClient()
   const waybillInputRef = useRef<HTMLInputElement>(null)
   const queuePanelRef = useRef<HTMLDivElement>(null)
+  const shouldFocusQueueRef = useRef(false)
 
   const [search, setSearch] = useState('')
   const [searchParams, setSearchParams] = useSearchParams()
@@ -248,8 +249,18 @@ export function Returns() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.isLoading, paged.page, page, segment])
 
+  // Focus the queue region after user-triggered pagination so focus never drops when Prev/Next becomes disabled.
+  useEffect(() => {
+    if (!shouldFocusQueueRef.current) return
+    shouldFocusQueueRef.current = false
+    queuePanelRef.current?.focus({ preventScroll: true })
+  }, [paged.page])
+
   const changePage = (nextPage: number) => {
     const clamped = Math.max(1, Math.min(nextPage, paged.totalPages))
+    if (clamped !== paged.page) {
+      shouldFocusQueueRef.current = true
+    }
     setPage(clamped)
     updateUrl(segment, clamped)
     const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -360,6 +371,7 @@ export function Returns() {
             <FormField label="Return waybill">
               <input
                 ref={waybillInputRef}
+                autoFocus
                 value={waybill}
                 onChange={(event) => setWaybill(event.target.value)}
                 onKeyDown={(event) => {
@@ -410,7 +422,7 @@ export function Returns() {
       </section>
 
       {/* ─── Returns Queue & Pagination ─────────────────────── */}
-      <div ref={queuePanelRef}>
+      <div ref={queuePanelRef} tabIndex={-1} className="returns-queue-region">
         <Panel className="table-panel returns-queue-panel">
           <PanelHeading
             eyebrow="Reverse logistics queue"

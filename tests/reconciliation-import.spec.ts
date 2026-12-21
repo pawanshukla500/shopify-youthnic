@@ -644,5 +644,34 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       paymentReceivedUtr: 'HDFCH01473250566',
     });
   });
+
+  it('marks refund-only Easebuzz settlement batch Completed with sheet NEFT UTR and avoids receipt substring false match', async () => {
+    prismaStub.order.findMany.mockResolvedValue([
+      { id: 91, shopifyOrderName: '#26YOU6911', paymentMethod: 'Pre-paid', totalAmount: 900 },
+    ]);
+    prismaStub.return.findFirst.mockResolvedValue({ id: 501, orderId: 91, refundStatus: 'PROCESSED', refundAmount: 900 });
+
+    const refundSheet = sheet('SPLIT REFUND TRANSACTIONS', [
+      ['Refund ID', 'Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Type', 'Debit', 'Settlement UTR'],
+      ['RF901', 'E261207R', '#26YOU6911', 'refund', '900', 'YESF263410099999'],
+    ]);
+    refundSheet.metadata = { payoutRef: 'ptgn2gd6co', utr: 'YESF263410099999', payoutDate: '2026-12-07' };
+
+    const result = await importGatewaySettlement(
+      'SettlementReceipt2026.csv#msg_123',
+      [refundSheet],
+      'gmail-settlement-automation',
+      'GOKWIK_SETTLEMENT'
+    );
+
+    expect(result.matchedCount).toBe(1);
+    expect(result.bankTransactionId).toBe('YESF263410099999');
+    expect(result.state).toBe('Completed');
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { batchId: 'PTGN2GD6CO' },
+      })
+    );
+  });
 });
 

@@ -174,4 +174,46 @@ describe('readSpreadsheet', () => {
     expect(sheets[0].rows[0]['Settlement UTR']).toBe('YESF263166456982');
     expect(sheets[0].rows[0]['Payout ID']).toBe('PT7WVA6KEQ');
   });
+
+  it('extracts Easebuzz Payout ID and NEFT UTR even on flat reports and .xlsx files without SETTLED TRANSACTIONS banner', async () => {
+    const flatCsv = [
+      '"PAYOUTS - PTV179J56Z"',
+      '"Date - 2026-12-07"',
+      '"NEFT Ref. No.","YESF263410099111"',
+      '"#","Easebuzz Trxn ID","Merchant Trxn ID","Settlement Amount"',
+      '"1","E261207X","KWIK120701","1079.37"',
+    ].join('\r\n');
+
+    const flatSheets = await readSpreadsheet('2026-12-07-PTV179J56Z-MID-159037.csv', Buffer.from(flatCsv, 'utf8'));
+    expect(flatSheets).toHaveLength(1);
+    expect(flatSheets[0].metadata?.payoutRef).toBe('PTV179J56Z');
+    expect(flatSheets[0].metadata?.utr).toBe('YESF263410099111');
+    expect(flatSheets[0].rows[0]['Settlement UTR']).toBe('YESF263410099111');
+    expect(flatSheets[0].rows[0]['Payout ID']).toBe('PTV179J56Z');
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Payout');
+    ws.addRow(['PAYOUTS - PTGN2GD6CO']);
+    ws.addRow(['Date - 2026-12-07']);
+    ws.addRow(['NEFT Ref. No.', 'YESF263410099222']);
+    ws.addRow(['SETTLED TRANSACTIONS']);
+    ws.addRow(['#', 'Easebuzz Trxn ID', 'Merchant Trxn ID', 'Settlement Amount']);
+    ws.addRow(['1', 'E261207Y', 'KWIK120702', '8468.50']);
+    const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const xlsxSheets = await readSpreadsheet('2026-12-07-PTGN2GD6CO.xlsx', xlsxBuf);
+    expect(xlsxSheets).toHaveLength(1);
+    expect(xlsxSheets[0].metadata?.payoutRef).toBe('PTGN2GD6CO');
+    expect(xlsxSheets[0].rows[0]['Settlement UTR']).toBe('YESF263410099222');
+    expect(xlsxSheets[0].rows[0]['Payout ID']).toBe('PTGN2GD6CO');
+
+    // A table header starting with "Payout ID | Settlement UTR | ..." must NOT treat "Settlement UTR" as metadata payoutRef
+    const flatHeaderCsv = [
+      '"Payout ID","Settlement UTR","Merchant Trxn ID","Settlement Amount"',
+      '"PTHEADER99","YESF99","ORD99","150.00"',
+    ].join('\r\n');
+    const headerOnlySheets = await readSpreadsheet('2026-12-07-PTHEADER99.csv', Buffer.from(flatHeaderCsv, 'utf8'));
+    expect(headerOnlySheets[0].metadata?.payoutRef).toBeUndefined();
+    expect(headerOnlySheets[0].rows[0]['Payout ID']).toBe('PTHEADER99');
+  });
 });

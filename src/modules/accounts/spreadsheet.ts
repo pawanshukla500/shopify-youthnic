@@ -359,21 +359,23 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
   const markerIdxs: Array<{ name: string; index: number }> = [];
   grid.forEach((row, i) => {
     const cells = row.filter(Boolean);
-    if (cells.length === 1 && /^(settled transactions|split refund transactions|refund transactions)/i.test(cells[0].trim())) {
-      markerIdxs.push({ name: cells[0].trim(), index: i });
+    if (cells.length === 1 && /^(settled transactions|split refund transactions|refund transactions)[:\s]*$/i.test(cells[0].trim())) {
+      markerIdxs.push({ name: cells[0].trim().replace(/:$/, ''), index: i });
     }
   });
 
-  if (markerIdxs.length === 0) {
-    const s = gridToSheet(name, grid);
-    return s.headers.length > 0 ? [s] : [];
-  }
-
-  // Scan top metadata rows (before the first section marker) for bank details, amounts, UTR and Payout reference
+  // Scan top metadata rows strictly above the first section marker or detected table header
   let extractedUtr: string | null = null;
   let extractedRef: string | null = null;
   const payoutMetadata: Record<string, any> = {};
-  const topRows = grid.slice(0, markerIdxs[0].index);
+  const detectHeaderRow = (rows: string[][]) => {
+    const top = rows.slice(0, Math.min(30, rows.length));
+    const widest = Math.max(0, ...top.map((r) => r.filter(Boolean).length));
+    return top.findIndex((r) => r.filter(Boolean).length >= Math.max(2, Math.ceil(widest * 0.6)));
+  };
+  const topLimit = markerIdxs.length > 0 ? markerIdxs[0].index : Math.max(0, detectHeaderRow(grid));
+  const normalizeRef = (val: string) => (/^PT[A-Z0-9]{5,}$/i.test(val.trim()) ? val.trim().toUpperCase() : val.trim());
+  const topRows = grid.slice(0, topLimit);
   for (const row of topRows) {
     for (let c = 0; c < row.length; c++) {
       const cell = (row[c] || '').trim();
@@ -381,12 +383,15 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
       if (/^date\s*-\s*([0-9-]+)/i.test(cell)) {
         payoutMetadata.payoutDate = cell.match(/^date\s*-\s*([0-9-]+)/i)?.[1];
       }
-      if (/^payouts\s*-\s*([a-z0-9]+)/i.test(cell)) {
-        const m = cell.match(/^payouts\s*-\s*([a-z0-9]+)/i);
-        if (m) {
-          extractedRef = m[1];
-          payoutMetadata.payoutRef = m[1];
+      if (/^payouts?\s*(?:id)?\s*[-:]\s*([a-z0-9]+)/i.test(cell)) {
+        const m = cell.match(/^payouts?\s*(?:id)?\s*[-:]\s*([a-z0-9]+)/i);
+        if (m && /\d/.test(m[1])) {
+          extractedRef = normalizeRef(m[1]);
+          payoutMetadata.payoutRef = extractedRef;
         }
+      } else if (/^payout\s*id$/i.test(cell) && /^[A-Za-z0-9_-]{6,}$/.test(nextCell) && /\d/.test(nextCell)) {
+        extractedRef = normalizeRef(nextCell);
+        payoutMetadata.payoutRef = extractedRef;
       }
       if (/^neft ref(\.|\s)?\s*no/i.test(cell) && nextCell) {
         extractedUtr = nextCell;
@@ -406,6 +411,30 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
     }
   }
 
+  const attachPayoutMeta = (sheet: ParsedSheet) => {
+    if (Object.keys(payoutMetadata).length > 0) {
+      sheet.metadata = payoutMetadata;
+    }
+    if (extractedUtr && !sheet.headers.some((h) => /utr|bank transaction id/i.test(h))) {
+      sheet.headers.push('Settlement UTR');
+      for (const row of sheet.rows) {
+        row['Settlement UTR'] = extractedUtr;
+      }
+    }
+    if (extractedRef && !sheet.headers.some((h) => /payout id|settlement ref/i.test(h))) {
+      sheet.headers.push('Payout ID');
+      for (const row of sheet.rows) {
+        row['Payout ID'] = extractedRef;
+      }
+    }
+    return sheet;
+  };
+
+  if (markerIdxs.length === 0) {
+    const s = gridToSheet(name, grid);
+    return s.headers.length > 0 ? [attachPayoutMeta(s)] : [];
+  }
+
   const sheets: ParsedSheet[] = [];
   for (let m = 0; m < markerIdxs.length; m++) {
     const curr = markerIdxs[m];
@@ -415,7 +444,6 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
 
     const sheet = gridToSheet(curr.name, subGrid);
     if (sheet.headers.length > 0) {
-      sheet.metadata = payoutMetadata;
       const isRefundSection = /refund/i.test(curr.name);
       if (isRefundSection) {
         if (!sheet.headers.includes('Transaction Type')) sheet.headers.push('Transaction Type');
@@ -427,23 +455,13 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
         }
       }
 
-      if (extractedUtr && !sheet.headers.some((h) => /utr|bank transaction id/i.test(h))) {
-        sheet.headers.push('Settlement UTR');
-        for (const row of sheet.rows) {
-          row['Settlement UTR'] = extractedUtr;
-        }
-      }
-      if (extractedRef && !sheet.headers.some((h) => /payout id|settlement ref/i.test(h))) {
-        sheet.headers.push('Payout ID');
-        for (const row of sheet.rows) {
-          row['Payout ID'] = extractedRef;
-        }
-      }
-      sheets.push(sheet);
+      sheets.push(attachPayoutMeta(sheet));
     }
   }
 
-  return sheets.length > 0 ? sheets : [gridToSheet(name, grid)].filter((s) => s.headers.length > 0);
+  return sheets.length > 0
+    ? sheets
+    : [gridToSheet(name, grid)].filter((s) => s.headers.length > 0).map(attachPayoutMeta);
 }
 
 /**
@@ -487,7 +505,7 @@ export async function readSpreadsheet(fileName: string, content: Buffer): Promis
           }
           grid.push(cells);
         });
-        sheets.push(gridToSheet(worksheet.name, grid));
+        sheets.push(...parseGridToSheets(worksheet.name, grid));
       });
       const valid = sheets.filter((sheet) => sheet.headers.length > 0);
       if (valid.length > 0) return valid;

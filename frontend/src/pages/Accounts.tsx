@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   apiError,
+  auditGmailSettlements,
   downloadAccountsReport,
   downloadTallyXml,
   downloadTallyMastersXml,
@@ -18,7 +19,9 @@ import {
   getProviderBills,
   saveProviderBill,
   deleteProviderBill,
+  summarizeGmailSyncResult,
   syncProviderBills,
+  syncGmailSettlements,
   downloadGstRegister,
   getPackChecks,
   downloadPack,
@@ -542,6 +545,28 @@ export default function AccountsPage() {
     queryClient.invalidateQueries({ queryKey: ['freight-bills'] })
   }
 
+  const syncGmailBatches = useMutation({
+    mutationFn: () => syncGmailSettlements({ auditMissed: true }),
+    onSuccess: (res) => {
+      const notice = summarizeGmailSyncResult(res)
+      toast.toast(notice.kind, notice.message)
+      refresh()
+    },
+    onError: (error) => toast.toast('error', apiError(error)),
+  })
+
+  const auditGmailBatches = useMutation({
+    mutationFn: () => auditGmailSettlements(),
+    onSuccess: (report) => {
+      if (report.healthy) {
+        toast.toast('success', `Easebuzz Gmail audit clean: ${report.gmail.messagesChecked} messages (${report.gmail.multiMessageThreads} multi-email threads), 0 missed batches.`)
+      } else {
+        toast.toast('error', `Audit found ${report.gmail.missingCount} missed Gmail batch(es) and ${report.oms.unsettledPrepaidOrdersCount} unsettled Easebuzz order(s). Click Sync Easebuzz Gmail to recover.`)
+      }
+    },
+    onError: (error) => toast.toast('error', apiError(error)),
+  })
+
   const downloadExcel = useMutation({
     mutationFn: () => downloadAccountsReport(month),
     onSuccess: () => toast.toast('success', `Tally Excel report for ${month} downloaded.`),
@@ -1009,7 +1034,20 @@ export default function AccountsPage() {
         <div style={{ display: 'grid', gap: '16px' }}>
           <ProviderBillsTab month={month} />
         <Panel className="table-panel">
-          <PanelHeading eyebrow="Payment Processing Deductions" title="Easebuzz, GoKwik & PhonePe Settlement Batches" />
+          <PanelHeading
+            eyebrow="Payment Processing Deductions"
+            title="Easebuzz, GoKwik & PhonePe Settlement Batches"
+            action={
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <Button className="button-secondary" loading={auditGmailBatches.isPending} onClick={() => auditGmailBatches.mutate()}>
+                  Audit missed Gmail
+                </Button>
+                <Button className="button-primary" loading={syncGmailBatches.isPending} onClick={() => syncGmailBatches.mutate()}>
+                  Sync Easebuzz Gmail
+                </Button>
+              </div>
+            }
+          />
           <div className="table-wrap">
             <table className="data-table">
               <thead>

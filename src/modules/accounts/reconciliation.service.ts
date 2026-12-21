@@ -1436,12 +1436,24 @@ export async function importGatewaySettlement(
   if (missingUtr) notes.push(`${missingUtr} order(s) were matched but the file has no UTR for them.`);
 
   const sheetMeta = sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0)?.metadata || {};
+  const cleanNameForId = fileName.replace(/#[^#]+$/, '');
+  const extractStrictPt = (s?: string | null) =>
+    s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
+  const normalizeRef = (s?: string | null) => {
+    const v = (s || '').trim();
+    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
+  };
+  const metaRef = normalizeRef(sheetMeta.payoutRef);
+  const defaultRef = normalizeRef(defaults.remittanceRef);
   const batchId =
-    defaults.remittanceRef ||
-    fileName.match(/(PT[A-Z0-9]+)/i)?.[1] ||
-    sheetMeta.payoutRef ||
+    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
+    extractStrictPt(defaults.remittanceRef) ||
+    (defaultRef && /^PT/.test(defaultRef) ? defaultRef : null) ||
+    extractStrictPt(cleanNameForId) ||
+    metaRef ||
+    defaultRef ||
     primaryUtr ||
-    fileName.replace(/\.[^.]+$/, '');
+    cleanNameForId.replace(/\.[^.]+$/, '');
 
   const bankUtrFinal =
     primaryUtr ||
@@ -1541,6 +1553,7 @@ export async function importGatewaySettlement(
     }
   } catch (batchErr: any) {
     logger.warn('Could not persist GatewaySettlementBatch / lines to DB', { batchId, error: batchErr.message });
+    notes.push(`Settlement batch ${batchId} database header could not be saved: ${batchErr.message}`);
   }
 
   return saveImport(
@@ -1553,8 +1566,8 @@ export async function importGatewaySettlement(
       columns,
       notes,
       totalRemittance: Math.round(totalSettled * 100) / 100,
-      bankTransactionId: primaryUtr,
-      state: primaryUtr ? 'Completed' : 'Pending',
+      bankTransactionId: bankUtrFinal,
+      state: bankUtrFinal ? 'Completed' : 'Pending',
       matchedOrders,
       extractedFiles: getExtractedFiles(sheets),
       storageMode: 'POSTGRESQL_RELATIONAL_DATA',

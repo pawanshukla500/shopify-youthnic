@@ -54,7 +54,7 @@ import {
   setReportRecipients,
 } from '../modules/accounts/accounts-report.service';
 import resendService from '../modules/email/resend.service';
-import gmailSettlementService from '../modules/accounts/gmail-settlement.service';
+import gmailSettlementService, { LAST_GMAIL_SYNC_KEY } from '../modules/accounts/gmail-settlement.service';
 import { correctImportUtr } from '../modules/accounts/settlement-utr.service';
 import { istDateRange } from '../modules/accounts/settlement-summary';
 import { financialEventService } from '../modules/accounts/financial-event.service';
@@ -541,13 +541,39 @@ router.get('/imports', async (_req: AuthenticatedRequest, res: Response): Promis
 router.get('/gmail/status', async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const configured = gmailSettlementService.isConfigured();
+    const [lastSyncRow, batchCount] = await Promise.all([
+      prisma.setting.findUnique({ where: { key: LAST_GMAIL_SYNC_KEY } }).catch(() => null),
+      prisma.gatewaySettlementBatch.count({ where: { gateway: { in: ['EASEBUZZ', 'GOKWIK'] } } }).catch(() => 0),
+    ]);
+    let lastSync: Record<string, any> | null = null;
+    if (lastSyncRow?.value) {
+      try {
+        lastSync = JSON.parse(String(lastSyncRow.value));
+      } catch {
+        lastSync = null;
+      }
+    }
     res.json({
       configured,
       userEmail: config.gmail.userEmail || 'me',
       query: config.gmail.settlementQuery,
       cron: config.cron.gmailSettlementSync,
+      startDate: config.gmail.startDate,
       enabled: config.gmail.enabled,
+      batchCount,
+      lastSync,
     });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/gmail/audit', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const query = typeof req.query.query === 'string' && req.query.query.trim() ? req.query.query.trim() : undefined;
+    const maxMessages = req.query.maxMessages ? Number(req.query.maxMessages) : undefined;
+    const audit = await gmailSettlementService.auditSettlementCoverage({ query, maxMessages });
+    res.json(audit);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -555,11 +581,13 @@ router.get('/gmail/status', async (_req: AuthenticatedRequest, res: Response): P
 
 router.post('/gmail/sync', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const { query, maxMessages, forceReimport } = req.body || {};
+    const { query, maxMessages, forceReimport, auditMissed, unreadOnly } = req.body || {};
     const result = await gmailSettlementService.syncSettlementEmails({
       query,
       maxMessages: maxMessages ? Number(maxMessages) : undefined,
       forceReimport: Boolean(forceReimport),
+      auditMissed: auditMissed !== undefined ? Boolean(auditMissed) : true,
+      unreadOnly: Boolean(unreadOnly),
     });
     res.json(result);
   } catch (error: any) {

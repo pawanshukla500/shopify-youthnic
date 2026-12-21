@@ -1,19 +1,34 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, apiError, decideReturnIssue, getReturns, reraiseReturnPickup, rescheduleReturnPickup, syncAllRefundDetails } from '../api'
+import { api, apiError, decideReturnIssue, getReturns, syncAllRefundDetails } from '../api'
 import { formatDate, formatMoney } from '../lib'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { ManualRefundModal, encodeFileBase64 } from '../components/ManualRefundModal'
 import { PickupActionModal } from '../components/PickupActionModal'
-import { isCodRefundPending, isCodReturn, isReturnRefundSettled, returnSegment, type ReturnSegment } from '../return-segments'
+import {
+  buildPageTokens,
+  DEFAULT_RETURN_PAGE_SIZE,
+  filterAndSortReturns,
+  isAwaitingIssueDecision,
+  isCodRefundPending,
+  isCodReturn,
+  isPickupIssueReturn,
+  isReturnRefundSettled,
+  paginateItems,
+  RETURN_PAGE_SIZES,
+  returnSegment,
+  type ReturnQuickFilter,
+  type ReturnSegment,
+  type ReturnSortMode,
+} from '../return-segments'
 import type { ReturnRecord } from '../types'
 import './Returns.css'
 
-const SEGMENTS: Array<{ key: ReturnSegment; label: string; hint: string; icon: 'package' | 'check' | 'alert' }> = [
-  { key: 'IN_TRANSIT', label: 'Return in Transit', hint: 'Pickup booked or moving, not at the warehouse yet', icon: 'package' },
-  { key: 'RECEIVED', label: 'Return Received', hint: 'Scanned at the warehouse with no issue', icon: 'check' },
-  { key: 'ISSUE', label: 'Received with Issue', hint: 'Wrong item, damaged or missing parts: owner decides', icon: 'alert' },
+const SEGMENTS: Array<{ key: ReturnSegment; label: string; hint: string; icon: 'package' | 'check' | 'alert'; dotClass: string }> = [
+  { key: 'IN_TRANSIT', label: 'Return in Transit', hint: 'Pickup booked or moving, not at warehouse yet', icon: 'package', dotClass: 'is-transit' },
+  { key: 'RECEIVED', label: 'Return Received', hint: 'Scanned at warehouse with no QC issue', icon: 'check', dotClass: 'is-received' },
+  { key: 'ISSUE', label: 'Received with Issue', hint: 'Wrong item, damaged, or missing parts', icon: 'alert', dotClass: 'is-issue' },
 ]
 
 const DECISION_LABEL = {
@@ -37,6 +52,13 @@ function customerReplyText(r: NonNullable<ReturnRecord['pickupCustomerResponse']
     .join(' · ')
 }
 
+function qcSummaryLabel(item: ReturnRecord): { text: string; toneClass: string } {
+  if (item.qcStatus === 'APPROVED') return { text: 'QC: Approved', toneClass: 'is-approved' }
+  if (item.qcStatus === 'PARTIAL') return { text: 'QC: Partial issue', toneClass: 'is-partial' }
+  if (item.qcStatus === 'REJECTED') return { text: 'QC: Rejected', toneClass: 'is-rejected' }
+  return { text: 'QC: Pending', toneClass: '' }
+}
+
 /** Refund owed for a return: stored amount, else its pro-rated share of the order total. */
 function suggestedRefundAmount(item: ReturnRecord): number {
   if (Number(item.refundAmount) > 0) return Number(item.refundAmount)
@@ -55,18 +77,21 @@ export function Returns() {
   useDocumentTitle('Returns & Refunds')
   const toast = useToast()
   const queryClient = useQueryClient()
+  const waybillInputRef = useRef<HTMLInputElement>(null)
+  const queuePanelRef = useRef<HTMLDivElement>(null)
+
   const [search, setSearch] = useState('')
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get('tab') as ReturnSegment | null
   const segment: ReturnSegment = tabParam && SEGMENTS.some((x) => x.key === tabParam) ? tabParam : 'IN_TRANSIT'
-  const [codOnly, setCodOnly] = useState(false)
+  const rawPage = Number(searchParams.get('page') || '1')
+  const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1
 
-  const selectSegment = (key: ReturnSegment) => {
-    const next = new URLSearchParams(searchParams)
-    next.set('tab', key)
-    setSearchParams(next, { replace: true })
-    setCodOnly(false)
-  }
+  const [quickFilter, setQuickFilter] = useState<ReturnQuickFilter>('ALL')
+  const [sortMode, setSortMode] = useState<ReturnSortMode>('DEFAULT')
+  const [page, setPage] = useState<number>(initialPage)
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_RETURN_PAGE_SIZE)
+
   const [waybill, setWaybill] = useState('')
   const [qcStatus, setQcStatus] = useState<'APPROVED' | 'REJECTED' | 'PARTIAL'>('APPROVED')
   const [remark, setRemark] = useState('')
@@ -81,6 +106,26 @@ export function Returns() {
   } | null>(null)
   const [pickupTarget, setPickupTarget] = useState<{ item: ReturnRecord; mode: 'reraise' | 'reschedule' } | null>(null)
   const [issueTarget, setIssueTarget] = useState<ReturnRecord | null>(null)
+  const [refundConfirmTarget, setRefundConfirmTarget] = useState<{
+    id: number
+    orderName?: string
+    approveQc?: boolean
+    amount: number
+  } | null>(null)
+
+  const updateUrl = (nextTab: ReturnSegment, nextPage: number) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', nextTab)
+    if (nextPage > 1) next.set('page', String(nextPage))
+    else next.delete('page')
+    setSearchParams(next, { replace: true })
+  }
+
+  const selectSegment = (key: ReturnSegment) => {
+    setQuickFilter('ALL')
+    setPage(1)
+    updateUrl(key, 1)
+  }
 
   const query = useQuery({ queryKey: ['returns', 'all'], queryFn: () => getReturns(), retry: false })
 
@@ -124,22 +169,18 @@ export function Returns() {
       )
       setWaybill('')
       setRemark('')
+      waybillInputRef.current?.focus()
       await invalidate()
     },
     onError: (error) => toast.toast('error', apiError(error)),
   })
 
   const refund = useMutation({
-    mutationFn: async ({ id, orderName, approveQc }: { id: number; orderName?: string; approveQc?: boolean }) => {
-      const confirmed = window.confirm(
-        approveQc
-          ? `Approve QC and refund the returned items of ${orderName || `Return #${id}`} via Shopify?`
-          : `Refund the returned items of ${orderName || `Return #${id}`} via Shopify? Shopify calculates the amount from what the customer paid.`
-      )
-      if (!confirmed) throw new Error('USER_CANCELLED_REFUND')
+    mutationFn: async ({ id, approveQc }: { id: number; orderName?: string; approveQc?: boolean }) => {
       return (await api.post(`/api/returns/${id}/refund`, { approveQc })).data
     },
     onSuccess: async (data) => {
+      setRefundConfirmTarget(null)
       if (data.moneyMoved === false) {
         toast.toast('error', 'Shopify recorded the refund, but this order has no online payment (COD). Pay the customer by UPI or bank transfer.')
       } else {
@@ -148,7 +189,6 @@ export function Returns() {
       await invalidate()
     },
     onError: (error) => {
-      if (error instanceof Error && error.message === 'USER_CANCELLED_REFUND') return
       toast.toast('error', apiError(error))
     },
   })
@@ -174,97 +214,152 @@ export function Returns() {
   const returnsList = query.data ?? []
 
   const counts = useMemo(() => {
-    const c = { IN_TRANSIT: 0, RECEIVED: 0, ISSUE: 0, codPending: 0, pickupIssues: 0 }
+    const c = { IN_TRANSIT: 0, RECEIVED: 0, ISSUE: 0, codPending: 0, pickupIssues: 0, awaitingDecision: 0 }
     for (const r of returnsList) {
       const seg = returnSegment(r)
       if (seg) c[seg] += 1
       if (isCodRefundPending(r)) c.codPending += 1
-      if (seg === 'IN_TRANSIT' && r.pickupAction?.issue) c.pickupIssues += 1
+      if (isPickupIssueReturn(r)) c.pickupIssues += 1
+      if (isAwaitingIssueDecision(r)) c.awaitingDecision += 1
     }
     return c
   }, [returnsList])
 
-  const filtered = useMemo(() => {
-    let items = returnsList.filter((r) => returnSegment(r) === segment)
-    if (segment === 'RECEIVED' && codOnly) items = items.filter(isCodRefundPending)
-    // Pickup issues first, so they are not missed in a long in-transit list.
-    if (segment === 'IN_TRANSIT') items = [...items].sort((a, b) => Number(Boolean(b.pickupAction?.issue)) - Number(Boolean(a.pickupAction?.issue)))
+  const filtered = useMemo(
+    () =>
+      filterAndSortReturns(returnsList, {
+        segment,
+        quickFilter,
+        search,
+        sort: sortMode,
+      }),
+    [returnsList, segment, quickFilter, search, sortMode]
+  )
 
-    if (!search.trim()) return items
-    const q = search.trim().toLowerCase()
-    return items.filter((item) =>
-      [
-        item.order?.shopifyOrderName,
-        item.returnWaybillNumber,
-        item.returnReason,
-        item.order?.customerName,
-        item.refundRrn,
-        item.refundArn,
-        item.shopifyRefundId,
-        item.refundSource,
-        ...(item.reverseShipmentHistory || []).map((h) => h.waybill),
-      ].some((v) => (v || '').toLowerCase().includes(q))
-    )
-  }, [returnsList, segment, codOnly, search])
+  const paged = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
+  const pageTokens = useMemo(() => buildPageTokens(paged.page, paged.totalPages), [paged.page, paged.totalPages])
+
+  // Keep page state & URL clamped when filtered list shrinks after a mutation.
+  useEffect(() => {
+    if (!query.isLoading && paged.page !== page) {
+      setPage(paged.page)
+      updateUrl(segment, paged.page)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.isLoading, paged.page, page, segment])
+
+  const changePage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(nextPage, paged.totalPages))
+    setPage(clamped)
+    updateUrl(segment, clamped)
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    queuePanelRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+  }
+
+  const changePageSize = (nextSize: number) => {
+    setPageSize(nextSize)
+    setPage(1)
+    updateUrl(segment, 1)
+  }
+
+  const handleSearchChange = (value: string) => {
+    setSearch(value)
+    setPage(1)
+    updateUrl(segment, 1)
+  }
+
+  const handleQuickFilterChange = (nextFilter: ReturnQuickFilter) => {
+    setQuickFilter(nextFilter)
+    setPage(1)
+    updateUrl(segment, 1)
+  }
+
+  const handleSortChange = (nextSort: ReturnSortMode) => {
+    setSortMode(nextSort)
+    setPage(1)
+    updateUrl(segment, 1)
+  }
 
   return (
     <div className="returns-workspace">
       <PageIntro
-        eyebrow="Reverse Logistics & Settlements"
+        eyebrow="Reverse logistics & settlements"
         title="Returns & Refunds"
-        description="Warehouse barcode intake, QC inspection, courier tracking, COD manual payout verification, and single-refund settlements."
+        description="Scan incoming parcels, resolve failed pickups, and settle prepaid or COD refunds."
+        action={
+          <Button
+            className="button-secondary"
+            loading={syncRrn.isPending}
+            onClick={() => syncRrn.mutate()}
+            title="Fetch latest Refund RRN, ARN and refund sources from Shopify"
+          >
+            <Icon name="refresh" size={14} />
+            Sync RRN Details
+          </Button>
+        }
       />
 
-      {/* ─── Three segments ──────────────────────────────────── */}
-      <div className="returns-metrics-grid returns-segments">
-        {SEGMENTS.map((seg) => (
-          <button
-            type="button"
-            key={seg.key}
-            className={`returns-metric-card ${seg.key === 'ISSUE' ? 'highlight-amber' : ''} ${segment === seg.key ? 'active' : ''}`}
-            onClick={() => selectSegment(seg.key)}
-            aria-pressed={segment === seg.key}
-            title={seg.hint}
-          >
-            <div className="returns-metric-label">
-              <span>{seg.label}</span>
-              <Icon name={seg.icon} size={14} />
-            </div>
-            <strong className="returns-metric-value">{counts[seg.key]}</strong>
-            <span className="returns-segment-hint">
-              {seg.key === 'IN_TRANSIT' && counts.pickupIssues > 0
-                ? `${counts.pickupIssues} with pickup issue`
-                : seg.key === 'RECEIVED' && counts.codPending > 0
-                  ? `${counts.codPending} COD refund pending`
-                  : seg.hint}
-            </span>
-          </button>
-        ))}
+      {/* ─── Three Segments ─────────────────────────────────── */}
+      <div className="returns-metrics-grid returns-segments" role="group" aria-label="Return queue segments">
+        {SEGMENTS.map((seg) => {
+          const isActive = segment === seg.key
+          const subText =
+            seg.key === 'IN_TRANSIT' && counts.pickupIssues > 0
+              ? `${counts.pickupIssues} with pickup issue`
+              : seg.key === 'RECEIVED' && counts.codPending > 0
+                ? `${counts.codPending} COD refund pending`
+                : seg.key === 'ISSUE' && counts.awaitingDecision > 0
+                  ? `${counts.awaitingDecision} awaiting decision`
+                  : seg.hint
+          const hintTone =
+            seg.key === 'IN_TRANSIT' && counts.pickupIssues > 0
+              ? 'is-danger'
+              : (seg.key === 'RECEIVED' && counts.codPending > 0) || (seg.key === 'ISSUE' && counts.awaitingDecision > 0)
+                ? 'is-attention'
+                : ''
+
+          return (
+            <button
+              type="button"
+              key={seg.key}
+              className={`returns-metric-card ${isActive ? 'active' : ''}`}
+              onClick={() => selectSegment(seg.key)}
+              aria-pressed={isActive}
+              title={seg.hint}
+            >
+              <div className="returns-metric-label">
+                <span className="returns-metric-title-wrap">
+                  <span className={`returns-segment-dot ${seg.dotClass}`} aria-hidden="true" />
+                  <span>{seg.label}</span>
+                </span>
+                <Icon name={seg.icon} size={15} />
+              </div>
+              <div className="returns-metric-value-row">
+                <strong className="returns-metric-value">{counts[seg.key]}</strong>
+              </div>
+              <span className={`returns-segment-hint ${hintTone}`}>{subText}</span>
+            </button>
+          )
+        })}
       </div>
 
-      {/* ─── Warehouse Scan Box ──────────────────────────────── */}
-      <div className="scan-panel-card">
+      {/* ─── Warehouse Barcode Intake ───────────────────────── */}
+      <section className="scan-panel-card" aria-label="Scan return package">
         <div className="scan-header-section">
-          <div className="scan-icon-bubble">
-            <Icon name="package" size={22} />
+          <div className="scan-icon-bubble" aria-hidden="true">
+            <Icon name="package" size={18} />
           </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--muted)', letterSpacing: '0.04em' }}>
-              Warehouse Intake
-            </div>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--ink)' }}>
-              Scan Return Package
-            </div>
-            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-              Scan barcode gun (Enter triggers submit) · Records QC arrival
-            </div>
+            <h2 className="scan-heading-title">Scan return package</h2>
+            <p className="scan-heading-sub">Barcode gun Enter triggers submit · Records QC arrival and triggers eligible refunds</p>
           </div>
         </div>
 
         <div className="scan-form-row">
           <div className="scan-input-waybill">
-            <FormField label="Return Waybill">
+            <FormField label="Return waybill">
               <input
+                ref={waybillInputRef}
                 value={waybill}
                 onChange={(event) => setWaybill(event.target.value)}
                 onKeyDown={(event) => {
@@ -274,12 +369,11 @@ export function Returns() {
                   }
                 }}
                 placeholder="Scan or enter waybill (press Enter)"
-                autoFocus
               />
             </FormField>
           </div>
           <div className="scan-select-outcome">
-            <FormField label="QC Outcome">
+            <FormField label="QC outcome">
               <select value={qcStatus} onChange={(event) => setQcStatus(event.target.value as typeof qcStatus)}>
                 <option value="APPROVED">Approved (Pass)</option>
                 <option value="PARTIAL">Partial (Minor issue)</option>
@@ -288,7 +382,7 @@ export function Returns() {
             </FormField>
           </div>
           <div className="scan-input-remark">
-            <FormField label="QC Remark (optional)">
+            <FormField label="QC remark (optional)">
               <input
                 value={remark}
                 onChange={(event) => setRemark(event.target.value)}
@@ -304,8 +398,7 @@ export function Returns() {
           </div>
           <div>
             <Button
-              className="button-primary"
-              style={{ minHeight: '44px', padding: '0 18px', fontWeight: 650 }}
+              className="button-primary scan-submit-btn"
               loading={scan.isPending}
               onClick={() => scan.mutate()}
             >
@@ -314,398 +407,531 @@ export function Returns() {
             </Button>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* ─── Returns Table & Filter Bar ────────────────────────── */}
-      <Panel className="table-panel">
-        <PanelHeading
-          eyebrow="Reverse logistics queue"
-          title={`Returns Queue (${filtered.length})`}
-          action={
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <div className="search-field" style={{ width: '220px', maxWidth: '100%', height: '36px' }}>
-                <Icon name="search" size={14} />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search order, waybill, customer…"
-                  aria-label="Search returns by order, waybill, or customer"
-                />
-                {search && (
-                  <button
-                    type="button"
-                    className="search-clear-btn"
-                    onClick={() => setSearch('')}
-                    aria-label="Clear search"
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                )}
+      {/* ─── Returns Queue & Pagination ─────────────────────── */}
+      <div ref={queuePanelRef}>
+        <Panel className="table-panel returns-queue-panel">
+          <PanelHeading
+            eyebrow="Reverse logistics queue"
+            title={`Returns Queue (${filtered.length})`}
+            action={
+              <div className="returns-toolbar-controls">
+                <div className="search-field returns-search-field">
+                  <Icon name="search" size={14} />
+                  <input
+                    value={search}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    placeholder="Search order, waybill, customer…"
+                    aria-label="Search returns by order, waybill, or customer"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      onClick={() => handleSearchChange('')}
+                      aria-label="Clear search"
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  className="returns-sort-select"
+                  value={sortMode}
+                  onChange={(e) => handleSortChange(e.target.value as ReturnSortMode)}
+                  aria-label="Sort returns"
+                >
+                  <option value="DEFAULT">Priority / newest first</option>
+                  <option value="NEWEST">Newest first</option>
+                  <option value="OLDEST">Oldest first</option>
+                  <option value="AMOUNT_DESC">Amount: high to low</option>
+                  <option value="AMOUNT_ASC">Amount: low to high</option>
+                </select>
+              </div>
+            }
+          />
+
+          {segment === 'IN_TRANSIT' && counts.pickupIssues > 0 && (
+            <div className="returns-filter-nav" role="group" aria-label="In-transit quick filters">
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'ALL' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'ALL'}
+                onClick={() => handleQuickFilterChange('ALL')}
+              >
+                All in transit
+                <span className="returns-tab-count">{counts.IN_TRANSIT}</span>
+              </button>
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'PICKUP_ISSUE' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'PICKUP_ISSUE'}
+                onClick={() => handleQuickFilterChange('PICKUP_ISSUE')}
+              >
+                Pickup issues
+                <span className="returns-tab-count is-warning">{counts.pickupIssues}</span>
+              </button>
+            </div>
+          )}
+
+          {segment === 'RECEIVED' && (
+            <div className="returns-filter-nav" role="group" aria-label="Received quick filters">
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'ALL' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'ALL'}
+                onClick={() => handleQuickFilterChange('ALL')}
+              >
+                All received
+                <span className="returns-tab-count">{counts.RECEIVED}</span>
+              </button>
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'COD_PENDING' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'COD_PENDING'}
+                onClick={() => handleQuickFilterChange('COD_PENDING')}
+              >
+                COD refund pending
+                <span className="returns-tab-count is-warning">{counts.codPending}</span>
+              </button>
+            </div>
+          )}
+
+          {segment === 'ISSUE' && counts.ISSUE > 0 && (
+            <div className="returns-filter-nav" role="group" aria-label="Issue quick filters">
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'ALL' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'ALL'}
+                onClick={() => handleQuickFilterChange('ALL')}
+              >
+                All with issue
+                <span className="returns-tab-count">{counts.ISSUE}</span>
+              </button>
+              <button
+                type="button"
+                className={`returns-tab-btn ${quickFilter === 'AWAITING_DECISION' ? 'active' : ''}`}
+                aria-pressed={quickFilter === 'AWAITING_DECISION'}
+                onClick={() => handleQuickFilterChange('AWAITING_DECISION')}
+              >
+                Awaiting decision
+                <span className="returns-tab-count is-warning">{counts.awaitingDecision}</span>
+              </button>
+            </div>
+          )}
+
+          {query.isError && <ErrorBox message={apiError(query.error)} />}
+          {query.isLoading ? (
+            <LoadingState label="Loading returns queue…" />
+          ) : paged.items.length ? (
+            <>
+              <div className="table-wrap">
+                <table className="data-table returns-table">
+                  <thead>
+                    <tr>
+                      <th>Order &amp; customer</th>
+                      <th>Return tracking</th>
+                      <th>Reason &amp; notes</th>
+                      <th>Status &amp; QC</th>
+                      <th>Refund</th>
+                      <th className="num">Amount</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paged.items.map((item) => {
+                      const isCod = isCodReturn(item)
+                      const isRefunded = isReturnRefundSettled(item)
+                      const seg = returnSegment(item)
+                      const ownerRefund = item.issueDecision === 'FULL_REFUND' || item.issueDecision === 'PARTIAL_REFUND'
+                      const qcInfo = qcSummaryLabel(item)
+
+                      return (
+                        <tr key={item.id}>
+                          <td data-label="Order & customer">
+                            <div className="returns-order-head">
+                              <Link className="order-link" to={`/orders/${item.orderId}`}>
+                                {item.order?.shopifyOrderName ?? `Order #${item.orderId}`}
+                              </Link>
+                              {item.isExchange && <span className="badge-pill badge-exchange">Exchange</span>}
+                              <span className={`badge-pill ${isCod ? 'badge-cod' : 'badge-prepaid'}`}>
+                                {isCod ? 'COD' : 'Prepaid'}
+                              </span>
+                            </div>
+                            <span className="returns-subline">{item.order?.customerName ?? 'Customer'}</span>
+                            <span className="returns-subline tabular-nums">{formatDate(item.createdAt)}</span>
+                            {item.portalLink && (seg === 'IN_TRANSIT' || isCod) && !isRefunded && (
+                              <button type="button" className="link-button" onClick={() => copyLink(item.portalLink!)}>
+                                Copy customer link
+                              </button>
+                            )}
+                          </td>
+
+                          <td data-label="Return tracking">
+                            {item.returnWaybillNumber ? (
+                              <button
+                                type="button"
+                                className="waybill-chip returns-mono-chip"
+                                onClick={() => copyWaybill(item.returnWaybillNumber || '')}
+                                title="Click to copy waybill"
+                                aria-label={`Copy waybill ${item.returnWaybillNumber}`}
+                              >
+                                <span>{item.returnWaybillNumber}</span>
+                                <Icon name="copy" size={12} />
+                              </button>
+                            ) : (
+                              <span className="returns-subline">Waybill pending</span>
+                            )}
+                            <span className="returns-subline">
+                              {item.carrier || 'Courier'}
+                              {item.pickupAutomatic ? ' · Auto carrier pickup' : ''}
+                            </span>
+                            {seg === 'IN_TRANSIT' && item.pickupAction?.issue ? (
+                              <span className="badge-pill badge-pickup-issue" title={item.pickupAction.issue} style={{ marginTop: '5px' }}>
+                                <Icon name="alert" size={12} />
+                                Pickup Issue
+                              </span>
+                            ) : null}
+                            {item.trackingStatus ? (
+                              <span className="returns-subline">
+                                {item.trackingStatus}
+                                {item.trackingLocation ? ` · ${item.trackingLocation}` : ''}
+                              </span>
+                            ) : null}
+                            {item.trackingUpdatedAt ? (
+                              <span className="returns-subline tabular-nums">Updated {formatDate(item.trackingUpdatedAt)}</span>
+                            ) : null}
+                            {item.forwardWaybill ? (
+                              <div className="awb-forward-chip" title="Original forward AWB">
+                                <Icon name="package" size={12} />
+                                <span>Fwd {item.forwardWaybill}</span>
+                              </div>
+                            ) : null}
+                          </td>
+
+                          <td data-label="Reason & notes">
+                            <span className="returns-reason-title">{item.returnReason}</span>
+                            {item.qcRemark && <span className="returns-subline">QC Note: {item.qcRemark}</span>}
+                            {item.pickupAction?.issue && seg === 'IN_TRANSIT' && (
+                              <span className="returns-subline is-danger">{item.pickupAction.issue}</span>
+                            )}
+                            {item.pickupCustomerResponse && seg === 'IN_TRANSIT' && (
+                              <span className="badge-pill badge-customer-reply" title={customerReplyText(item.pickupCustomerResponse)}>
+                                Customer: {customerReplyText(item.pickupCustomerResponse)}
+                              </span>
+                            )}
+                            {item.issueDecision && (
+                              <span className="returns-subline">
+                                Owner: <strong>{DECISION_LABEL[item.issueDecision]}</strong>
+                                {item.issueReason ? ` · ${item.issueReason}` : ''}
+                              </span>
+                            )}
+                          </td>
+
+                          <td data-label="Status & QC">
+                            <div className="returns-status-stack">
+                              <StatusBadge status={item.returnStatus} />
+                              <span className={`returns-qc-line ${qcInfo.toneClass}`}>{qcInfo.text}</span>
+                            </div>
+                          </td>
+
+                          <td data-label="Refund">
+                            {item.isExchange ? (
+                              <span className="badge-pill badge-exchange">Size Replacement (No Cash Refund)</span>
+                            ) : isRefunded ? (
+                              <div className="returns-status-stack">
+                                <span
+                                  className={`badge-pill ${
+                                    item.refundGatewayStatus === 'FAILED'
+                                      ? 'badge-refund-danger'
+                                      : item.refundGatewayStatus === 'INITIATED'
+                                        ? 'badge-refund-due'
+                                        : 'badge-settled'
+                                  }`}
+                                >
+                                  {item.refundGatewayStatus === 'SETTLED'
+                                    ? '✓ Settled'
+                                    : item.refundGatewayStatus === 'CREDITED'
+                                      ? '✓ Credited'
+                                      : item.refundGatewayStatus === 'MANUAL_RECORDED'
+                                        ? '✓ Manual COD'
+                                        : item.refundGatewayStatus === 'FAILED'
+                                          ? '✕ Failed'
+                                          : item.refundGatewayStatus === 'INITIATED'
+                                            ? '⏳ Initiated'
+                                            : item.refundRrn
+                                              ? '✓ Credited'
+                                              : '✓ Refunded'}
+                                </span>
+                                {item.refundRrn && (
+                                  <button
+                                    type="button"
+                                    className="waybill-chip returns-mono-chip returns-ref-chip"
+                                    onClick={() => copyWaybill(item.refundRrn || '')}
+                                    title="Click to copy Refund RRN"
+                                    aria-label={`Copy RRN ${item.refundRrn}`}
+                                  >
+                                    <span>RRN: {item.refundRrn}</span>
+                                    <Icon name="copy" size={11} />
+                                  </button>
+                                )}
+                                {!item.refundRrn && item.refundArn && (
+                                  <button
+                                    type="button"
+                                    className="waybill-chip returns-mono-chip returns-ref-chip"
+                                    onClick={() => copyWaybill(item.refundArn || '')}
+                                    title="Click to copy Gateway Refund ARN"
+                                    aria-label={`Copy ARN ${item.refundArn}`}
+                                  >
+                                    <span>ARN: {item.refundArn}</span>
+                                    <Icon name="copy" size={11} />
+                                  </button>
+                                )}
+                                {item.refundSource && <span className="returns-subline">{item.refundSource}</span>}
+                              </div>
+                            ) : seg === 'ISSUE' ? (
+                              <span className="badge-pill badge-refund-due">
+                                {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
+                              </span>
+                            ) : isCod && item.refundDetails && !item.refundDetails.purgedAt ? (
+                              <span className="badge-pill badge-refund-due" title={item.refundDetails.masked}>
+                                {item.refundDetails.method === 'UPI' ? 'UPI' : 'Bank'} details shared
+                              </span>
+                            ) : isCod &&
+                              (item.qcStatus === 'APPROVED' ||
+                                item.qcStatus === 'PARTIAL' ||
+                                item.returnStatus === 'QC_PENDING' ||
+                                item.trackingStatus === 'DTO' ||
+                                Boolean(item.receivedAt)) ? (
+                              <span className="badge-pill badge-refund-due">Manual Refund Due</span>
+                            ) : !isCod &&
+                              (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&
+                              Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
+                              <span className="badge-pill badge-refund-danger">Refund Pending Push</span>
+                            ) : (
+                              <StatusBadge status={item.refundStatus} />
+                            )}
+                          </td>
+
+                          <td className="returns-amount-cell" data-label="Amount">
+                            <strong>{formatMoney(item.refundAmount)}</strong>
+                          </td>
+
+                          <td className="returns-actions-cell" data-label="Actions">
+                            {seg === 'IN_TRANSIT' && !isRefunded ? (
+                              <div className="returns-actions-group">
+                                <span title={item.pickupAction?.reraise.enabled ? 'Cancel this pickup and book a new one' : item.pickupAction?.reraise.reason}>
+                                  <Button
+                                    className="button-small button-secondary"
+                                    disabled={!item.pickupAction?.reraise.enabled}
+                                    onClick={() => setPickupTarget({ item, mode: 'reraise' })}
+                                  >
+                                    <Icon name="refresh" size={12} />
+                                    Cancel & Re-raise
+                                  </Button>
+                                </span>
+                                <span title={item.pickupAction?.reschedule.enabled ? 'Ask the courier to attempt the pickup again' : item.pickupAction?.reschedule.reason}>
+                                  <Button
+                                    className="button-small button-secondary"
+                                    disabled={!item.pickupAction?.reschedule.enabled}
+                                    onClick={() => setPickupTarget({ item, mode: 'reschedule' })}
+                                  >
+                                    <Icon name="clock" size={12} />
+                                    Reschedule
+                                  </Button>
+                                </span>
+                              </div>
+                            ) : seg === 'ISSUE' && !isRefunded ? (
+                              item.issueDecision === 'REJECT' ? (
+                                <span className="returns-state-note is-danger">Return rejected</span>
+                              ) : ownerRefund && isCod ? (
+                                <Button
+                                  className="button-small button-primary returns-btn-warning"
+                                  onClick={() => openCodRefund(item)}
+                                >
+                                  <Icon name="dollar" size={12} />
+                                  Record COD Refund
+                                </Button>
+                              ) : ownerRefund ? (
+                                <Button
+                                  className="button-small button-secondary"
+                                  loading={refund.isPending && refund.variables?.id === item.id}
+                                  disabled={refund.isPending}
+                                  onClick={() =>
+                                    setRefundConfirmTarget({
+                                      id: item.id,
+                                      orderName: item.order?.shopifyOrderName,
+                                      amount: suggestedRefundAmount(item),
+                                    })
+                                  }
+                                  title={item.errorMessage || 'Retry the owner-approved refund'}
+                                >
+                                  <Icon name="dollar" size={12} />
+                                  Retry Refund
+                                </Button>
+                              ) : (
+                                <Button className="button-small button-primary" onClick={() => setIssueTarget(item)}>
+                                  <Icon name="alert" size={12} />
+                                  {item.issueDecision === 'HOLD' ? 'On hold · Decide' : 'Decide'}
+                                </Button>
+                              )
+                            ) : item.isExchange ? (
+                              <span className="returns-state-note is-info">Size Replacement</span>
+                            ) : isRefunded ? (
+                              <span className="returns-state-note is-success">Settled</span>
+                            ) : isCod ? (
+                              item.qcStatus === 'APPROVED' ||
+                              item.qcStatus === 'PARTIAL' ||
+                              Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
+                                <Button
+                                  className="button-small button-primary returns-btn-warning"
+                                  onClick={() => openCodRefund(item)}
+                                >
+                                  <Icon name="dollar" size={12} />
+                                  Record COD Refund
+                                </Button>
+                              ) : (
+                                <span className="returns-state-note">In Transit</span>
+                              )
+                            ) : (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&
+                              (item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL') ? (
+                              <Button
+                                className="button-small button-secondary returns-btn-danger-outline"
+                                loading={refund.isPending && refund.variables?.id === item.id}
+                                onClick={() =>
+                                  setRefundConfirmTarget({
+                                    id: item.id,
+                                    orderName: item.order?.shopifyOrderName,
+                                    amount: suggestedRefundAmount(item),
+                                  })
+                                }
+                                disabled={refund.isPending}
+                              >
+                                <Icon name="dollar" size={12} />
+                                Shopify Auto-Refund
+                              </Button>
+                            ) : (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&
+                              Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
+                              <Button
+                                className="button-small button-primary returns-btn-success"
+                                loading={refund.isPending && refund.variables?.id === item.id}
+                                onClick={() =>
+                                  setRefundConfirmTarget({
+                                    id: item.id,
+                                    orderName: item.order?.shopifyOrderName,
+                                    approveQc: true,
+                                    amount: suggestedRefundAmount(item),
+                                  })
+                                }
+                                disabled={refund.isPending}
+                                title="Package received at warehouse: approve QC and push refund to Shopify"
+                              >
+                                <Icon name="check" size={12} />
+                                Approve QC &amp; Refund
+                              </Button>
+                            ) : (
+                              <span className="returns-state-note">QC Required</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
 
-              <Button
-                className="button-secondary button-small"
-                loading={syncRrn.isPending}
-                onClick={() => syncRrn.mutate()}
-                title="Fetch latest Refund RRN, ARN and refund sources from Shopify"
-                style={{ height: '36px' }}
-              >
-                <Icon name="refresh" size={13} />
-                Sync RRN Details
-              </Button>
-            </div>
-          }
-        />
+              <div className="returns-pagination-bar">
+                <span className="returns-pagination-info">
+                  Showing <strong>{paged.start}–{paged.end}</strong> of <strong>{paged.total}</strong> {paged.total === 1 ? 'return' : 'returns'}
+                </span>
 
-        {segment === 'RECEIVED' && (
-          <div className="returns-filter-nav">
-            <button type="button" className={`returns-tab-btn ${!codOnly ? 'active' : ''}`} onClick={() => setCodOnly(false)}>
-              All received
-              <span className="returns-tab-count">{counts.RECEIVED}</span>
-            </button>
-            <button type="button" className={`returns-tab-btn ${codOnly ? 'active' : ''}`} onClick={() => setCodOnly(true)}>
-              COD refund pending
-              <span className="returns-tab-count" style={{ background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>
-                {counts.codPending}
-              </span>
-            </button>
-          </div>
-        )}
+                <div className="returns-pagination-controls">
+                  <div className="returns-page-size-wrap">
+                    <span className="returns-page-size-label">Rows</span>
+                    <div className="returns-page-size-group" role="group" aria-label="Rows per page">
+                      {RETURN_PAGE_SIZES.map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          className={`returns-page-btn ${pageSize === size ? 'is-active' : ''}`}
+                          aria-pressed={pageSize === size}
+                          onClick={() => changePageSize(size)}
+                        >
+                          {size === 0 ? 'All' : size}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-        {query.isError && <ErrorBox message={apiError(query.error)} />}
-        {query.isLoading ? (
-          <LoadingState label="Loading returns queue…" />
-        ) : filtered.length ? (
-          <div className="table-wrap">
-            <table className="data-table returns-table">
-              <thead>
-                <tr>
-                  <th>Order & Customer</th>
-                  <th>Return Tracking</th>
-                  <th>Reason & Remark</th>
-                  <th>Return Status</th>
-                  <th>QC</th>
-                  <th>Refund Status</th>
-                  <th className="num">Amount</th>
-                  <th>Created</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((item) => {
-                  const isCod = isCodReturn(item)
-                  const isRefunded = isReturnRefundSettled(item)
-                  const seg = returnSegment(item)
-                  const ownerRefund = item.issueDecision === 'FULL_REFUND' || item.issueDecision === 'PARTIAL_REFUND'
-                  return (
-                    <tr key={item.id}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <Link className="order-link" to={`/orders/${item.orderId}`}>
-                            {item.order?.shopifyOrderName ?? `Order #${item.orderId}`}
-                          </Link>
-                          {item.isExchange && (
-                            <span className="badge-pill badge-exchange">
-                              Exchange
-                            </span>
-                          )}
-                          <span className={`badge-pill ${isCod ? 'badge-cod' : 'badge-prepaid'}`}>
-                            {isCod ? 'COD' : 'Prepaid'}
+                  {pageSize > 0 && paged.totalPages > 1 && (
+                    <nav className="returns-page-nav" aria-label="Returns pagination">
+                      <button
+                        type="button"
+                        className="returns-page-btn"
+                        disabled={paged.page <= 1}
+                        onClick={() => changePage(paged.page - 1)}
+                        aria-label="Previous page"
+                      >
+                        Prev
+                      </button>
+                      {pageTokens.map((token, idx) =>
+                        token === 'ellipsis' ? (
+                          <span key={`ellipsis-${idx}`} className="returns-page-ellipsis" aria-hidden="true">
+                            …
                           </span>
-                        </div>
-                        <span className="cell-muted" style={{ display: 'block', marginTop: '3px' }}>
-                          {item.order?.customerName ?? 'Customer'}
-                        </span>
-                        {item.portalLink && (seg === 'IN_TRANSIT' || isCod) && !isRefunded && (
-                          <button type="button" className="link-button" style={{ fontSize: '12px', marginTop: '2px' }} onClick={() => copyLink(item.portalLink!)}>
-                            Copy customer link
+                        ) : (
+                          <button
+                            key={token}
+                            type="button"
+                            className={`returns-page-btn ${paged.page === token ? 'is-active' : ''}`}
+                            aria-current={paged.page === token ? 'page' : undefined}
+                            aria-label={`Page ${token}`}
+                            onClick={() => changePage(token)}
+                          >
+                            {token}
                           </button>
-                        )}
-                      </td>
-                      <td>
-                        {item.returnWaybillNumber ? (
-                          <div
-                            className="waybill-chip"
-                            onClick={() => copyWaybill(item.returnWaybillNumber || '')}
-                            title="Click to copy waybill"
-                          >
-                            <span>{item.returnWaybillNumber}</span>
-                            <Icon name="copy" size={11} />
-                          </div>
-                        ) : (
-                          <span className="cell-muted">Waybill pending</span>
-                        )}
-                        <span className="cell-muted" style={{ display: 'block', fontSize: '12px', marginTop: '2px' }}>
-                          {item.carrier || 'Courier'}
-                          {item.pickupAutomatic ? ' · Auto carrier pickup' : ''}
-                        </span>
-                        {seg === 'IN_TRANSIT' && item.pickupAction?.issue ? (
-                          <span className="badge-pill badge-pickup-issue" title={item.pickupAction.issue} style={{ marginTop: '4px' }}>
-                            <Icon name="alert" size={11} />
-                            Pickup Issue
-                          </span>
-                        ) : null}
-                        {item.trackingStatus ? (
-                          <span className="cell-muted" style={{ display: 'block', fontSize: '12px' }}>
-                            {item.trackingStatus}
-                            {item.trackingLocation ? ` · ${item.trackingLocation}` : ''}
-                          </span>
-                        ) : null}
-                        {item.trackingUpdatedAt ? (
-                          <span className="cell-muted" style={{ display: 'block', fontSize: '11.5px' }}>
-                            Updated {formatDate(item.trackingUpdatedAt)}
-                          </span>
-                        ) : null}
-                        {item.forwardWaybill ? (
-                          <div className="awb-forward-chip" title="Original forward AWB">
-                            <Icon name="package" size={10} />
-                            <span>Fwd {item.forwardWaybill}</span>
-                          </div>
-                        ) : null}
-                      </td>
-                      <td>
-                        <span className="reason-cell" style={{ fontWeight: 650, color: 'var(--ink)' }}>
-                          {item.returnReason}
-                        </span>
-                        {item.qcRemark && (
-                          <span className="cell-muted" style={{ display: 'block', color: 'var(--muted)', marginTop: '2px', fontSize: '12px' }}>
-                            QC Note: {item.qcRemark}
-                          </span>
-                        )}
-                        {item.pickupAction?.issue && seg === 'IN_TRANSIT' && (
-                          <span className="cell-muted" style={{ display: 'block', color: 'var(--tone-danger-fg)', marginTop: '2px', fontSize: '12px' }}>
-                            {item.pickupAction.issue}
-                          </span>
-                        )}
-                        {item.pickupCustomerResponse && seg === 'IN_TRANSIT' && (
-                          <span className="badge-pill badge-customer-reply" style={{ marginTop: '4px', whiteSpace: 'normal' }} title={customerReplyText(item.pickupCustomerResponse)}>
-                            Customer: {customerReplyText(item.pickupCustomerResponse)}
-                          </span>
-                        )}
-                        {item.issueDecision && (
-                          <span className="cell-muted" style={{ display: 'block', marginTop: '2px', fontSize: '12px' }}>
-                            Owner: <strong>{DECISION_LABEL[item.issueDecision]}</strong>
-                            {item.issueReason ? ` · ${item.issueReason}` : ''}
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <StatusBadge status={item.returnStatus} />
-                      </td>
-                      <td>
-                        {item.qcStatus ? (
-                          <StatusBadge status={item.qcStatus} />
-                        ) : (
-                          <span className="cell-muted">Pending QC</span>
-                        )}
-                      </td>
-                      <td>
-                        {item.isExchange ? (
-                          <span className="badge-pill badge-exchange">Size Replacement (No Cash Refund)</span>
-                        ) : isRefunded ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                            <span
-                              className="badge-pill badge-settled"
-                              style={
-                                item.refundGatewayStatus === 'FAILED'
-                                  ? { background: 'var(--tone-danger-bg)', color: 'var(--tone-danger-fg)' }
-                                  : item.refundGatewayStatus === 'INITIATED'
-                                    ? { background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }
-                                    : undefined
-                              }
-                            >
-                              {item.refundGatewayStatus === 'SETTLED'
-                                ? '✓ Settled'
-                                : item.refundGatewayStatus === 'CREDITED'
-                                  ? '✓ Credited'
-                                  : item.refundGatewayStatus === 'MANUAL_RECORDED'
-                                    ? '✓ Manual COD'
-                                    : item.refundGatewayStatus === 'FAILED'
-                                      ? '✕ Failed'
-                                      : item.refundGatewayStatus === 'INITIATED'
-                                        ? '⏳ Initiated'
-                                        : item.refundRrn
-                                          ? '✓ Credited'
-                                          : '✓ Refunded'}
-                            </span>
-                            {item.refundRrn && (
-                              <span
-                                className="waybill-chip"
-                                onClick={() => copyWaybill(item.refundRrn || '')}
-                                title="Click to copy Refund RRN"
-                                style={{ fontSize: '11px', padding: '1px 6px' }}
-                              >
-                                <span>RRN: {item.refundRrn}</span>
-                                <Icon name="copy" size={10} />
-                              </span>
-                            )}
-                            {!item.refundRrn && item.refundArn && (
-                              <span
-                                className="waybill-chip"
-                                onClick={() => copyWaybill(item.refundArn || '')}
-                                title="Click to copy Gateway Refund ARN"
-                                style={{ fontSize: '11px', padding: '1px 6px' }}
-                              >
-                                <span>ARN: {item.refundArn}</span>
-                                <Icon name="copy" size={10} />
-                              </span>
-                            )}
-                            {item.refundSource && (
-                              <span className="cell-muted" style={{ fontSize: '11.5px' }}>
-                                {item.refundSource}
-                              </span>
-                            )}
-                          </div>
-                        ) : seg === 'ISSUE' ? (
-                          <span className="badge-pill badge-refund-due">
-                            {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
-                          </span>
-                        ) : isCod && item.refundDetails && !item.refundDetails.purgedAt ? (
-                          <span className="badge-pill badge-refund-due" title={item.refundDetails.masked}>
-                            {item.refundDetails.method === 'UPI' ? 'UPI' : 'Bank'} details shared
-                          </span>
-                        ) : isCod && (item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO' || Boolean(item.receivedAt)) ? (
-                          <span className="badge-pill badge-refund-due">Manual Refund Due</span>
-                        ) : !isCod && (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') && Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
-                          <span className="badge-pill" style={{ background: 'var(--tone-danger-bg)', color: 'var(--tone-danger-fg)', fontWeight: 650 }}>Refund Pending Push</span>
-                        ) : (
-                          <StatusBadge status={item.refundStatus} />
-                        )}
-                      </td>
-                      <td className="amount-cell">
-                        <strong>{formatMoney(item.refundAmount)}</strong>
-                      </td>
-                      <td style={{ fontSize: '12px', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                        {formatDate(item.createdAt)}
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {seg === 'IN_TRANSIT' && !isRefunded ? (
-                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                            <span title={item.pickupAction?.reraise.enabled ? 'Cancel this pickup and book a new one' : item.pickupAction?.reraise.reason}>
-                              <Button
-                                className="button-small button-secondary"
-                                disabled={!item.pickupAction?.reraise.enabled}
-                                onClick={() => setPickupTarget({ item, mode: 'reraise' })}
-                              >
-                                <Icon name="refresh" size={12} />
-                                Cancel & Re-raise
-                              </Button>
-                            </span>
-                            <span title={item.pickupAction?.reschedule.enabled ? 'Ask the courier to attempt the pickup again' : item.pickupAction?.reschedule.reason}>
-                              <Button
-                                className="button-small button-secondary"
-                                disabled={!item.pickupAction?.reschedule.enabled}
-                                onClick={() => setPickupTarget({ item, mode: 'reschedule' })}
-                              >
-                                <Icon name="clock" size={12} />
-                                Reschedule
-                              </Button>
-                            </span>
-                          </div>
-                        ) : seg === 'ISSUE' && !isRefunded ? (
-                          item.issueDecision === 'REJECT' ? (
-                            <span style={{ fontSize: '12px', color: 'var(--tone-danger-fg)', fontWeight: 650 }}>Return rejected</span>
-                          ) : ownerRefund && isCod ? (
-                            <Button
-                              className="button-small button-primary"
-                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
-                              onClick={() => openCodRefund(item)}
-                            >
-                              <Icon name="dollar" size={12} />
-                              Record COD Refund
-                            </Button>
-                          ) : ownerRefund ? (
-                            <Button
-                              className="button-small button-secondary"
-                              loading={refund.isPending && refund.variables?.id === item.id}
-                              disabled={refund.isPending}
-                              onClick={() => refund.mutate({ id: item.id, orderName: item.order?.shopifyOrderName })}
-                              title={item.errorMessage || 'Retry the owner-approved refund'}
-                            >
-                              <Icon name="dollar" size={12} />
-                              Retry Refund
-                            </Button>
-                          ) : (
-                            <Button className="button-small button-primary" onClick={() => setIssueTarget(item)}>
-                              <Icon name="alert" size={12} />
-                              {item.issueDecision === 'HOLD' ? 'On hold · Decide' : 'Decide'}
-                            </Button>
-                          )
-                        ) : item.isExchange ? (
-                          <span style={{ fontSize: '12px', color: 'var(--tone-purple-fg)', fontWeight: 650 }}>
-                            Size Replacement
-                          </span>
-                        ) : isRefunded ? (
-                          <span style={{ fontSize: '12px', color: 'var(--tone-success-fg)', fontWeight: 650 }}>
-                            Settled
-                          </span>
-                        ) : isCod ? (
-                          item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL' || Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
-                            <Button
-                              className="button-small button-primary"
-                              style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
-                              onClick={() => openCodRefund(item)}
-                            >
-                              <Icon name="dollar" size={12} />
-                              Record COD Refund
-                            </Button>
-                          ) : (
-                            <span className="cell-muted">In Transit</span>
-                          )
-                        ) : (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&
-                          (item.qcStatus === 'APPROVED' || item.qcStatus === 'PARTIAL') ? (
-                          <Button
-                            className="button-small button-secondary"
-                            style={{ borderColor: 'var(--tone-danger-border)', color: 'var(--tone-danger-fg)', fontSize: '12px' }}
-                            loading={refund.isPending && refund.variables?.id === item.id}
-                            onClick={() =>
-                              refund.mutate({
-                                id: item.id,
-                                orderName: item.order?.shopifyOrderName,
-                              })
-                            }
-                            disabled={refund.isPending}
-                          >
-                            <Icon name="dollar" size={12} />
-                            Shopify Auto-Refund
-                          </Button>
-                        ) : (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&
-                          Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
-                          <Button
-                            className="button-small button-primary"
-                            style={{ background: 'var(--emerald-solid)', borderColor: 'var(--emerald-solid)', color: '#ffffff', fontSize: '12px', fontWeight: 650 }}
-                            loading={refund.isPending && refund.variables?.id === item.id}
-                            onClick={() =>
-                              refund.mutate({
-                                id: item.id,
-                                orderName: item.order?.shopifyOrderName,
-                                approveQc: true,
-                              })
-                            }
-                            disabled={refund.isPending}
-                            title="Package received at warehouse: approve QC and push refund to Shopify"
-                          >
-                            <Icon name="check" size={12} />
-                            Approve QC & Refund
-                          </Button>
-                        ) : (
-                          <span className="cell-muted">QC Required</span>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <EmptyState
-            title={`No returns in ${SEGMENTS.find((x) => x.key === segment)?.label}`}
-            description="Returns matching this segment and your search will appear here."
-            icon="return"
-          />
-        )}
-      </Panel>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        className="returns-page-btn"
+                        disabled={paged.page >= paged.totalPages}
+                        onClick={() => changePage(paged.page + 1)}
+                        aria-label="Next page"
+                      >
+                        Next
+                      </button>
+                    </nav>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <EmptyState
+              title={`No returns in ${SEGMENTS.find((x) => x.key === segment)?.label}`}
+              description="Returns matching this segment and your filters will appear here."
+              icon="return"
+              action={
+                search || quickFilter !== 'ALL' ? (
+                  <Button
+                    className="button-secondary button-small"
+                    onClick={() => {
+                      setSearch('')
+                      setQuickFilter('ALL')
+                      setPage(1)
+                      updateUrl(segment, 1)
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+        </Panel>
+      </div>
 
       {pickupTarget && (
         <PickupActionModal
@@ -716,6 +942,41 @@ export function Returns() {
             await invalidate()
           }}
         />
+      )}
+
+      {refundConfirmTarget && (
+        <Modal
+          isOpen
+          onClose={refund.isPending ? () => undefined : () => setRefundConfirmTarget(null)}
+          title={refundConfirmTarget.approveQc ? 'Approve QC and issue Shopify refund?' : 'Issue Shopify refund?'}
+          description={`${refundConfirmTarget.orderName || `Return #${refundConfirmTarget.id}`} · Estimated amount ${formatMoney(refundConfirmTarget.amount)}`}
+          footer={
+            <>
+              <Button className="button-secondary" onClick={() => setRefundConfirmTarget(null)} disabled={refund.isPending}>
+                Cancel
+              </Button>
+              <Button
+                className="button-primary"
+                loading={refund.isPending}
+                onClick={() =>
+                  refund.mutate({
+                    id: refundConfirmTarget.id,
+                    orderName: refundConfirmTarget.orderName,
+                    approveQc: refundConfirmTarget.approveQc,
+                  })
+                }
+              >
+                {refundConfirmTarget.approveQc ? 'Approve & Refund' : 'Process Refund'}
+              </Button>
+            </>
+          }
+        >
+          <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.5, color: 'var(--ink-secondary)' }}>
+            {refundConfirmTarget.approveQc
+              ? `This marks QC as approved and pushes the refund for the returned items of ${refundConfirmTarget.orderName || `Return #${refundConfirmTarget.id}`} to Shopify.`
+              : `Shopify calculates and issues the refund for the returned items of ${refundConfirmTarget.orderName || `Return #${refundConfirmTarget.id}`} from what the customer paid.`}
+          </p>
+        </Modal>
       )}
 
       {issueTarget && (

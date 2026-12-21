@@ -17,7 +17,7 @@ import zlib from 'node:zlib';
 import { config } from '../../config';
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
-import { monthRange } from './accounts-report.service';
+import { monthRange } from './accounts-helpers';
 import gmailSettlementService from './gmail-settlement.service';
 import { shiftMonth } from './monthly-pack.service';
 import { ProviderCode, validateProviderInvoice } from './provider-invoice.service';

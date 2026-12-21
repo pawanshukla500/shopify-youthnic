@@ -1,5 +1,8 @@
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
+import { formatManualModeLabel, formatManualRefundSource } from './refund-source-format';
+
+export { formatManualModeLabel, formatManualRefundSource };
 
 export type RefundGatewayStage = 'INITIATED' | 'CREDITED' | 'SETTLED' | 'MANUAL_RECORDED' | 'FAILED';
 
@@ -143,27 +146,6 @@ export function extractPaymentInstrument(input: {
     return 'Cash on Delivery';
   }
   return subMethod || null;
-}
-
-export function formatManualRefundSource(refundMode: string | null | undefined, accountUsed?: string | null): string {
-  const modeLabel = formatManualModeLabel(refundMode);
-  const acct = cleanStr(accountUsed);
-  return acct ? `Manual ${modeLabel} · ${acct}` : `Manual ${modeLabel}`;
-}
-
-export function formatManualModeLabel(refundMode: string | null | undefined): string {
-  switch ((refundMode || '').toUpperCase()) {
-    case 'UPI':
-      return 'UPI';
-    case 'BANK_TRANSFER':
-      return 'Bank Transfer';
-    case 'CASH':
-      return 'Cash';
-    case 'ORIGINAL_PAYMENT_METHOD':
-      return 'Original Payment Method';
-    default:
-      return 'Payout';
-  }
 }
 
 export function formatRefundSource(input: {

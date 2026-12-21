@@ -14,7 +14,7 @@
 import ExcelJS from 'exceljs';
 import prisma from '../../database/prisma';
 import { gstService } from './gst.service';
-import { isExchangeReplacement, istDay, money, monthRange, resolvePaymentRailName } from './accounts-report.service';
+import { isExchangeReplacement, istDay, money, monthRange, resolvePaymentRailName } from './accounts-helpers';
 
 export type RegisterChannel = 'Delivery-COD' | 'Velocity-COD' | 'EaseBuzz-Prepaid' | 'PhonePe-Prepaid';
 export const REGISTER_CHANNELS: RegisterChannel[] = ['Delivery-COD', 'Velocity-COD', 'EaseBuzz-Prepaid', 'PhonePe-Prepaid'];

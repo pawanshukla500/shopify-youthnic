@@ -22,9 +22,9 @@ import { Prisma, ShipmentStatus, OrderStatus } from '@prisma/client';
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import { gstService, resolvePosCode } from './gst.service';
-import { getGstStateCode, monthRange, money, sum } from './accounts-report.service';
+import { getGstStateCode, monthRange, money, sum, IST_OFFSET_MS } from './accounts-helpers';
 
-export const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+export { IST_OFFSET_MS };
 
 /**
  * Converts a UTC Date or ISO date string into an Asia/Kolkata (IST) YYYY-MM accounting period.

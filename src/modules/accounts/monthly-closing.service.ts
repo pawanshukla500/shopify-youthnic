@@ -16,7 +16,8 @@ import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import { ledgerService } from './ledger.service';
 import { tallyIntegrationService } from './tally-integration.service';
-import { emailMonthlyReport, monthRange, previousMonth } from './accounts-report.service';
+import { monthRange, previousMonth } from './accounts-helpers';
+import { emailMonthlyReport } from './accounts-report.service';
 
 export interface MonthlyClosingReport {
   period: string;

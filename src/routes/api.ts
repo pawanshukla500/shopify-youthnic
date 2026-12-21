@@ -12,7 +12,8 @@ import delhiveryService from '../modules/delhivery/delhivery.service';
 import { readSpreadsheet } from '../modules/accounts/spreadsheet';
 import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
 import { importDelhiveryRemittance, recordPaymentReceived, syncVelocityRemittance } from '../modules/accounts/reconciliation.service';
-import { getOrderAccountTrail, presentAccountTrailEvent, recordAccountTrailEvent, recordManualRefund, type RefundMode } from '../modules/accounts/account-trail.service';
+import { getOrderAccountTrail, presentAccountTrailEvent, recordAccountTrailEvent, type RefundMode } from '../modules/accounts/account-trail.service';
+import { recordManualRefund } from '../modules/accounts/manual-refund.service';
 import { config } from '../config';
 import prisma from '../database/prisma';
 import logger from '../utils/logger';
@@ -50,7 +51,7 @@ import shippingRouterService, { CarrierPriority, CourierChoice } from '../module
 import velocityService from '../modules/velocity/velocity.service';
 import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
 import { isVelocityCourier, getTrackingUrl } from '../utils/courier';
-import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../utils/pdf-merger';
+import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../modules/shipping/pdf-merger';
 import { analyticsService } from '../modules/analytics/analytics.service';
 import { WORKFLOW_DESIGN_KEY, workflowDesignError } from '../modules/workflows/workflow-design';
 

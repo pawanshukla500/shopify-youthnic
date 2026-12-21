@@ -16,7 +16,8 @@ vi.mock('../src/modules/shopify/shopify.service', () => ({
   default: { fetchOrderRefundData: vi.fn().mockResolvedValue({ order: null, refunds: [], transactions: [] }) },
 }));
 
-import { backfillMissingRefundTrailEvents, getOrderAccountTrail, recordAccountTrailEvent, recordManualRefund } from '../src/modules/accounts/account-trail.service';
+import { backfillMissingRefundTrailEvents, getOrderAccountTrail, recordAccountTrailEvent } from '../src/modules/accounts/account-trail.service';
+import { recordManualRefund } from '../src/modules/accounts/manual-refund.service';
 import { SyncType } from '@prisma/client';
 
 const actor = {

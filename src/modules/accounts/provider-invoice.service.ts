@@ -13,7 +13,7 @@
  *                          the prepaid wallet for courier freight)
  * The provider ledger then closes to zero; anything left is a real variance to raise with them.
  */
-import { monthRange, money, sum } from './accounts-report.service';
+import { monthRange, money, sum } from './accounts-helpers';
 
 export type ProviderCode = 'EASEBUZZ' | 'PHONEPE' | 'VELOCITY' | 'DELHIVERY';
 
@@ -164,16 +164,6 @@ export function providerTallyRows(row: ProviderReconRow, monthEnd: Date): Array<
       (row.status === 'VARIANCE' ? `. Variance ₹${row.variance?.toFixed(2)} stays on ${partyLedger}: raise it with ${row.label}.` : ''),
   });
   return out;
-}
-
-/**
- * Every provider's bill-vs-consumption row for the month. Consumption is the actual lines of the
- * monthly pack's Other Charges report, so the Provider Bills tab and the pack always agree.
- */
-export async function getProviderReconciliation(period: string): Promise<ProviderReconRow[]> {
-  monthRange(period); // validates YYYY-MM
-  const { loadPackData, computeMonth } = await import('./monthly-pack.service');
-  return computeMonth(await loadPackData(period), period, new Date()).bills;
 }
 
 /** Validate a bill typed in from the provider's PDF. Throws a readable message. Pure. */

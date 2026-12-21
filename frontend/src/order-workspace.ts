@@ -1,4 +1,6 @@
 import type { Order, TrackingLog } from './types'
+import { isVelocityCourier } from './lib'
+import { resolveBrandKey, type BrandKey } from './brands'
 
 export const ORDER_SECTIONS = [
   { key: 'overview', label: 'Overview' },
@@ -8,6 +10,55 @@ export const ORDER_SECTIONS = [
   { key: 'details', label: 'Details' },
 ] as const
 export type OrderSection = typeof ORDER_SECTIONS[number]['key']
+
+export function compactOrderDate(value: string | null | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+    .format(date)
+    .replace(/\s*(am|pm)$/i, (_, m) => m[0].toLowerCase())
+}
+
+/**
+ * Resolves the bank-settlement brand for an order:
+ * COD collections remit through the courier (Velocity/Delhivery), not checkout aggregators (GoKwik).
+ */
+export function resolveOrderSettlementBrand(
+  order: Pick<Order, 'paymentMethod' | 'paymentProvider' | 'paymentAggregator' | 'paymentGateway' | 'paymentReceivedSource'> & {
+    shipment?: Pick<NonNullable<Order['shipment']>, 'paymentMode' | 'courier' | 'labelUrl' | 'waybillNumber'> | null
+  }
+): BrandKey | null {
+  const isCod =
+    order.paymentMethod === 'COD' ||
+    /cod|cash/i.test(order.paymentMethod || '') ||
+    order.shipment?.paymentMode === 'COD' ||
+    /cod|cash/i.test(order.shipment?.paymentMode || '')
+
+  const isVelocityShipment = Boolean(
+    isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber) ||
+    order.shipment?.labelUrl?.includes('velocity') ||
+    order.paymentReceivedSource === 'Velocity' ||
+    order.paymentReceivedSource === 'VELOCITY_REMITTANCE' ||
+    order.paymentReceivedSource === 'VELOCITY_API' ||
+    (order.paymentReceivedSource || '').toLowerCase().includes('velocity')
+  )
+
+  if (isCod) {
+    const carrierFallback = isVelocityShipment ? 'Velocity' : order.shipment?.courier || 'Delhivery'
+    return resolveBrandKey(order.paymentReceivedSource) || resolveBrandKey(carrierFallback)
+  }
+
+  const paymentBrand = resolveBrandKey(
+    `${order.paymentProvider || ''} ${order.paymentAggregator || ''} ${order.paymentGateway || ''} ${order.paymentMethod || ''}`
+  )
+  return resolveBrandKey(order.paymentReceivedSource) || paymentBrand
+}
 
 export function contactPhone(phone: string | null | undefined): string {
   const digits = (phone || '').replace(/\D/g, '')

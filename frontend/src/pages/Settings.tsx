@@ -29,6 +29,8 @@ import {
   checkVelocityServiceability,
 } from '../api'
 import { ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
+import { BrandLogo, BrandLogoWell } from '../components/BrandLogo'
+import { ALL_BRANDS, type BrandCategory } from '../brands'
 import type { SystemUser, CarrierPriority, ShippingPreferences } from '../types'
 
 type SettingsTab = 'stack' | 'shipping' | 'users'
@@ -56,6 +58,7 @@ export function Settings() {
   const queryClient = useQueryClient()
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('stack')
+  const [brandFilter, setBrandFilter] = useState<'all' | BrandCategory>('all')
   const [userSearch, setUserSearch] = useState('')
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<SystemUser | null>(null)
@@ -649,14 +652,7 @@ export function Settings() {
                 <Panel style={{ padding: '18px 20px', position: 'relative' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-                        <img
-                          src="/logos/postgresql.png"
-                          alt="PostgreSQL"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idjSeCeMle/w/540/h/557/theme/dark/logo.png?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="postgresql" size="sm" />
                       <div>
                         <strong style={{ fontSize: '13px', display: 'block', color: 'var(--ink)' }}>PostgreSQL VPS</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Hostinger 31.97.234.18</span>
@@ -690,14 +686,7 @@ export function Settings() {
                 <Panel style={{ padding: '18px 20px', position: 'relative' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-                        <img
-                          src="/logos/shopify.svg"
-                          alt="Shopify"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idAgPm7IvG/theme/light/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="shopify" size="sm" />
                       <div>
                         <strong style={{ fontSize: '13px', display: 'block', color: 'var(--ink)' }}>Shopify API</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>v{statusData.shopify.apiVersion} (2026-07)</span>
@@ -731,14 +720,7 @@ export function Settings() {
                 <Panel style={{ padding: '18px 20px', position: 'relative' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-                        <img
-                          src="/logos/delhivery.png"
-                          alt="Delhivery"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idz2dv9TsL/theme/dark/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="delhivery" size="sm" />
                       <div>
                         <strong style={{ fontSize: '13px', display: 'block', color: 'var(--ink)' }}>Delhivery Express</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Production Express API</span>
@@ -772,14 +754,7 @@ export function Settings() {
                 <Panel style={{ padding: '18px 20px', position: 'relative' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-                        <img
-                          src="/logos/nodejs.svg"
-                          alt="Node.js"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/id7JRtQEAa/theme/dark/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="nodejs" size="sm" />
                       <div>
                         <strong style={{ fontSize: '13px', display: 'block', color: 'var(--ink)' }}>Node & Express</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{statusData.stack.nodeVersion} · {statusData.stack.platform}</span>
@@ -815,12 +790,11 @@ export function Settings() {
                     eyebrow="Automated Customer Email Gateway"
                     title={
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ width: '22px', height: '22px', borderRadius: '4px', background: '#000000', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '3px', flexShrink: 0 }}>
-                          <img
-                            src="/logos/resend.svg"
-                            alt="Resend"
+                        <div style={{ width: '24px', height: '24px', borderRadius: '5px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '3px', flexShrink: 0 }}>
+                          <BrandLogo
+                            brand="resend"
+                            variant="symbol"
                             style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                            onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/id0BqaqET6/theme/dark/symbol.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
                           />
                         </div>
                         <span>Resend Mail API & Transit Notification Engine</span>
@@ -928,14 +902,7 @@ export function Settings() {
                   {/* GoKwik */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/gokwik.png"
-                          alt="GoKwik"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idOPkt8Wn5/w/800/h/289/theme/light/logo.png?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="gokwik" size="md" />
                       <div>
                         <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>GoKwik</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Checkout Aggregator</span>
@@ -943,76 +910,55 @@ export function Settings() {
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
                       <div>• Automated COD Confirmation tags</div>
-                      <div>• RTO Risk scores & delivery history</div>
-                      <div>• Headless checkout routing</div>
+                      <div>• RTO Risk scores &amp; delivery history</div>
+                      <div>• Headless checkout routing to Easebuzz</div>
                     </div>
                   </div>
 
                   {/* Easebuzz */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/easebuzz.png"
-                          alt="Easebuzz"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/id1_ejsPh1/w/820/h/199/theme/dark/logo.png?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="easebuzz" size="md" />
                       <div>
                         <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>Easebuzz</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Settlement Partner</span>
                       </div>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
-                      <div>• Primary UPI & NetBanking collection</div>
-                      <div>• Direct bank settlement verification</div>
-                      <div>• Transaction ID matching (E2609...)</div>
+                      <div>• Primary UPI &amp; NetBanking collection</div>
+                      <div>• Gmail payout reports &amp; MDR/GST split</div>
+                      <div>• Transaction ID matching (E26… / KWIK…)</div>
                     </div>
                   </div>
 
                   {/* PhonePe */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/phonepe.png"
-                          alt="PhonePe"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idcE0OdG8i/w/800/h/218/theme/dark/logo.png?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="phonepe" size="md" />
                       <div>
-                        <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>PhonePe</strong>
-                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Secondary UPI Rail</span>
+                        <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>PhonePe PG</strong>
+                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Direct PG v2 &amp; UPI Rail</span>
                       </div>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
-                      <div>• Instant UPI Intent & QR Gateway</div>
-                      <div>• UTR reconciliation mapping</div>
-                      <div>• High-traffic backup gateway</div>
+                      <div>• 1.85% MDR + 18% IGST settlement reconciliation</div>
+                      <div>• Tracks MerchantReferenceId &amp; T26… ref IDs</div>
+                      <div>• Per-UTR bank batches (BankReferenceNo)</div>
                     </div>
                   </div>
 
                   {/* COD Remittance */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/delhivery.png"
-                          alt="Delhivery"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idz2dv9TsL/theme/dark/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="delhivery" size="md" />
                       <div>
                         <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>Delhivery COD</strong>
                         <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Cash Remittance</span>
                       </div>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
-                      <div>• Cash on Delivery collection</div>
-                      <div>• Live rate-API freight estimates</div>
+                      <div>• Cash on Delivery CRN collection</div>
+                      <div>• Wallet Ledger actual freight billing</div>
                       <div>• Automated discrepancy flagging</div>
                     </div>
                   </div>
@@ -1020,21 +966,14 @@ export function Settings() {
                   {/* Razorpay */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/razorpay.svg"
-                          alt="Razorpay"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idHc4m3b7C/theme/light/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="razorpay" size="md" />
                       <div>
                         <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>Razorpay</strong>
-                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Cards & Subscriptions</span>
+                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Cards &amp; Subscriptions</span>
                       </div>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
-                      <div>• Instant refunds via Razorpay API</div>
+                      <div>• Instant refunds &amp; RRN extraction</div>
                       <div>• Multi-bank netbanking aggregator</div>
                       <div>• 3D secure international card rail</div>
                     </div>
@@ -1043,17 +982,10 @@ export function Settings() {
                   {/* Cashfree */}
                   <div style={{ border: '1px solid var(--line)', borderRadius: '10px', padding: '14px', background: 'var(--canvas)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                      <div style={{ width: '40px', height: '40px', borderRadius: '8px', background: '#ffffff', border: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px', flexShrink: 0, boxShadow: '0 1px 2px rgba(0,0,0,0.04)' }}>
-                        <img
-                          src="/logos/cashfree.svg"
-                          alt="Cashfree"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idLecjUPYL/theme/light/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                        />
-                      </div>
+                      <BrandLogoWell brand="cashfree" size="md" />
                       <div>
-                        <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>Cashfree</strong>
-                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Payouts & API Banking</span>
+                        <strong style={{ fontSize: '12px', display: 'block', color: 'var(--ink)' }}>Cashfree Payments</strong>
+                        <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Payouts &amp; API Banking</span>
                       </div>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted)', display: 'grid', gap: '4px' }}>
@@ -1062,6 +994,147 @@ export function Settings() {
                       <div>• Bank account verification validation</div>
                     </div>
                   </div>
+                </div>
+              </Panel>
+
+              {/* Complete Brandfetch A-to-Z Logo & Partner Identity Directory (Light & Dark Modes) */}
+              <Panel>
+                <PanelHeading
+                  eyebrow="Brandfetch MCP · Light &amp; Dark Theme Variants"
+                  title="Partner Brand Directory &amp; Integration Reference (A–Z)"
+                  action={
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {(['all', 'payment', 'courier', 'platform'] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          className="btn-table-action"
+                          aria-pressed={brandFilter === cat}
+                          style={
+                            brandFilter === cat
+                              ? { background: 'var(--blue)', borderColor: 'var(--blue)', color: '#ffffff' }
+                              : undefined
+                          }
+                          onClick={() => setBrandFilter(cat)}
+                        >
+                          {cat === 'all' ? 'All Brands' : cat === 'payment' ? 'Payments' : cat === 'courier' ? 'Couriers' : 'Platform & Messaging'}
+                        </button>
+                      ))}
+                    </div>
+                  }
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '14px' }}>
+                  {ALL_BRANDS.filter((b) => brandFilter === 'all' || b.category === brandFilter).map((b) => (
+                    <div
+                      key={b.key}
+                      style={{
+                        border: '1px solid var(--line)',
+                        borderRadius: '10px',
+                        padding: '14px',
+                        background: 'var(--canvas)',
+                        display: 'grid',
+                        gap: '10px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                          <BrandLogoWell brand={b.key} size="sm" />
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ fontSize: '13px', color: 'var(--ink)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <span>{b.name}</span>
+                              <span
+                                title={`Signature hex: ${b.accentHex}`}
+                                style={{ width: '8px', height: '8px', borderRadius: '50%', background: b.accentHex, display: 'inline-block', flexShrink: 0 }}
+                              />
+                            </strong>
+                            <span style={{ fontSize: '11.5px', color: 'var(--muted)', display: 'block' }}>{b.role}</span>
+                          </div>
+                        </div>
+                        <span className={`tone-chip ${b.verified ? 'tone-chip-success' : ''}`} style={{ fontSize: '11px', flexShrink: 0 }}>
+                          {b.domain}
+                        </span>
+                      </div>
+
+                      {/* Side-by-side Light & Dark surface preview */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <div
+                          style={{
+                            background: '#ffffff',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '8px',
+                            padding: '8px 10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: '4px',
+                          }}
+                        >
+                          <span style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                            Light Mode
+                          </span>
+                          <div style={{ height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <BrandLogo brand={b.key} surface="light" alt="" style={{ maxHeight: '22px', maxWidth: '105px', objectFit: 'contain' }} />
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            background: '#0f172a',
+                            border: '1px solid #334155',
+                            borderRadius: '8px',
+                            padding: '8px 10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: '4px',
+                          }}
+                        >
+                          <span style={{ fontSize: '10px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                            Dark Mode
+                          </span>
+                          <div style={{ height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div
+                              style={
+                                b.assets.dark.needsContrastWell
+                                  ? { background: '#f8fafc', borderRadius: '5px', padding: '2px 6px', display: 'inline-flex', alignItems: 'center' }
+                                  : { display: 'inline-flex', alignItems: 'center' }
+                              }
+                            >
+                              <BrandLogo
+                                brand={b.key}
+                                surface={b.assets.dark.needsContrastWell ? 'light' : 'dark'}
+                                alt=""
+                                style={{ maxHeight: '20px', maxWidth: '100px', objectFit: 'contain' }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ fontSize: '11.5px', color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
+                        <div><strong>Rail:</strong> {b.details.railOrMode}</div>
+                        {b.details.feeAndTax && <div><strong>Fees / Tax:</strong> {b.details.feeAndTax}</div>}
+                        <div><strong>Settlement / Sync:</strong> {b.details.settlementOrCycle}</div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                        {b.details.trackedIds.map((idLabel) => (
+                          <code
+                            key={idLabel}
+                            style={{
+                              fontSize: '10.5px',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              background: 'var(--line-subtle)',
+                              color: 'var(--muted)',
+                              border: '1px solid var(--line)',
+                            }}
+                          >
+                            {idLabel}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </Panel>
 
@@ -1115,7 +1188,12 @@ export function Settings() {
                 <Panel>
                   <PanelHeading
                     eyebrow="Automated Customer Communications"
-                    title="KwikEngage WhatsApp Platform (Official GoKwik Messaging API)"
+                    title={
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <BrandLogo brand="whatsapp" variant="symbol" style={{ height: '18px', width: '18px', objectFit: 'contain' }} />
+                        <span>KwikEngage WhatsApp Platform (Official GoKwik Messaging API)</span>
+                      </div>
+                    }
                     action={
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                         <button
@@ -1259,14 +1337,7 @@ export function Settings() {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div className="logo-well-md">
-                          <img
-                            src="/logos/delhivery.png"
-                            alt="Delhivery"
-                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                            onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idz2dv9TsL/theme/dark/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                          />
-                        </div>
+                        <BrandLogoWell brand="delhivery" size="md" />
                         <div>
                           <strong style={{ fontSize: '15px', color: 'var(--ink)' }}>Delhivery First</strong>
                           <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block' }}>Primary Carrier (Default)</span>
@@ -1297,14 +1368,7 @@ export function Settings() {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div className="logo-well-md">
-                          <img
-                            src="/logos/velocity.png"
-                            alt="Velocity"
-                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                            onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/velocity-logo.png' }}
-                          />
-                        </div>
+                        <BrandLogoWell brand="velocity" size="md" />
                         <div>
                           <strong style={{ fontSize: '15px', color: 'var(--ink)' }}>Velocity First</strong>
                           <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block' }}>Primary Carrier (Velocity)</span>
@@ -1468,14 +1532,7 @@ export function Settings() {
             <Panel style={{ padding: '20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div className="logo-well-sm">
-                    <img
-                      src="/logos/delhivery.png"
-                      alt="Delhivery"
-                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                      onError={(e) => { (e.currentTarget as HTMLImageElement).src = 'https://cdn.brandfetch.io/idz2dv9TsL/theme/dark/logo.svg?c=1bxz7nrnjqcuvlb6lc2wbkb2gh18SXdPupo' }}
-                    />
-                  </div>
+                  <BrandLogoWell brand="delhivery" size="sm" />
                   <div>
                     <strong style={{ fontSize: '14px', color: 'var(--ink)' }}>Delhivery Express B2C</strong>
                     <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block' }}>Primary Carrier Partner</span>
@@ -1509,14 +1566,7 @@ export function Settings() {
             <Panel style={{ padding: '20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div className="logo-well-sm" style={{ borderColor: 'var(--tone-purple-border)' }}>
-                    <img
-                      src="/logos/velocity.png"
-                      alt="Velocity"
-                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                      onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/velocity-logo.png' }}
-                    />
-                  </div>
+                  <BrandLogoWell brand="velocity" size="sm" style={{ borderColor: 'var(--tone-purple-border)' }} />
                   <div>
                     <strong style={{ fontSize: '14px', color: 'var(--ink)' }}>Velocity Shipping</strong>
                     <span style={{ fontSize: '12px', color: 'var(--muted)', display: 'block' }}>Multi-Carrier Logistics Aggregator</span>

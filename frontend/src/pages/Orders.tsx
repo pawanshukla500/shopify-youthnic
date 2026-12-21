@@ -19,12 +19,15 @@ import {
   syncDispatchTags,
   syncNdrStatuses,
 } from '../api'
-import { ORDER_TABS, tabForStatus, formatDate, formatMoney, isVelocityCourier, type OrderTabKey } from '../lib'
+import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../lib'
 import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
+import { BrandLogo } from '../components/BrandLogo'
+import { resolveBrandKey } from '../brands'
+import { compactOrderDate } from '../order-workspace'
 import type { NdrActionType, Order, OrderStatus } from '../types'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import './Orders.css'
@@ -139,6 +142,8 @@ export function Orders() {
   const [activeTab, setActiveTab] = useState<OrderTabKey>(initialTab)
   const [selectedState, setSelectedState] = useState<string>('')
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(50)
   // Slim SLA strip — dismissed by the user until the next reload / count change
   const [slaDismissed, setSlaDismissed] = useState(false)
   // Every order with a dispatch request in flight. One shared id let a click on
@@ -585,13 +590,24 @@ export function Orders() {
     })
   }, [query.data, channelFilter, selectedState, search])
 
-  // Checkbox selection state
-  const isAllSelected = filtered.length > 0 && filtered.every((o) => selectedOrderIds.has(o.id))
-  const isSomeSelected = filtered.some((o) => selectedOrderIds.has(o.id))
+  useEffect(() => {
+    setPage(1)
+  }, [activeTab, channelFilter, selectedState, search, pageSize])
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1
+  const currentPage = Math.min(page, totalPages)
+  const displayedOrders = useMemo(
+    () => (pageSize > 0 ? filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize) : filtered),
+    [filtered, currentPage, pageSize]
+  )
+
+  // Checkbox selection state (operates on currently visible page rows)
+  const isAllSelected = displayedOrders.length > 0 && displayedOrders.every((o) => selectedOrderIds.has(o.id))
+  const isSomeSelected = displayedOrders.some((o) => selectedOrderIds.has(o.id))
 
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
-      setSelectedOrderIds(new Set(filtered.map((o) => o.id)))
+      setSelectedOrderIds(new Set(displayedOrders.map((o) => o.id)))
     } else {
       setSelectedOrderIds(new Set())
     }
@@ -1051,19 +1067,17 @@ export function Orders() {
       const isCollected = order.shipment?.codCollected
       const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber)
       const courier = isVel ? 'Velocity' : ((order.shipment?.courier || '').toLowerCase().includes('delhivery') ? 'Delhivery' : (order.shipment?.courier || 'Delhivery'))
-      const courierLabel = `${courier} COD`
+      const courierLogoVariant = courier.toLowerCase() === 'delhivery' || courier.toLowerCase() === 'velocity' ? 'logo' : 'icon'
 
       return (
         <div className="pay-cell">
-          <span className="pay-pill is-cod" title="Cash on Delivery order">
-            {courier.toLowerCase() === 'delhivery' ? (
-              <img src="/logos/delhivery.png" alt="Delhivery" />
-            ) : isVel ? (
-              <img src="/logos/velocity.svg" alt="Velocity" />
-            ) : (
-              <span className="pay-dot" />
-            )}
-            {courierLabel}
+          <span className="pay-pill is-cod" title={`Cash on Delivery (${courier})`}>
+            <BrandLogo
+              brand={courier}
+              variant={courierLogoVariant}
+              style={{ height: courierLogoVariant === 'logo' ? '10px' : '13px', maxWidth: '56px', width: courierLogoVariant === 'logo' ? 'auto' : '13px', objectFit: 'contain' }}
+            />
+            <span>COD</span>
           </span>
           <span className={`pay-sub ${isRemitted ? 'is-ok' : isCollected ? 'is-ok' : 'is-warn'}`}>
             {isRemitted
@@ -1079,14 +1093,20 @@ export function Orders() {
     }
 
     if (gw.includes('phonepe') || gw.includes('phone_pe') || agg.includes('phonepe') || provider.toLowerCase().includes('phonepe') || (order.tags || '').toLowerCase().includes('phonepe')) {
+      const ppRef = order.paymentProviderPaymentId || order.gatewayTransactionId
       return (
         <div className="pay-cell">
           <span className="pay-pill is-phonepe" title="PhonePe payment gateway">
-            <span className="pay-dot" />
+            <BrandLogo brand="phonepe" variant="symbol" style={{ width: '13px', height: '13px', objectFit: 'contain' }} />
             PhonePe PG
           </span>
           <span className={`pay-sub ${order.paymentVerified ? 'is-ok' : 'is-warn'}`}>
             {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
+            {ppRef && (
+              <span className="pay-ref" title={`PhonePe Merchant Ref: ${ppRef}`}>
+                {ppRef.length > 10 ? `${ppRef.slice(0, 10)}…` : ppRef}
+              </span>
+            )}
           </span>
         </div>
       )
@@ -1096,7 +1116,7 @@ export function Orders() {
       return (
         <div className="pay-cell">
           <span className="pay-pill is-gokwik" title="GoKwik 1-click checkout via Easebuzz">
-            <img src="/logos/gokwik-mark.png" alt="" />
+            <BrandLogo brand="gokwik" variant="symbol" style={{ height: '13px', width: '13px', objectFit: 'contain' }} />
             GoKwik
           </span>
           <span className={`pay-sub ${order.paymentVerified ? 'is-ok' : 'is-warn'}`}>
@@ -1113,9 +1133,13 @@ export function Orders() {
       )
     }
 
+    const fallbackBrand = resolveBrandKey(`${provider} ${gw} ${agg}`)
     return (
       <div className="pay-cell">
-        <span className="pay-pill">{order.paymentMethod || 'Prepaid'}</span>
+        <span className="pay-pill">
+          {fallbackBrand && <BrandLogo brand={fallbackBrand} variant="icon" style={{ width: '12px', height: '12px', objectFit: 'contain' }} />}
+          {order.paymentMethod || 'Prepaid'}
+        </span>
         <span className="pay-sub">{order.paymentGateway || 'Standard gateway'}</span>
       </div>
     )
@@ -1126,7 +1150,7 @@ export function Orders() {
       <PageIntro
         eyebrow="Order management"
         title="Orders"
-        description="Comprehensive order lifecycle, Delhivery dispatch, line item SKUs & imagery, and 3-way payment reconciliation."
+        description="Order lifecycle, carrier dispatch, SKUs, and 3-way payment reconciliation."
       />
 
       {/* KPI cards in two groups: money by payment channel, and work that needs action */}
@@ -1358,15 +1382,15 @@ export function Orders() {
       </p>
 
       <Panel className="filters-panel">
-        <div className="filters-row" style={{ flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+        <div className="filters-row orders-filters-row">
           {/* Enhanced Search Bar */}
-          <label className="search-field" style={{ minWidth: 'min(240px, 100%)', flex: 1 }}>
-            <Icon name="search" size={18} />
+          <label className="search-field" style={{ minWidth: 'min(220px, 100%)', flex: '1 1 260px' }}>
+            <Icon name="search" size={17} />
             <input
               ref={searchInputRef}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by order #, SKU, product, customer, phone, state, or AWB…"
+              placeholder="Search order #, SKU, product, customer, phone, or AWB…"
             />
             {search ? (
               <button
@@ -1486,9 +1510,9 @@ export function Orders() {
             </span>
           </button>
 
-          <div className="filter-count">
+          <div className="filter-count" aria-live="polite">
             <strong>{filtered.length}</strong>
-            <span>matching orders</span>
+            <span>orders</span>
           </div>
         </div>
       </Panel>
@@ -1500,6 +1524,7 @@ export function Orders() {
         {query.isLoading ? (
           <LoadingState label="Loading orders with SKUs and images…" />
         ) : filtered.length ? (
+          <>
           <div className="table-wrap orders-table-wrap">
             <table className="data-table orders-table">
               <thead>
@@ -1527,7 +1552,7 @@ export function Orders() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((order) => {
+                {displayedOrders.map((order) => {
                   const isChecked = selectedOrderIds.has(order.id)
                   const primaryItem = order.items && order.items.length > 0 ? order.items[0] : null
                   const isCodConf = isCodConfirmed(order)
@@ -1552,27 +1577,28 @@ export function Orders() {
                         />
                       </td>
 
-                      {/* 1. Order — name, alert flags, date line, one manifest-state pill,
-                          hover-reveal extras (RTO risk, Shopify tags) */}
+                      {/* 1. Order — strict 2-line layout: order # + state/alert, date + compact tags */}
                       <td>
                         <div className="order-cell">
                           <div className="order-cell-top">
                             <a className="order-name">{order.shopifyOrderName}</a>
-                            {hasConfirmedTag(order.tags) && (
-                              <span className="flag-chip is-confirmed" title="Manually confirmed (#CONFIRMED tag on Shopify)">
-                                #CONFIRMED
+                            {order.shipment?.status === 'CANCELLED' ? (
+                              <span className="order-state-pill is-cancelled" title="Shipment cancelled">
+                                <span className="state-dot" /> Cancelled
                               </span>
-                            )}
-                            {hasDispatchThisTag(order.tags) && needsDispatch && (
-                              <span className="flag-chip is-dispatch-tag" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">
-                                #DISPATCH_THIS
+                            ) : order.shipment?.status === 'ERROR' ? (
+                              <span className="order-state-pill is-failed" title={order.shipment.errorMessage || 'Manifest failed'}>
+                                <span className="state-dot" /> Failed
                               </span>
-                            )}
-                            {order.isDispatchOverdue && (
-                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (>24h SLA). Expedite shipping.`}>
-                                +{order.dispatchOverdueHours}h
+                            ) : order.shipment?.waybillNumber ? (
+                              <span className="order-state-pill is-manifested" title={`AWB: ${order.shipment.waybillNumber}`}>
+                                <span className="state-dot" /> AWB
                               </span>
-                            )}
+                            ) : order.fulfillmentStatus !== 'fulfilled' && order.status !== 'CANCELLED' ? (
+                              <span className="order-state-pill is-pending" title="Pending AWB assignment">
+                                <span className="state-dot" /> Pending
+                              </span>
+                            ) : null}
                             {isActiveNdrOrder(order) && (
                               <button
                                 type="button"
@@ -1588,6 +1614,11 @@ export function Orders() {
                                 NDR{order.ndrAttempts && order.ndrAttempts > 1 ? ` · ${order.ndrAttempts}x` : ''}
                               </button>
                             )}
+                            {order.isDispatchOverdue && (
+                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (>24h SLA). Expedite shipping.`}>
+                                +{order.dispatchOverdueHours}h
+                              </span>
+                            )}
                             {order.hasUrgentSupport && (
                               <span
                                 className="flag-chip is-support"
@@ -1601,37 +1632,43 @@ export function Orders() {
                               </span>
                             )}
                           </div>
-                          <span className="order-cell-sub">
-                            {formatDate(order.shopifyCreatedAt || order.createdAt)} · #{order.shopifyOrderId} · Shopify
-                          </span>
-                          {order.shipment?.status === 'CANCELLED' ? (
-                            <span className="order-state-pill is-cancelled" title="Shipment cancelled by seller">
-                              <span className="state-dot" /> Cancelled
+                          <div
+                            className="order-cell-meta-line"
+                            title={`${formatDate(order.shopifyCreatedAt || order.createdAt)} · #${order.shopifyOrderId} · ${order.salesChannel || 'Shopify'}${order.tags ? ` · Tags: ${order.tags}` : ''}`}
+                          >
+                            <span className="order-cell-sub">
+                              {compactOrderDate(order.shopifyCreatedAt || order.createdAt)}
                             </span>
-                          ) : order.shipment?.status === 'ERROR' ? (
-                            <span className="order-state-pill is-failed" title={order.shipment.errorMessage || 'Manifest failed'}>
-                              <span className="state-dot" /> Manifest failed
-                            </span>
-                          ) : isActiveNdrOrder(order) ? (
-                            <span className="order-state-pill is-failed is-ndr-reason" title={order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}>
-                              <span className="state-dot" /> <span className="order-state-text">{order.ndrReason || 'Delivery failed (NDR)'}</span>
-                            </span>
-                          ) : order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO' ? (
-                            <span className="order-state-pill is-cancelled" title={`AWB: ${order.shipment?.waybillNumber || ''}`}>
-                              <span className="state-dot" /> RTO initiated
-                            </span>
-                          ) : order.shipment?.waybillNumber ? (
-                            <span className="order-state-pill is-manifested" title={`AWB: ${order.shipment.waybillNumber}`}>
-                              <span className="state-dot" /> Manifested
-                            </span>
-                          ) : order.fulfillmentStatus !== 'fulfilled' && order.status !== 'CANCELLED' ? (
-                            <span className="order-state-pill is-pending" title="Pending courier AWB assignment">
-                              <span className="state-dot" /> Pending AWB
-                            </span>
-                          ) : null}
+                            {order.shipment?.status === 'CANCELLED' ? (
+                              <span className="order-state-pill is-cancelled" title="Shipment cancelled by seller">
+                                <span className="state-dot" /> Cancelled
+                              </span>
+                            ) : order.shipment?.status === 'ERROR' ? (
+                              <span className="order-state-pill is-failed" title={order.shipment.errorMessage || 'Manifest failed'}>
+                                <span className="state-dot" /> Manifest failed
+                              </span>
+                            ) : isActiveNdrOrder(order) ? (
+                              <span className="order-state-pill is-failed is-ndr-reason" title={order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}>
+                                <span className="state-dot" /> <span className="order-state-text">{order.ndrReason || 'Delivery failed (NDR)'}</span>
+                              </span>
+                            ) : order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO' ? (
+                              <span className="order-state-pill is-cancelled" title={`AWB: ${order.shipment?.waybillNumber || ''}`}>
+                                <span className="state-dot" /> RTO initiated
+                              </span>
+                            ) : null}
+                          </div>
                           <div className="order-cell-extras">
+                            {hasDispatchThisTag(order.tags) && needsDispatch && (
+                              <span className="flag-chip is-dispatch-tag" title="Queued for dispatch (#DISPATCH_THIS)">
+                                #DISPATCH
+                              </span>
+                            )}
+                            {hasConfirmedTag(order.tags) && (
+                              <span className="flag-chip is-confirmed" title="Confirmed order (#CONFIRMED)">
+                                #CONF
+                              </span>
+                            )}
                             {renderRtoRiskBadge(order)}
-                            <ShopifyTagList tags={order.tags} hideDispatchThis={needsDispatch} />
                           </div>
                         </div>
                       </td>
@@ -1649,7 +1686,7 @@ export function Orders() {
                               />
                             ) : (
                               <div className="product-thumb-fallback">
-                                <Icon name="box" size={18} />
+                                <Icon name="box" size={16} />
                               </div>
                             )}
                             <div className="product-meta">
@@ -1660,13 +1697,13 @@ export function Orders() {
                                 <span className="sku-badge" title={`SKU: ${primaryItem.sku || 'N/A'}`}>
                                   {primaryItem.sku || 'No SKU'}
                                 </span>
-                                <span className="qty-tag">x{primaryItem.quantity}</span>
+                                <span className="qty-tag">×{primaryItem.quantity}</span>
+                                {order.items && order.items.length > 1 && (
+                                  <span className="more-items-badge" title={`${order.items.length} total line items in this order`}>
+                                    +{order.items.length - 1}
+                                  </span>
+                                )}
                               </div>
-                              {order.items && order.items.length > 1 && (
-                                <span className="more-items-badge" title="Multiple items in this order">
-                                  +{order.items.length - 1} more item{order.items.length > 2 ? 's' : ''}
-                                </span>
-                              )}
                             </div>
                           </div>
                         ) : (
@@ -1674,33 +1711,41 @@ export function Orders() {
                         )}
                       </td>
 
-                      {/* 3. Customer & Destination */}
+                      {/* 3. Customer & Destination (strict 2 lines) */}
                       <td>
-                        <span className="customer-name" title={order.customerName}>{order.customerName}</span>
-                        <span className="customer-sub">{order.customerPhone || 'No phone'}</span>
-                        <span className="customer-loc">
-                          <Icon name="pin" size={11} />
-                          <span>{order.customerCity ? `${order.customerCity}, ` : ''}{order.customerState || 'Other'}</span>
-                          <span className="pincode">({order.customerPincode})</span>
-                        </span>
+                        <div className="customer-cell-compact" title={`${order.customerName}${order.customerPhone ? ` · ${order.customerPhone}` : ''} · ${order.customerCity ? `${order.customerCity}, ` : ''}${order.customerState || 'Other'} (${order.customerPincode})`}>
+                          <div className="customer-top-line">
+                            <span className="customer-name">{order.customerName}</span>
+                            {order.customerPincode && <span className="pincode">{order.customerPincode}</span>}
+                          </div>
+                          <span className="customer-loc">
+                            <span>{order.customerPhone || 'No phone'}</span>
+                            {(order.customerCity || order.customerState) && (
+                              <span> · {order.customerCity || order.customerState}</span>
+                            )}
+                          </span>
+                        </div>
                       </td>
 
                       {/* 4. Order Value & Freight */}
                       <td>
-                        <span className="order-value">{formatMoney(order.totalAmount, order.currency)}</span>
+                        <div className="order-value-head">
+                          <span className="order-value">{formatMoney(order.totalAmount, order.currency)}</span>
+                          <span className="zone-tag">
+                            {order.shipment?.chargedZone ? `Z${order.shipment.chargedZone}` : order.shippingZoneCode ? `Z${order.shippingZoneCode}` : 'Surf'}
+                          </span>
+                        </div>
                         <div className="order-value-sub">
-                          <span>Est. {formatMoney(order.estimatedShippingCost || 106.44, 'INR')}</span>
                           {(order.actualShippingCost && order.actualShippingCost > 0) || (order.shipment?.netBilledCost && order.shipment.netBilledCost > 0) ? (
                             <span
                               className={`billed ${(order.weightDiscrepancy || order.shipment?.weightMismatch) ? 'is-mismatch' : ''}`}
-                              title={(order.weightDiscrepancy || order.shipment?.weightMismatch) ? 'Billed freight differs from estimate — weight mismatch flagged' : 'Final billed freight'}
+                              title={(order.weightDiscrepancy || order.shipment?.weightMismatch) ? 'Billed freight differs from estimate — weight mismatch flagged' : `Est. ${formatMoney(order.estimatedShippingCost || 106.44, 'INR')} · Final billed freight`}
                             >
                               Billed {formatMoney(order.actualShippingCost ?? order.shipment?.netBilledCost ?? 0, 'INR')}
                             </span>
-                          ) : null}
-                          <span className="zone-tag">
-                            {order.shipment?.chargedZone ? `Zone ${order.shipment.chargedZone}` : order.shippingZoneCode ? `Zone ${order.shippingZoneCode}` : 'Surface'}
-                          </span>
+                          ) : (
+                            <span>Est. {formatMoney(order.estimatedShippingCost || 106.44, 'INR')}</span>
+                          )}
                         </div>
                       </td>
 
@@ -1752,6 +1797,50 @@ export function Orders() {
               </tbody>
             </table>
           </div>
+          {filtered.length > 25 && (
+            <div className="orders-pagination-bar">
+              <span className="orders-pagination-info">
+                Showing {pageSize > 0 ? `${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, filtered.length)}` : `1–${filtered.length}`} of {filtered.length} orders
+              </span>
+              <div className="orders-pagination-controls">
+                <div className="orders-page-size-group" role="group" aria-label="Rows per page">
+                  {[50, 100, 0].map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      className={`orders-page-btn ${pageSize === size ? 'is-active' : ''}`}
+                      aria-pressed={pageSize === size}
+                      onClick={() => setPageSize(size)}
+                    >
+                      {size === 0 ? 'All' : size}
+                    </button>
+                  ))}
+                </div>
+                {pageSize > 0 && totalPages > 1 && (
+                  <div className="orders-page-nav">
+                    <button
+                      type="button"
+                      className="orders-page-btn"
+                      disabled={currentPage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      Prev
+                    </button>
+                    <span className="orders-page-indicator">{currentPage} / {totalPages}</span>
+                    <button
+                      type="button"
+                      className="orders-page-btn"
+                      disabled={currentPage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
         ) : (
           <EmptyState
             title="No matching orders"

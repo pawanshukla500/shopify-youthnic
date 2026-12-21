@@ -10,10 +10,11 @@ import {
   openPrintableOrderLabelAndInvoice,
   syncExternalOrderFulfillment,
 } from '../api'
-import { carrierTrackingUrl, isVelocityCourier } from '../lib'
+import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../lib'
 import { isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel, isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import type { NdrActionType, Order } from '../types'
 import { Icon } from './UI'
+import { BrandLogo } from './BrandLogo'
 
 type Toast = (kind: 'success' | 'error', message: string) => void
 
@@ -131,12 +132,11 @@ export function OrderLogisticsActions({
           className="waybill-track-link logistics-awb"
           title={`Track ${waybill} on ${displayCourier}`}
         >
-          {isVel ? (
-            <img src="/logos/velocity.svg" alt="Velocity" className="logistics-carrier-mark" />
-          ) : (
-            <img src="/logos/delhivery.png" alt="Delhivery" className="logistics-carrier-mark" />
-          )}
-          <span className="logistics-carrier-name">{displayCourier}</span>
+          <BrandLogo
+            brand={isVel ? 'velocity' : (order.shipment?.courier || 'delhivery')}
+            variant="logo"
+            className="logistics-carrier-mark"
+          />
           <span className="mono">{waybill}</span>
         </a>
       ) : null}

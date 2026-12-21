@@ -2339,8 +2339,11 @@ class ShopifyService {
       (order.tags || '').toLowerCase().includes('gokwik') ||
       !!gokwikPaymentId ||
       !!findAttr(['gk_order_confirmation_url', 'gokwik_cid']);
+    const isPhonePe =
+      rawGateway.includes('phonepe') ||
+      (paymentProvider || '').toLowerCase() === 'phonepe';
 
-    const paymentAggregator = isGoKwik ? 'GoKwik' : rawGateway.includes('phonepe') ? 'PhonePe' : (paymentGateway || null);
+    const paymentAggregator = isGoKwik ? 'GoKwik' : isPhonePe ? 'PhonePe' : (paymentGateway || null);
 
     // Fetch transactions (and refunds if refunded) from Shopify to capture exact gateway receipt & refund RRN/ARN fields
     let shopifyTransactions: any[] = [];
@@ -2368,9 +2371,18 @@ class ShopifyService {
           const receipt = captureTx.receipt || {};
           if (typeof receipt === 'object') {
             if (!paymentProvider && receipt.payment_provider) paymentProvider = receipt.payment_provider;
-            if (!paymentProviderPaymentId && receipt.payment_id) paymentProviderPaymentId = receipt.payment_id;
+            if (!paymentProviderPaymentId && (receipt.payment_id || (isPhonePe && captureTx.payment_id))) {
+              paymentProviderPaymentId = receipt.payment_id || captureTx.payment_id;
+            }
+            if (!paymentAuthorizationKey && receipt.network_transaction_id) {
+              paymentAuthorizationKey = String(receipt.network_transaction_id).trim();
+            }
             if (!gokwikPaymentId && receipt.gokwik_payment_id) gokwikPaymentId = receipt.gokwik_payment_id;
-            if (!paymentReference && receipt.payment_reference_id) paymentReference = receipt.payment_reference_id;
+            if (!paymentReference && (receipt.payment_reference_id || receipt.transaction_id)) {
+              paymentReference = receipt.payment_reference_id || receipt.transaction_id;
+            }
+          } else if (isPhonePe && captureTx.payment_id && !paymentProviderPaymentId) {
+            paymentProviderPaymentId = captureTx.payment_id;
           }
         }
       } catch (err: any) {
@@ -2394,6 +2406,8 @@ class ShopifyService {
       else paymentProvider = paymentProvider.charAt(0).toUpperCase() + paymentProvider.slice(1);
     } else if (isGoKwik && paymentMethod === 'Pre-paid') {
       paymentProvider = 'Easebuzz';
+    } else if (isPhonePe && paymentMethod === 'Pre-paid') {
+      paymentProvider = 'PhonePe';
     }
 
     let paymentVerified = false;
@@ -2425,6 +2439,11 @@ class ShopifyService {
         shopifyUpdatedAt: true,
         tags: true,
         additionalDetails: true,
+        paymentProvider: true,
+        paymentProviderPaymentId: true,
+        gatewayTransactionId: true,
+        paymentAuthorizationKey: true,
+        paymentReference: true,
         paymentInstrument: true,
         refundRrn: true,
         refundArn: true,
@@ -2658,12 +2677,12 @@ class ShopifyService {
           paymentMethod,
           paymentGateway,
           paymentAggregator,
-          paymentProvider,
-          paymentProviderPaymentId,
+          paymentProvider: paymentProvider || (existingDispatch as any)?.paymentProvider || null,
+          paymentProviderPaymentId: paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId,
-          paymentAuthorizationKey,
-          paymentReference,
+          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          paymentReference: paymentReference || (existingDispatch as any)?.paymentReference || null,
           ...(resolvedPaymentInstrument ? { paymentInstrument: resolvedPaymentInstrument } : {}),
           ...(resolvedRefundRrn ? { refundRrn: resolvedRefundRrn } : {}),
           ...(resolvedRefundArn ? { refundArn: resolvedRefundArn } : {}),
@@ -2722,12 +2741,12 @@ class ShopifyService {
           paymentMethod,
           paymentGateway,
           paymentAggregator,
-          paymentProvider,
-          paymentProviderPaymentId,
+          paymentProvider: paymentProvider || (existingDispatch as any)?.paymentProvider || null,
+          paymentProviderPaymentId: paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId,
-          paymentAuthorizationKey,
-          paymentReference,
+          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          paymentReference: paymentReference || (existingDispatch as any)?.paymentReference || null,
           ...(resolvedPaymentInstrument ? { paymentInstrument: resolvedPaymentInstrument } : {}),
           ...(resolvedRefundRrn ? { refundRrn: resolvedRefundRrn } : {}),
           ...(resolvedRefundArn ? { refundArn: resolvedRefundArn } : {}),

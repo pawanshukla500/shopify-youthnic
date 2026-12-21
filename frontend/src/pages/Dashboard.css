@@ -1050,7 +1050,11 @@
 /* Dark theme adjustments & Taste Skill 44px phone tap targets */
 [data-theme="dark"] .dash-carrier-logo,
 .app-shell.theme-dark .dash-carrier-logo {
-  background: #ffffff;
+  background: var(--surface-elevated);
+}
+[data-theme="dark"] .dash-carrier-logo.is-light-well,
+.app-shell.theme-dark .dash-carrier-logo.is-light-well {
+  background: #f8fafc;
 }
 
 [data-theme="dark"] .dash-period-btn.active,

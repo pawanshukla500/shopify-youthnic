@@ -107,7 +107,7 @@ export async function loadPackData(month: string): Promise<PackData> {
     prisma.gatewaySettlementOrder.findMany({
       where: {
         OR: [{ transactionDate: { gte: prevStart, lt: end } }, { batch: { settlementDate: { gte: prevStart, lt: end } } }],
-        batch: { gateway: 'EASEBUZZ' },
+        batch: { gateway: { in: ['EASEBUZZ', 'PHONEPE'] } },
       },
       select: {
         id: true,
@@ -387,7 +387,7 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
     const rail = resolvePaymentRailName({ ...o, shipment: null });
     if (rail !== 'EaseBuzz' && rail !== 'PhonePe') continue;
     const rows = (rowsByOrder.get(o.id) || []).filter((r) => r.status === 'MATCHED');
-    const chargeDate = rail === 'EaseBuzz' && rows[0]?.batch?.settlementDate ? rows[0].batch.settlementDate : o.paymentReceivedAt;
+    const chargeDate = (rail === 'EaseBuzz' || rail === 'PhonePe') && rows[0]?.batch?.settlementDate ? rows[0].batch.settlementDate : o.paymentReceivedAt;
     if (!inMonth(chargeDate)) continue;
     const fee = n(o.gatewayFee);
     const rowTotal = sum(rows.map((r) => n(r.serviceCharge) + n(r.gst)));

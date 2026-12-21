@@ -231,6 +231,25 @@ export interface Order {
   shipment?: Shipment | null
   returns?: ReturnRecord[]
   notifications?: Notification[]
+  gatewaySettlementOrders?: Array<{
+    id: number
+    transactionAmount: number
+    serviceCharge: number
+    gst: number
+    netAmount: number
+    easebuzzTrxnId?: string | null
+    merchantTrxnId?: string | null
+    transactionDate?: string | null
+    bankUtr?: string | null
+    status: string
+    batch?: {
+      batchId: string
+      gateway: string
+      settlementDate: string
+      bankUtr?: string | null
+      verificationStatus?: string | null
+    } | null
+  }>
   estimatedShippingCost?: number
   actualShippingCost?: number | null
   shippingAudited?: boolean | null

@@ -27,6 +27,7 @@ vi.mock('../src/modules/email/resend.service', () => ({ default: resendStub }));
 
 import {
   buildMonthlyPack,
+  loadPackData,
   returnValue,
   saleMonth,
   sendDueMonthlyPack,
@@ -385,5 +386,54 @@ describe('sending the pack', () => {
     // Cash receipt stays on Dec 1 bank credit date in Roll-forward
     expect(novPack.roll.receipts).toBe(0);
     expect(decPack.roll.receipts).toBe(827.37);
+  });
+
+  it('loads and attributes PhonePe settlement orders to PHONEPE bill with exact MDR/GST split by settlementDate', async () => {
+    await loadPackData('2026-10');
+    expect(prismaStub.gatewaySettlementOrder.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          batch: { gateway: { in: ['EASEBUZZ', 'PHONEPE'] } },
+        }),
+      })
+    );
+
+    const o = order({
+      id: 902,
+      shopifyOrderName: '#26YOU5793',
+      shopifyCreatedAt: IST('2026-10-01'),
+      deliveredAt: IST('2026-10-05'),
+      paymentMethod: 'Pre-paid',
+      paymentGateway: 'PhonePe PG',
+      paymentProvider: 'PhonePe',
+      paymentReceivedAt: IST('2026-10-02'),
+      paymentReceivedAmount: 1902.54,
+      gatewayFee: 42.46,
+      totalAmount: 1945.0,
+      shipment: null,
+    });
+    const d: PackData = {
+      orders: [o],
+      rtoStart: new Map(),
+      replacementShipments: new Map(),
+      settlementRows: [
+        {
+          id: 2,
+          orderId: 902,
+          status: 'MATCHED',
+          serviceCharge: 35.98,
+          gst: 6.48,
+          batch: { settlementDate: IST('2026-10-02') },
+        },
+      ],
+      gatewayRefunds: [],
+      invoices: [],
+      sentAt: new Map(),
+    };
+
+    const octPack = buildMonthlyPack(d, '2026-10', NOW);
+    const phonepeBill = octPack.current.bills.find((b) => b.provider === 'PHONEPE')!;
+    expect(phonepeBill.consumption).toMatchObject({ taxable: 35.98, gst: 6.48, total: 42.46, lines: 1 });
+    expect(octPack.roll.receipts).toBe(1902.54);
   });
 });

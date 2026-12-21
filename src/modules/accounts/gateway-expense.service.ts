@@ -259,26 +259,57 @@ export class GatewayExpenseService {
    * Helper to parse PhonePe settlement CSV/Excel records.
    */
   public parsePhonePeRows(rows: any[], batchId: string, settlementDate: Date, bankUtr?: string): RawGatewaySettlementRow[] {
-    return rows.map((r) => {
-      const gross = parseFloat(r['Amount'] || r['Transaction Amount'] || '0');
-      const fee = parseFloat(r['Fee'] || r['MDR'] || '0');
-      const gst = parseFloat(r['Tax'] || r['GST'] || '0');
-      const net = parseFloat(r['Net Settlement'] || r['Net Amount'] || '0') || (gross - fee - gst);
-      const orderRef = String(r['Merchant Order Id'] || r['Order ID'] || '').trim();
+    const pick = (norm: Record<string, any>, ...keys: string[]) => {
+      for (const k of keys) {
+        const v = norm[k.toLowerCase().replace(/[^a-z0-9]/g, '')];
+        if (v !== undefined && v !== null && v !== '') return v;
+      }
+      return undefined;
+    };
+    const num = (v: unknown) => {
+      const parsed = parseFloat(String(v ?? '').replace(/[₹,\s]/g, ''));
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const r2 = (n: number) => Math.round(n * 100) / 100;
 
-      return {
+    return rows.flatMap((r) => {
+      const norm: Record<string, any> = {};
+      for (const [k, v] of Object.entries(r || {})) norm[k.toLowerCase().replace(/[^a-z0-9]/g, '')] = v;
+
+      const txnType = String(pick(norm, 'TransactionType', 'Transaction Type', 'Type') ?? '').trim().toUpperCase();
+      if (/(REFUND|REVERSAL|CHARGEBACK|DEBIT)/.test(txnType)) return [];
+
+      const gross = num(pick(norm, 'Amount', 'Transaction Amount'));
+      if (gross <= 0) return [];
+
+      const rawFee = Math.abs(num(pick(norm, 'Fee', 'MDR', 'Service Charge')));
+      const explicitTax = Math.abs(num(pick(norm, 'Tax', 'GST', 'GST on Fee')));
+      const rawGst = explicitTax || (
+        Math.abs(num(pick(norm, 'IGST'))) +
+        Math.abs(num(pick(norm, 'CGST'))) +
+        Math.abs(num(pick(norm, 'SGST')))
+      );
+      const explicitNetRaw = pick(norm, 'Net Settlement', 'Net Amount', 'Settlement Amount');
+      const explicitNet = explicitNetRaw !== undefined ? num(explicitNetRaw) : undefined;
+      if (explicitNet !== undefined && explicitNet < 0) return [];
+
+      const netCredit = r2(explicitNet !== undefined ? explicitNet : (gross - rawFee - rawGst));
+      const orderRef = String(pick(norm, 'MerchantReferenceId', 'Merchant Reference Id', 'Merchant Order Id', 'Order ID') ?? '').trim();
+      if (!orderRef || netCredit < 0) return [];
+
+      return [{
         orderReference: orderRef,
         gateway: 'PHONEPE' as const,
-        transactionId: String(r['PhonePe Transaction Id'] || r['Transaction ID'] || orderRef),
-        grossAmount: gross,
-        mdrFee: fee,
-        gstOnFee: gst,
-        netCredit: net,
+        transactionId: String(pick(norm, 'PhonePeReferenceId', 'PhonePe Reference Id', 'PhonePe Transaction Id', 'Transaction ID', 'Payment ID') ?? orderRef),
+        grossAmount: r2(gross),
+        mdrFee: r2(rawFee),
+        gstOnFee: r2(rawGst),
+        netCredit,
         batchId,
-        bankUtr: String(r['UTR'] || r['Bank Reference'] || bankUtr || '').trim() || undefined,
+        bankUtr: String(pick(norm, 'BankReferenceNo', 'Bank Reference No', 'UTR', 'Bank Reference') ?? bankUtr ?? '').trim() || undefined,
         settlementDate,
-      };
-    }).filter((r) => r.grossAmount > 0 && Boolean(r.orderReference));
+      }];
+    });
   }
 }
 

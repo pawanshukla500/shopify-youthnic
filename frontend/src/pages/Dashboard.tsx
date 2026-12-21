@@ -27,6 +27,7 @@ import {
   useDocumentTitle,
   useToast,
 } from '../components/UI'
+import { BrandLogo } from '../components/BrandLogo'
 import type { DashboardStats, Order } from '../types'
 import './Dashboard.css'
 
@@ -717,13 +718,10 @@ export function Dashboard() {
                 <div className="dash-carrier-head">
                   <div className="dash-carrier-brand">
                     <div className="dash-carrier-logo">
-                      <img
-                        src="/logos/delhivery.png"
-                        alt="Delhivery"
-                        style={{ maxWidth: '100%', maxHeight: '100%' }}
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none'
-                        }}
+                      <BrandLogo
+                        brand="delhivery"
+                        variant="icon"
+                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
                       />
                     </div>
                     <div>
@@ -764,13 +762,10 @@ export function Dashboard() {
                 <div className="dash-carrier-head">
                   <div className="dash-carrier-brand">
                     <div className="dash-carrier-logo">
-                      <img
-                        src="/logos/velocity.png"
-                        alt="Velocity"
-                        style={{ maxWidth: '100%', maxHeight: '100%' }}
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none'
-                        }}
+                      <BrandLogo
+                        brand="velocity"
+                        variant="logo"
+                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
                       />
                     </div>
                     <div>
@@ -840,7 +835,8 @@ export function Dashboard() {
           <div className="dash-recon-rows">
             <div className="dash-recon-row">
               <div className="dash-recon-row-left">
-                <span className="dash-recon-name">
+                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <BrandLogo brand="delhivery" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
                   Delhivery COD
                   <span className="dash-badge amber">{recon?.delhiveryCod.orderCount ?? 0} orders</span>
                 </span>
@@ -859,7 +855,8 @@ export function Dashboard() {
 
             <div className="dash-recon-row">
               <div className="dash-recon-row-left">
-                <span className="dash-recon-name">
+                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <BrandLogo brand="gokwik" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
                   GoKwik Prepaid
                   <span className="dash-badge blue">{recon?.gokwikPrepaid.orderCount ?? 0} orders</span>
                 </span>
@@ -877,7 +874,8 @@ export function Dashboard() {
 
             <div className="dash-recon-row">
               <div className="dash-recon-row-left">
-                <span className="dash-recon-name">
+                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <BrandLogo brand="phonepe" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
                   PhonePe & Direct
                   <span className="dash-badge green">
                     {(recon?.phonepePrepaid.orderCount ?? 0) + (recon?.manualPrepaid.orderCount ?? 0)} orders
@@ -1337,7 +1335,8 @@ export function Dashboard() {
                                 </span>
                               </div>
                               <div className="dash-modal-item-sub">
-                                Easebuzz <span className="dash-mono-code">{row.easebuzzTrxnId || '—'}</span>
+                                {batchDetailQuery.data.gateway === 'PHONEPE' ? 'PhonePe' : batchDetailQuery.data.gateway === 'GOKWIK' ? 'GoKwik' : 'Easebuzz'}{' '}
+                                <span className="dash-mono-code">{row.easebuzzTrxnId || row.merchantTrxnId || '—'}</span>
                                 {row.customerPhone ? ` · ${row.customerPhone}` : ''}
                               </div>
                             </div>

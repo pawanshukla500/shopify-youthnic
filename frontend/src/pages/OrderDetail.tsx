@@ -27,6 +27,7 @@ import {
   type SkuListingOption,
 } from '../api'
 import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../lib'
+import { BrandLogo, BrandLogoWell } from '../components/BrandLogo'
 import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { Button, ButtonGroup, CopyableBadge, EmptyState, ErrorBox, FormField, Icon, InfoCard, LoadingState, PageIntro, Panel, PanelHeading, StatCard, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
@@ -980,147 +981,162 @@ export function OrderDetail() {
               <ErrorBox compact message={apiError(paymentQuery.error)} />
             ) : (
               <div className="payment-detail">
-                {/* ─── GoKwik / Easebuzz Aggregated Partner Payment Card (2 boxes max, flat rows) ─── */}
-                {(order.paymentAggregator === 'GoKwik' ||
-                  (order.paymentGateway || '').toLowerCase().includes('kwik') ||
-                  order.paymentProvider) && (
-                  <div className="payment-routing-box">
-                    <div className="payment-routing-head">
-                      <span>Payment routing & partner settlement</span>
-                      <span className={`verified-badge ${order.paymentVerified ? 'verified' : 'unverified'}`}>
-                        {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
-                      </span>
-                    </div>
+                {/* ─── Aggregated / Gateway Partner Payment Card ─── */}
+                {(() => {
+                  const providerLower = (order.paymentProvider || '').toLowerCase()
+                  const aggregatorLower = (order.paymentAggregator || '').toLowerCase()
+                  const gatewayLower = (order.paymentGateway || '').toLowerCase()
+                  const isPhonePe =
+                    providerLower === 'phonepe' ||
+                    aggregatorLower === 'phonepe' ||
+                    gatewayLower.includes('phonepe')
+                  const isGoKwik =
+                    !isPhonePe &&
+                    (aggregatorLower === 'gokwik' ||
+                      gatewayLower.includes('kwik') ||
+                      providerLower === 'easebuzz')
+                  if (!isPhonePe && !isGoKwik && !order.paymentProvider) return null
 
-                    <div className="payment-routing-flow">
-                      <div className="payment-routing-partner">
-                        <img src="/logos/gokwik-mark.png" alt="GoKwik" />
-                        <div>
-                          <strong>GoKwik Checkout</strong>
-                          <span>Order & 1-click aggregator</span>
-                        </div>
+                  const providerRefId = order.paymentProviderPaymentId || order.gatewayTransactionId
+                  return (
+                    <div className="payment-routing-box">
+                      <div className="payment-routing-head">
+                        <span>Payment routing & partner settlement</span>
+                        <span className={`verified-badge ${order.paymentVerified ? 'verified' : 'unverified'}`}>
+                          {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
+                        </span>
                       </div>
-                      <Icon name="arrow" size={14} />
-                      <div className="payment-routing-partner">
-                        <img src="/logos/easebuzz.png" alt="Easebuzz" />
-                        <div>
-                          <strong>{order.paymentProvider || 'Easebuzz'}</strong>
-                          <span className="is-success">Acquiring payment partner</span>
-                        </div>
-                      </div>
-                    </div>
 
-                    <dl className="payment-routing-facts">
-                      {order.paymentProviderPaymentId && (
+                      <div className="payment-routing-flow">
+                        {isPhonePe ? (
+                          <div className="payment-routing-partner">
+                            <BrandLogo brand="phonepe" variant="logo" />
+                            <div>
+                              <strong>PhonePe Payment Gateway</strong>
+                              <span className="is-success">
+                                Direct acquiring gateway{order.paymentInstrument ? ` · ${order.paymentInstrument}` : ''} · 1.85% MDR + 18% IGST
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="payment-routing-partner">
+                              <BrandLogo brand="gokwik" variant="symbol" />
+                              <div>
+                                <strong>GoKwik Checkout</strong>
+                                <span>Order &amp; 1-click aggregator</span>
+                              </div>
+                            </div>
+                            <Icon name="arrow" size={14} />
+                            <div className="payment-routing-partner">
+                              <BrandLogo brand={order.paymentProvider || 'easebuzz'} variant="logo" />
+                              <div>
+                                <strong>{order.paymentProvider || 'Easebuzz'}</strong>
+                                <span className="is-success">Acquiring payment partner</span>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <dl className="payment-routing-facts">
+                        {providerRefId && (
+                          <div>
+                            <dt>{isPhonePe ? 'Merchant reference ID' : 'Easebuzz payment ID'}</dt>
+                            <dd>
+                              <CopyableBadge text={providerRefId} monospace />
+                            </dd>
+                          </div>
+                        )}
+                        {order.gokwikPaymentId && (
+                          <div>
+                            <dt>GoKwik payment ID</dt>
+                            <dd>
+                              <CopyableBadge text={order.gokwikPaymentId} monospace />
+                            </dd>
+                          </div>
+                        )}
+                        {order.paymentReference && (
+                          <div>
+                            <dt>{isPhonePe ? 'PhonePe reference ID' : 'Customer checkout reference'}</dt>
+                            <dd>
+                              <CopyableBadge text={order.paymentReference} monospace />
+                            </dd>
+                          </div>
+                        )}
+                        {isPhonePe && order.paymentReceivedUtr && (
+                          <div>
+                            <dt>Bank settlement UTR</dt>
+                            <dd>
+                              <CopyableBadge text={order.paymentReceivedUtr} monospace />
+                            </dd>
+                          </div>
+                        )}
+                        {order.paymentAuthorizationKey && (
+                          <div>
+                            <dt>{isPhonePe ? 'PhonePe order ID' : 'Authorization key'}</dt>
+                            <dd>
+                              <CopyableBadge text={order.paymentAuthorizationKey} monospace />
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  )
+                })()}
+
+                {/* Concise non-redundant receipt metadata strip */}
+                {(() => {
+                  const pLower = (order.paymentProvider || '').toLowerCase()
+                  const aLower = (order.paymentAggregator || '').toLowerCase()
+                  const gLower = (order.paymentGateway || '').toLowerCase()
+                  const hasRoutingCard = Boolean(
+                    pLower === 'phonepe' ||
+                    aLower === 'phonepe' ||
+                    gLower.includes('phonepe') ||
+                    aLower === 'gokwik' ||
+                    gLower.includes('kwik') ||
+                    pLower === 'easebuzz' ||
+                    order.paymentProvider
+                  )
+                  const txnVal = payment?.gatewayTransactionId ?? order.gatewayTransactionId
+                  return (
+                    <dl className="payment-meta-grid">
+                      <div>
+                        <dt>Order total</dt>
+                        <dd><strong>{formatMoney(payment?.totalAmount ?? order.totalAmount, payment?.currency ?? order.currency)}</strong></dd>
+                      </div>
+                      <div>
+                        <dt>Method</dt>
+                        <dd>{payment?.paymentMethod ?? order.paymentMethod ?? '—'}</dd>
+                      </div>
+                      <div>
+                        <dt>Financial status</dt>
+                        <dd>{labelize(payment?.financialStatus ?? order.financialStatus)}</dd>
+                      </div>
+                      <div>
+                        <dt>Channel</dt>
+                        <dd>{order.salesChannel || 'Online Store'}</dd>
+                      </div>
+                      <div>
+                        <dt>Verified at</dt>
+                        <dd>{formatDate(payment?.paymentVerifiedAt ?? order.paymentVerifiedAt)}</dd>
+                      </div>
+                      {!hasRoutingCard && (
                         <div>
-                          <dt>Easebuzz payment ID</dt>
-                          <dd>
-                            <CopyableBadge text={order.paymentProviderPaymentId} monospace />
-                          </dd>
+                          <dt>Gateway</dt>
+                          <dd>{payment?.paymentGateway ?? order.paymentGateway ?? '—'}</dd>
                         </div>
                       )}
-                      {order.gokwikPaymentId && (
+                      {!hasRoutingCard && txnVal && (
                         <div>
-                          <dt>GoKwik payment ID</dt>
-                          <dd>
-                            <CopyableBadge text={order.gokwikPaymentId} monospace />
-                          </dd>
-                        </div>
-                      )}
-                      {order.paymentReference && (
-                        <div>
-                          <dt>Customer checkout reference</dt>
-                          <dd>
-                            <CopyableBadge text={order.paymentReference} monospace />
-                          </dd>
-                        </div>
-                      )}
-                      {order.paymentAuthorizationKey && (
-                        <div>
-                          <dt>Authorization key</dt>
-                          <dd>
-                            <CopyableBadge text={order.paymentAuthorizationKey} monospace />
-                          </dd>
+                          <dt>Transaction ID</dt>
+                          <dd><CopyableBadge text={txnVal} monospace /></dd>
                         </div>
                       )}
                     </dl>
-                  </div>
-                )}
-
-                <DetailRow
-                  label="Amount"
-                  value={formatMoney(payment?.totalAmount ?? order.totalAmount, payment?.currency ?? order.currency)}
-                  strong
-                />
-                <DetailRow label="Method" value={payment?.paymentMethod ?? order.paymentMethod} />
-                <DetailRow
-                  label="Money Source"
-                  value={
-                    order.paymentMethod === 'COD' ? (
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        {order.shipment?.courier?.toLowerCase() === 'delhivery' && (
-                          <img src="/logos/delhivery.png" alt="Delhivery" style={{ height: '11px', objectFit: 'contain' }} />
-                        )}
-                        <span>{order.shipment?.courier || 'Cash'} on Delivery Collection</span>
-                      </div>
-                    ) : order.paymentAggregator === 'GoKwik' || (order.paymentGateway || '').toLowerCase().includes('gokwik') ? (
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <img src="/logos/gokwik-mark.png" alt="" style={{ height: '14px', objectFit: 'contain' }} />
-                        <span style={{ fontWeight: 600, color: 'var(--ink)' }}>GoKwik</span>
-                        <span style={{ color: 'var(--muted-light)', fontSize: '12px' }}>via</span>
-                        <img src="/logos/easebuzz.png" alt="Easebuzz" style={{ height: '13px', objectFit: 'contain' }} />
-                        <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{order.paymentProvider || 'Easebuzz'}</span>
-                      </div>
-                    ) : (order.paymentGateway || '').toLowerCase().includes('phonepe') ? (
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <img src="/logos/phonepe.png" alt="PhonePe" style={{ height: '14px', objectFit: 'contain' }} />
-                        <span>PhonePe Payment Gateway</span>
-                      </div>
-                    ) : (
-                      payment?.paymentGateway ?? order.paymentGateway
-                    )
-                  }
-                />
-                {order.paymentAggregator && (
-                  <DetailRow
-                    label="Aggregator"
-                    value={
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        {order.paymentAggregator.toLowerCase() === 'gokwik' && (
-                          <img src="/logos/gokwik-mark.png" alt="GoKwik" style={{ height: '13px', objectFit: 'contain' }} />
-                        )}
-                        <span>{order.paymentAggregator} Checkout</span>
-                      </div>
-                    }
-                  />
-                )}
-                {order.paymentProvider && (
-                  <DetailRow
-                    label="Acquiring Partner"
-                    value={
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        {order.paymentProvider.toLowerCase() === 'easebuzz' && (
-                          <img src="/logos/easebuzz.png" alt="Easebuzz" style={{ height: '13px', objectFit: 'contain' }} />
-                        )}
-                        <span style={{ fontWeight: 700, color: 'var(--ink)' }}>{order.paymentProvider}</span>
-                      </div>
-                    }
-                  />
-                )}
-                <DetailRow label="Gateway" value={payment?.paymentGateway ?? order.paymentGateway} />
-                <DetailRow
-                  label="Transaction ID"
-                  value={payment?.gatewayTransactionId ?? order.gatewayTransactionId}
-                  mono
-                  copyable
-                  onCopy={(val) => {
-                    navigator.clipboard.writeText(val)
-                    toast.toast('success', 'Transaction ID copied!')
-                  }}
-                />
-                <DetailRow label="Financial status" value={payment?.financialStatus ?? order.financialStatus} />
-                <DetailRow label="Channel" value={order.salesChannel} />
-                <DetailRow label="Verified at" value={formatDate(payment?.paymentVerifiedAt ?? order.paymentVerifiedAt)} />
+                  )
+                })()}
 
                 {!order.paymentVerified && (
                   <Button
@@ -1146,7 +1162,14 @@ export function OrderDetail() {
                       Issue Shopify Refund ({formatMoney(order.totalAmount, order.currency)})
                     </Button>
                     <span style={{ fontSize: '12px', color: 'var(--muted)', textAlign: 'center' }}>
-                      Processes refund directly via Shopify API. Shopify automatically routes the refund back through {order.paymentAggregator || 'GoKwik'}{order.paymentProvider ? ` / ${order.paymentProvider}` : ''} to the customer.
+                      {(() => {
+                        const agg = order.paymentAggregator?.trim()
+                        const prov = order.paymentProvider?.trim()
+                        const via = agg && prov && agg.toLowerCase() !== prov.toLowerCase()
+                          ? `${agg} / ${prov}`
+                          : prov || agg || 'GoKwik'
+                        return `Processes refund directly via Shopify API. Shopify automatically routes the refund back through ${via} to the customer.`
+                      })()}
                     </span>
                   </div>
                 )}
@@ -1181,13 +1204,13 @@ export function OrderDetail() {
             title={
               isVelocityCourier(order.shipment?.courier, order.shipment?.waybillNumber) ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <img src="/logos/velocity.svg" alt="Velocity" style={{ height: '14px', objectFit: 'contain' }} />
+                  <BrandLogo brand="velocity" variant="logo" style={{ height: '14px', objectFit: 'contain' }} />
                   <span>Velocity Aggregator Logistics</span>
                 </span>
-              ) : order.shipment?.courier?.toLowerCase() === 'delhivery' ? (
+              ) : order.shipment?.courier ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <img src="/logos/delhivery.png" alt="Delhivery" style={{ height: '14px', objectFit: 'contain' }} />
-                  <span>Shipment details</span>
+                  <BrandLogo brand={order.shipment.courier} variant="logo" style={{ height: '14px', objectFit: 'contain' }} />
+                  <span>{order.shipment.courier.toLowerCase().includes('delhivery') ? 'Shipment details' : `${order.shipment.courier} Shipment Tracking`}</span>
                 </span>
               ) : (
                 `${order.shipment?.courier || 'Carrier'} Shipment Tracking`
@@ -1680,10 +1703,12 @@ export function OrderDetail() {
             <div className="customer-avatar">
               {order.customerName.split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase()}
             </div>
-            <div>
-              <strong style={{ fontSize: '14px', color: 'var(--ink)' }}>{order.customerName}</strong>
-              <span style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>{order.customerPhone || 'No phone'}</span>
-              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{order.customerEmail ?? 'No email provided'}</span>
+            <div className="customer-meta-lines">
+              <strong title={order.customerName}>{order.customerName}</strong>
+              <span className="customer-phone-line">{order.customerPhone || 'No phone'}</span>
+              <span className="customer-email-line" title={order.customerEmail || 'No email provided'}>
+                {order.customerEmail ?? 'No email provided'}
+              </span>
             </div>
           </div>
           <div className="address-card">
@@ -2110,14 +2135,7 @@ export function OrderDetail() {
                           onChange={() => setSelectedOptionIndex(idx)}
                           style={{ margin: 0 }}
                         />
-                        <div className="logo-well-sm">
-                          <img
-                            src={getCourierLogoUrl(opt.carrierName || opt.courier)}
-                            alt=""
-                            style={{ height: '18px', maxWidth: '70px', objectFit: 'contain' }}
-                            onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }}
-                          />
-                        </div>
+                        <BrandLogoWell brand={opt.carrierName || opt.courier} size="sm" />
                         <div>
                           <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
                             {opt.carrierName || opt.courier}
@@ -2327,40 +2345,6 @@ function ItemsTable({ items, currency, order, section = 'both' }: { items: Order
   return <>{lines}{summary}</>
 }
 
-function DetailRow({
-  label,
-  value,
-  strong = false,
-  mono = false,
-  copyable = false,
-  onCopy,
-}: {
-  label: string
-  value: React.ReactNode
-  strong?: boolean
-  mono?: boolean
-  copyable?: boolean
-  onCopy?: (val: string) => void
-}) {
-  return (
-    <div className="detail-row">
-      <span>{label}</span>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-        <strong className={`${strong ? 'detail-value-strong' : ''} ${mono ? 'mono' : ''}`}>{value ?? '—'}</strong>
-        {copyable && typeof value === 'string' && (
-          <button
-            onClick={() => onCopy && onCopy(value)}
-            style={{ background: 'none', border: 0, padding: 0, color: 'var(--muted-light)', cursor: 'pointer', display: 'grid', placeItems: 'center' }}
-            title="Copy value"
-          >
-            <Icon name="copy" size={13} />
-          </button>
-        )}
-      </div>
-    </div>
-  )
-}
-
 async function encodeFileBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   let binary = ''
@@ -2532,31 +2516,37 @@ function AccountTrailPanel({
         {trailQuery.data?.map((event) => (
           <article className="account-trail-event" key={event.id}>
             <div className="account-trail-event-heading">
-              <strong>{event.eventType.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase())}</strong>
-              {event.status ? <StatusBadge status={event.status} /> : null}
+              <div className="account-trail-title-group">
+                <strong>{event.eventType.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase())}</strong>
+                {event.status ? <StatusBadge status={event.status} /> : null}
+              </div>
+              <div className="account-trail-right-group">
+                {event.amount !== null ? <span className="account-trail-money">{formatMoney(event.amount, event.currency || currency)}</span> : null}
+                <time dateTime={event.createdAt ? String(event.createdAt) : undefined}>
+                  {formatDate(event.createdAt)}{event.source ? ` · ${event.source.replace(/_/g, ' ')}` : ''}
+                </time>
+              </div>
             </div>
             <p className="account-trail-actor">
               {event.actorName || event.actorEmail || (event.actorType === 'SYSTEM' ? 'System automation' : event.actorType)}
               {event.actorRole ? ` · ${event.actorRole}` : ''}
               {event.actorEmail && event.actorName ? ` · ${event.actorEmail}` : ''}
+              {event.returnId ? ` · Return #${event.returnId}` : ''}
+              {event.externalReference ? ` · Ref: ${event.externalReference}` : ''}
             </p>
-            <time dateTime={event.createdAt ? String(event.createdAt) : undefined}>{formatDate(event.createdAt)}{event.source ? ` · ${event.source.replace(/_/g, ' ')}` : ''}</time>
-            {event.amount !== null ? <div className="account-trail-money">{formatMoney(event.amount, event.currency || currency)}</div> : null}
             {event.refundMode || event.accountUsed ? (
               <div className="account-trail-meta">
                 {event.refundMode ? <span>Mode: {event.refundMode.replace(/_/g, ' ').toLowerCase()}</span> : null}
                 {event.accountUsed ? <span>Account: {event.accountUsed}</span> : null}
               </div>
             ) : null}
-            {event.returnId ? <span className="account-trail-reference">Return #{event.returnId}</span> : null}
-            {event.externalReference ? <span className="account-trail-reference">Reference: {event.externalReference}</span> : null}
             {event.note ? <p className="account-trail-note">{event.note}</p> : null}
             {event.evidenceUrl ? (
-            <a className="account-trail-evidence" href={event.evidenceUrl} target="_blank" rel="noreferrer">
-              {event.evidenceContentType === 'application/pdf' ? '📄 View payout PDF' : '🔍 View payout screenshot'}
-              {event.evidenceFileName ? ` · ${event.evidenceFileName}` : ''}
-            </a>
-          ) : null}
+              <a className="account-trail-evidence" href={event.evidenceUrl} target="_blank" rel="noreferrer">
+                {event.evidenceContentType === 'application/pdf' ? 'View payout PDF' : 'View payout screenshot'}
+                {event.evidenceFileName ? ` · ${event.evidenceFileName}` : ''}
+              </a>
+            ) : null}
           </article>
         ))}
       </div>

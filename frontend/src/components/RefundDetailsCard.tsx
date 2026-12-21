@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { apiError, sendOrderRefundEmail, syncOrderRefundDetails } from '../api'
-import { formatDate, formatMoney, getPaymentLogoUrl } from '../lib'
+import { formatDate, formatMoney } from '../lib'
+import { resolveBrandKey } from '../brands'
+import { BrandLogo } from './BrandLogo'
 import type { Order, ReturnRecord } from '../types'
 import { Icon, useToast } from './UI'
 
@@ -133,8 +135,8 @@ export function RefundDetailsCard({
   const checkoutRef = summary?.checkoutReference || order.paymentReference || null
 
   const badge = stageMeta(gatewayStatus, Boolean(refundRrn || refundArn), isManualCod)
-  const logoUrl = !isManualCod
-    ? getPaymentLogoUrl(order.paymentProvider, order.paymentGateway, order.paymentMethod)
+  const refundBrand = !isManualCod
+    ? resolveBrandKey(`${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentMethod || ''}`)
     : null
 
   const copyValue = async (label: string, value: string) => {
@@ -295,14 +297,11 @@ export function RefundDetailsCard({
         <div className="refund-fact-tile is-source">
           <span className="refund-fact-label">Refund Source (Credited To)</span>
           <div className="refund-source-value">
-            {logoUrl && (
-              <img
-                src={logoUrl}
-                alt=""
+            {refundBrand && (
+              <BrandLogo
+                brand={refundBrand}
+                variant="logo"
                 className="refund-source-logo"
-                onError={(e) => {
-                  ;(e.currentTarget as HTMLElement).style.display = 'none'
-                }}
               />
             )}
             <strong>{refundSource}</strong>

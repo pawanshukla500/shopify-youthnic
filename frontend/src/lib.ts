@@ -198,17 +198,18 @@ export function normalizeCourierName(
 }
 
 /** Official brand logo URL for couriers and logistics partners (Brandfetch) */
-export function getCourierLogoUrl(courier?: string | null): string {
+export function getCourierLogoUrl(courier?: string | null, theme?: 'light' | 'dark'): string {
   const c = (courier || '').toLowerCase()
-  if (c.includes('amazon') || c.includes('ats')) return '/logos/amazon.svg'
+  const suffix = theme ? `-${theme}.svg` : '.svg'
+  if (c.includes('amazon') || c.includes('ats')) return `/logos/amazon${suffix}`
   if (c.includes('bluedart') || c.includes('blue dart')) return '/logos/bluedart.png'
   if (c.includes('dtdc')) return '/logos/dtdc.png'
   if (c.includes('xpressbee')) return '/logos/xpressbees.png'
   if (c.includes('ekart') || c.includes('proship')) return '/logos/ekart.png'
-  if (c.includes('shadowfax')) return '/logos/shadowfax.svg'
-  if (c.includes('ecom')) return '/logos/ecomexpress.svg'
-  if (c.includes('velocity') || c.includes('shipfastt') || c.includes('shazam')) return '/logos/velocity.svg'
-  return '/logos/delhivery.svg'
+  if (c.includes('shadowfax')) return theme === 'light' ? '/logos/shadowfax.png' : '/logos/shadowfax.svg'
+  if (c.includes('ecom')) return `/logos/ecomexpress${suffix}`
+  if (c.includes('velocity') || c.includes('shipfastt') || c.includes('shazam')) return `/logos/velocity${suffix}`
+  return `/logos/delhivery${suffix}`
 }
 
 /** Official brand logo URL for payment gateways and remittance providers (Brandfetch) */
@@ -216,16 +217,18 @@ export function getPaymentLogoUrl(
   provider?: string | null,
   gateway?: string | null,
   method?: string | null,
-  source?: string | null
+  source?: string | null,
+  theme?: 'light' | 'dark'
 ): string | null {
   const p = `${provider || ''} ${gateway || ''} ${method || ''} ${source || ''}`.toLowerCase()
-  if (p.includes('velocity')) return '/logos/velocity.svg'
-  if (p.includes('gokwik') || p.includes('kwik')) return '/logos/gokwik.svg'
-  if (p.includes('phonepe') || p.includes('phone_pe')) return '/logos/phonepe.svg'
-  if (p.includes('easebuzz')) return '/logos/easebuzz.svg'
-  if (p.includes('razorpay')) return '/logos/razorpay.svg'
-  if (p.includes('cashfree')) return '/logos/cashfree.svg'
-  if (p.includes('delhivery')) return '/logos/delhivery.svg'
+  const suffix = theme ? `-${theme}.svg` : '.svg'
+  if (p.includes('velocity')) return `/logos/velocity${suffix}`
+  if (p.includes('gokwik') || p.includes('kwik')) return `/logos/gokwik${suffix}`
+  if (p.includes('phonepe') || p.includes('phone_pe')) return `/logos/phonepe${suffix}`
+  if (p.includes('easebuzz')) return `/logos/easebuzz${suffix}`
+  if (p.includes('razorpay')) return `/logos/razorpay${suffix}`
+  if (p.includes('cashfree')) return `/logos/cashfree${suffix}`
+  if (p.includes('delhivery')) return `/logos/delhivery${suffix}`
   return null
 }
 

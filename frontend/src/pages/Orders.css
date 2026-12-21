@@ -22,40 +22,37 @@
 
 /* ---------------------------------------------------------------- KPI strip */
 .kpi-strip {
-  /* Content-based: the two groups share one band when both fit (5 + 4 segments at the 150px minimum), otherwise they stack */
+  /* Content-based: keep Sales by payment (5 cards) on one row + compact Needs action below/beside */
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
-.kpi-group { min-width: 0; flex: 1 1 100%; } /* min-width:0 so a phone swipe row scrolls instead of stretching its group */
-.kpi-group:first-child { flex: 5 1 752px; } /* 5 x 150px segments + the bar's 2px of border */
-.kpi-group:last-child { flex: 4 1 602px; } /* 4 x 150px + 2px border */
+.kpi-group { min-width: 0; flex: 1 1 100%; }
+.kpi-group:first-child { flex: 5 1 620px; } /* 5 x 122px segments stay on one row at 1020px */
+.kpi-group:last-child { flex: 4 1 500px; }
 
 .kpi-group-title {
-  margin: 0 0 4px;
-  font-size: 12px;
+  margin: 0 0 3px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--muted);
 }
 
-/* Equal columns per group: each row fills evenly, nothing scrolls or gets cut */
+/* Equal columns per group: each row fills evenly, nothing wraps unnecessarily */
 .kpi-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(122px, 1fr));
+  gap: 8px;
 }
 
-/* Tablet/desktop: cards are size containers so a large amount (e.g. ₹1,23,45,678.90) scales down to fit instead of being cut.
-   Not on phones, where cards size to their content and containment would collapse them. */
+/* Tablet/desktop: cards are size containers so a large amount scales cleanly without wrapping */
 @media (min-width: 641px) {
   .kpi-row > .kpi-stat { container-type: inline-size; }
-  .kpi-row .kpi-stat-value { font-size: clamp(14px, 9.5cqi, 19px); line-height: 1.25; }
+  .kpi-row .kpi-stat-value { font-size: clamp(13px, 8.8cqi, 16px); line-height: 1.25; }
 
-  /* Compact segmented bar (21st.dev "Partition Bar" pattern): one bordered strip per group, thin dividers between stats.
-     Dividers are right/bottom edge shadows clipped by the bar's border, so wrapped rows stay clean with no empty grey cells. */
   .kpi-row {
     gap: 0;
     background: var(--panel);
@@ -66,7 +63,7 @@
   .kpi-strip .kpi-row > .kpi-stat {
     border: 0;
     border-radius: 0;
-    padding: 7px 12px;
+    padding: 5px 10px;
     gap: 0;
     background: transparent;
     box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line);
@@ -320,12 +317,14 @@
 
 /* ------------------------------------------------------- Orders data table */
 .orders-page .table-wrap.orders-table-wrap {
-  max-height: calc(100vh - 148px);
+  max-height: calc(100vh - 132px);
   overflow: auto;
 }
 
 .orders-table {
-  min-width: 1120px;
+  width: 100%;
+  min-width: 880px;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
 }
@@ -336,23 +335,26 @@
   z-index: 6;
   background: var(--panel);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 650;
   letter-spacing: 0;
   text-transform: none;
-  padding: 11px 14px;
+  padding: 7px 6px;
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orders-table td {
   background: var(--panel);
   color: var(--ink-secondary);
-  font-size: 12.5px;
-  padding: 13px 14px;
+  font-size: 12px;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--line-subtle);
-  vertical-align: top;
+  vertical-align: middle;
+  overflow: hidden;
 }
 
 .orders-table tbody tr:last-child td {
@@ -369,9 +371,8 @@
 
 /* Sticky left checkbox column */
 .orders-table td.checkbox-cell {
-  width: 40px;
-  min-width: 40px;
-  padding-left: 16px;
+  width: 28px;
+  padding-left: 8px;
   padding-right: 4px;
   position: sticky;
   left: 0;
@@ -379,53 +380,34 @@
 }
 
 .orders-table th.checkbox-cell {
-  width: 40px;
-  min-width: 40px;
-  padding-left: 16px;
+  width: 28px;
+  padding-left: 8px;
   padding-right: 4px;
   position: sticky;
   left: 0;
   z-index: 7;
 }
 
-/* Sticky right actions column: Dispatch / Print stay reachable while the table scrolls sideways */
-.orders-table th:last-child,
-.orders-table td:last-child {
-  position: sticky;
-  right: 0;
-  box-shadow: -12px 0 12px -12px rgba(15, 23, 42, 0.28);
-}
-.orders-table td:last-child { z-index: 4; }
-.orders-table th:last-child { z-index: 7; }
-
-/* Column width hints */
-.orders-table .col-order {
-  min-width: 210px;
+/* Sticky right actions column ONLY below 920px so 1366x800 (935px table-wrap) shows Status + Logistics 100% unclipped */
+@media (max-width: 920px) {
+  .orders-table th:last-child,
+  .orders-table td:last-child {
+    position: sticky;
+    right: 0;
+    box-shadow: -12px 0 12px -12px rgba(15, 23, 42, 0.24);
+  }
+  .orders-table td:last-child { z-index: 4; }
+  .orders-table th:last-child { z-index: 7; }
 }
 
-.orders-table .col-product {
-  min-width: 200px;
-}
-
-.orders-table .col-customer {
-  min-width: 170px;
-}
-
-.orders-table .col-value {
-  min-width: 130px;
-}
-
-.orders-table .col-pay {
-  min-width: 160px;
-}
-
-.orders-table .col-status {
-  min-width: 130px;
-}
-
-.orders-table .col-logistics {
-  min-width: 165px;
-}
+/* Fixed column tracks summing to 918px so all 8 columns (incl. Print + Download + More) fit inside 935px wrap at 1366x800 with 0px overflow */
+.orders-table .col-order { width: 154px; }
+.orders-table .col-product { width: 150px; }
+.orders-table .col-customer { width: 118px; }
+.orders-table .col-value { width: 92px; }
+.orders-table .col-pay { width: 114px; }
+.orders-table .col-status { width: 114px; }
+.orders-table .col-logistics { width: 148px; }
 
 /* ---------------------------------------------------------- Order name cell */
 .orders-table .order-cell {
@@ -437,15 +419,21 @@
 .orders-table .order-cell-top {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .orders-table .order-name {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .orders-table .order-name:hover {
@@ -458,14 +446,22 @@
   color: #60a5fa;
 }
 
-.orders-table .order-cell-sub {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--muted-light);
+.orders-table .order-cell-meta-line {
+  margin-top: 2px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap; /* wrap date · id · channel so the Status column stays on screen */
+  gap: 4px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.orders-table .order-cell-sub {
+  margin-top: 0;
+  font-size: 10.5px;
+  color: var(--muted-light);
+  white-space: nowrap;
+  flex: none;
 }
 
 /* Compact alert flags (overdue / NDR / support) */
@@ -473,13 +469,14 @@
   font-family: inherit;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 0 5px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 700;
   line-height: 1.5;
   border: 1px solid;
   white-space: nowrap;
+  flex: none;
 }
 
 .orders-table .flag-chip.is-warning {
@@ -537,15 +534,16 @@
 .orders-table .order-state-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 2px 10px 2px 8px;
+  gap: 4px;
+  margin-top: 0;
+  padding: 0 6px 0 5px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 650;
-  line-height: 1.6;
+  line-height: 1.5;
   border: 1px solid;
   white-space: nowrap;
+  flex: none;
 }
 
 .orders-table .order-state-pill.is-ndr-reason {
@@ -641,92 +639,151 @@
 
 /* Larger, readable tag pills inside the meta line */
 .orders-table .shopify-tag-pill {
-  font-size: 12px !important;
-  height: 19px !important;
-  line-height: 17px !important;
+  font-size: 11px !important;
+  height: 18px !important;
+  line-height: 16px !important;
   padding: 0 6px !important;
 }
 
 .orders-table .micro-badge {
-  font-size: 12px;
-  padding: 2px 6px;
+  font-size: 10.5px;
+  padding: 0 5px;
+  line-height: 1.5;
   border-radius: 999px;
+  white-space: nowrap;
+  flex: none;
 }
 
 /* --------------------------------------------------------------- Product */
 .orders-table .order-product-cell {
-  max-width: 260px;
-  align-items: flex-start;
+  display: flex;
+  gap: 7px;
+  max-width: 100%;
+  align-items: center;
 }
 
 .orders-table .product-thumb,
 .orders-table .product-thumb-fallback {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  margin-top: 1px;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  flex: none;
+  object-fit: cover;
+}
+
+.orders-table .product-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .orders-table .product-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orders-table .product-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .orders-table .sku-badge {
-  font-size: 12px;
-  padding: 1px 6px;
+  font-size: 10.5px;
+  padding: 0 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: var(--ord-chip-bg);
   border-color: var(--line);
   color: var(--ink-secondary);
 }
 
 .orders-table .qty-tag {
-  font-size: 12px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .orders-table .more-items-badge {
-  font-size: 12px;
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ord-chip-bg);
+  border: 1px solid var(--line);
+  color: var(--ink-secondary);
+  font-weight: 650;
+  white-space: nowrap;
+  flex: none;
 }
 
 /* --------------------------------------------------------------- Customer */
+.orders-table .customer-cell-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+}
+
+.orders-table .customer-top-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
 .orders-table .customer-name {
   display: block;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink);
-  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
-.orders-table .customer-sub {
-  margin-top: 3px;
-  font-size: 12px;
+.orders-table .customer-top-line .pincode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
   color: var(--muted-light);
-  display: block;
+  flex: none;
 }
 
 .orders-table .customer-loc {
-  margin-top: 3px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  margin-top: 0;
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
   color: var(--muted);
-}
-
-.orders-table .customer-loc .pincode {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  color: var(--muted-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------------------------------------------------------- Value & freight */
+.orders-table .order-value-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .orders-table .order-value {
   display: block;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -734,12 +791,12 @@
 }
 
 .orders-table .order-value-sub {
-  margin-top: 4px;
+  margin-top: 2px;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  font-size: 12px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  font-size: 11.5px;
   color: var(--muted-light);
   white-space: nowrap;
 }
@@ -758,14 +815,15 @@
 }
 
 .orders-table .zone-tag {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--muted);
   background: var(--ord-chip-bg);
   border: 1px solid var(--line);
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 4px;
-  line-height: 1.7;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------- Payment stream */
@@ -861,12 +919,13 @@
 }
 
 .orders-table .pay-sub {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted-light);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orders-table .pay-sub.is-ok {
@@ -887,7 +946,8 @@
 
 .orders-table .pay-sub .pay-ref {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 11px;
+  margin-left: 4px;
   color: var(--muted-light);
 }
 
@@ -896,16 +956,30 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.orders-table .status-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  gap: 4px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orders-table .status-sub {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11px;
   color: var(--muted-light);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orders-table .status-sub .status-dot {
@@ -925,21 +999,38 @@
 
 /* --------------------------------------------------------------- Logistics */
 .orders-table .logistics-cell {
-  width: auto;
+  width: 100%;
   min-width: 0;
-  flex-direction: row;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.orders-table .logistics-actions {
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .orders-table .logistics-awb {
-  font-size: 12px;
-  flex-basis: 100%;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .orders-table .manifest-error {
-  flex-basis: 100%;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 /* Quiet row actions: ghost by default, one filled primary */
@@ -951,6 +1042,7 @@
   white-space: nowrap;
   border-radius: 7px;
   background: var(--panel);
+  white-space: nowrap;
   border-color: var(--line);
   color: var(--ink-secondary);
 }
@@ -1009,29 +1101,77 @@
 }
 
 /* ------------------------------------------------------- Filters & toolbar */
-.orders-page .filters-panel {
-  padding: 14px 16px;
+.orders-page .page-intro {
+  margin-bottom: 14px;
+  gap: 16px;
 }
 
-.orders-page .filters-panel .btn-export {
-  height: 38px;
-}
-
-.orders-page .filters-actions {
+.orders-header-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+
+.orders-header-actions .btn-export {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms cubic-bezier(.2, .8, .2, 1), border-color 120ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.orders-header-actions .btn-export:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.orders-header-actions .btn-export-primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+
+.orders-header-actions .btn-export-primary:hover:not(:disabled) {
+  background: var(--blue-hover);
+  border-color: var(--blue-hover);
+  color: #ffffff;
+}
+
+.orders-page .filters-panel {
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.orders-page .orders-filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.orders-page .filters-panel .btn-export {
+  height: 34px;
 }
 
 .orders-page .filter-count {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 38px;
+  padding: 0 4px;
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 .orders-page .filter-count strong,
@@ -1042,9 +1182,74 @@
 
 /* Tab hint line */
 .orders-page .orders-tab-hint {
-  margin: -8px 0 14px;
+  margin: -4px 0 8px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
+}
+
+/* Compact footer pagination bar */
+.orders-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.orders-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.orders-page-size-group,
+.orders-page-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orders-page-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.orders-page-btn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.orders-page-btn.is-active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--panel);
+}
+
+.orders-page-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.orders-page-indicator {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Bulk bar spacer under the table */
@@ -1055,11 +1260,11 @@
 
 /* ─── Taste Skill 2.6: Unified Tabs, Progress Banner, Modals & 44px Phone Targets ─── */
 .orders-page .orders-tabs-bar {
-  margin-bottom: 16px;
+  margin-bottom: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg, 12px);
-  padding: 4px;
+  padding: 3px;
   box-shadow: none;
 }
 
@@ -1251,7 +1456,7 @@
 }
 
 @media (max-width: 768px) {
-  .orders-page :is(.analytics-tab-btn, .sla-strip-action, .sla-strip-dismiss, .btn-export, .orders-table .btn-pack, .bulk-btn, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .modal-footer .button),
+  .orders-page :is(.analytics-tab-btn, .sla-strip-action, .sla-strip-dismiss, .btn-export, .orders-table .btn-pack, .orders-page-btn, .bulk-btn, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .modal-footer .button),
   .row-more-menu :is(button, a) {
     min-height: 44px;
   }

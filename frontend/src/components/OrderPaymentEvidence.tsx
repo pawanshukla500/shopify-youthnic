@@ -1,5 +1,8 @@
 import { Link } from 'react-router-dom'
-import { formatDate, formatMoney, labelize, getPaymentLogoUrl, isVelocityCourier } from '../lib'
+import { formatDate, formatMoney, labelize, isVelocityCourier } from '../lib'
+import { resolveBrandKey } from '../brands'
+import { resolveOrderSettlementBrand } from '../order-workspace'
+import { BrandLogo } from './BrandLogo'
 import { orderFinancialSummary } from '../../../src/modules/orders/order-financials'
 import type { Order } from '../types'
 import { CopyableBadge, Panel, PanelHeading } from './UI'
@@ -21,209 +24,220 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
     (order.paymentReceivedSource || '').toLowerCase().includes('velocity')
   )
 
-  const paymentLogo = getPaymentLogoUrl(order.paymentProvider, order.paymentGateway, order.paymentMethod)
-  const settlementLogo = getPaymentLogoUrl(
-    undefined,
-    undefined,
-    undefined,
-    isCod && isVelocityShipment ? 'Velocity' : order.paymentReceivedSource
+  const paymentBrand = resolveBrandKey(
+    `${order.paymentProvider || ''} ${order.paymentAggregator || ''} ${order.paymentGateway || ''} ${order.paymentMethod || ''}`
   )
+  // COD cash collection is remitted by the carrier (Velocity/Delhivery), never by the checkout aggregator
+  const codCarrierBrand = isVelocityShipment
+    ? 'Velocity'
+    : order.shipment?.courier || 'Delhivery'
+  const settlementBrand = resolveOrderSettlementBrand(order)
+
+  const paymentSourceText = `${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase()
+  const providerDisplay = isCod
+    ? isVelocityShipment
+      ? 'Velocity COD'
+      : order.shipment?.courier
+        ? /delhivery/i.test(order.shipment.courier)
+          ? 'Delhivery COD'
+          : `${order.shipment.courier} COD`
+        : order.paymentReceivedSource && (order.paymentReceivedSource === 'DELHIVERY_REMITTANCE' || /delhivery/i.test(order.paymentReceivedSource))
+          ? 'Delhivery COD'
+          : 'Cash on Delivery'
+    : paymentSourceText.includes('phonepe') || paymentSourceText.includes('phone_pe') || (order.tags || '').toLowerCase().includes('phonepe')
+      ? 'PhonePe'
+      : paymentSourceText.includes('gokwik') || paymentSourceText.includes('easebuzz') || (order.tags || '').toLowerCase().includes('gokwik')
+        ? `GoKwik${order.paymentProvider ? ` (${order.paymentProvider})` : ' (Easebuzz)'}`
+        : order.paymentProvider || order.paymentGateway || 'Prepaid'
+
+  const remittanceStatusText = isCod && isVelocityShipment && order.shipment?.codRemitted
+    ? (order.paymentReceivedUtr || (order.shipment?.codRemittanceRef && order.shipment.codRemittanceRef !== 'VELOCITY_REMITTANCE'))
+      ? 'Remitted by Velocity via Bank UTR'
+      : 'Remitted · UTR in transit'
+    : isCod && isVelocityShipment && order.shipment?.codCollected
+      ? 'Cash collected · Awaiting remittance'
+      : !order.paymentReceivedAt
+        ? isCod
+          ? 'Awaiting delivery & collection'
+          : 'Awaiting gateway settlement'
+        : !order.paymentReceivedUtr
+          ? 'Receipt recorded · UTR missing'
+          : 'Settled with Bank UTR'
+
+  const netBankCredit = order.paymentReceivedAt
+    ? formatMoney(order.paymentReceivedAmount, order.currency)
+    : order.shipment?.codRemittedAmount
+      ? formatMoney(order.shipment.codRemittedAmount, order.currency)
+      : null
+
+  const bankUtr = order.paymentReceivedUtr || (
+    order.shipment?.codRemittanceRef && order.shipment.codRemittanceRef !== 'VELOCITY_REMITTANCE'
+      ? order.shipment.codRemittanceRef
+      : null
+  )
+  const settlementRef = order.paymentReceivedRef || order.shipment?.codRemittanceRef || null
+  const settledAt = order.paymentReceivedAt || order.shipment?.codRemittedAt || null
+  const txnId = order.gatewayTransactionId || order.paymentProviderPaymentId || null
+  const refundRrn = order.refundSummary?.refundRrn || order.refundRrn
+  const refundArn = order.refundSummary?.refundArn || order.refundArn
+  const refundSource = order.refundSummary?.refundSource || order.refundSource
+
+  const feeBreakdown = order.gatewaySettlementOrders?.length
+    ? (() => {
+        const mdr = order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.serviceCharge || 0), 0)
+        const gst = order.gatewaySettlementOrders.reduce((s, r) => s + Number(r.gst || 0), 0)
+        return `MDR ${formatMoney(mdr, order.currency)} + GST ${formatMoney(gst, order.currency)}`
+      })()
+    : null
 
   return (
     <Panel className="order-payment-evidence">
       <PanelHeading title="Payment & bank evidence" />
       <div className="order-evidence-columns">
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <h3 style={{ margin: 0 }}>Customer payment</h3>
-            {paymentLogo && (
-              <img
-                src={paymentLogo}
-                alt=""
-                style={{ height: '22px', maxWidth: '85px', objectFit: 'contain' }}
-                onError={(e) => {
-                  ;(e.currentTarget as HTMLElement).style.display = 'none'
-                }}
+        {/* Left: Customer Payment */}
+        <div className="order-evidence-card">
+          <div className="order-evidence-head">
+            <div>
+              <h3>Customer payment</h3>
+              <span className="order-evidence-sub">
+                {isCod ? 'Cash on Delivery (COD)' : 'Pre-paid (Online)'} · {labelize(order.financialStatus)}
+              </span>
+            </div>
+            {paymentBrand && (
+              <BrandLogo
+                brand={paymentBrand}
+                variant="logo"
+                style={{ height: '18px', maxWidth: '88px', objectFit: 'contain' }}
               />
             )}
           </div>
-          <dl>
-            <div>
-              <dt>Payment Mode</dt>
-              <dd>
-                <strong>{isCod ? 'Cash on Delivery (COD)' : 'Pre-paid (Online)'}</strong>
-              </dd>
-            </div>
-            <div>
-              <dt>Status</dt>
-              <dd>{labelize(order.financialStatus)}</dd>
-            </div>
-            <div>
-              <dt>Recorded paid amount</dt>
-              <dd>{paid === null ? 'Not available' : formatMoney(paid, order.currency)}</dd>
-            </div>
+
+          <div className="order-evidence-headline">
+            <strong>{paid === null ? '₹0.00' : formatMoney(paid, order.currency)}</strong>
+            <span className={`shopify-pill ${paid && paid > 0 ? 'shopify-pill-paid' : 'shopify-pill-pending'}`}>
+              {paid && paid > 0 ? 'Recorded' : labelize(order.financialStatus)}
+            </span>
+          </div>
+
+          <dl className="order-evidence-grid">
             <div>
               <dt>Provider / Gateway</dt>
-              <dd>
-                {isCod
-                  ? (isVelocityShipment
-                      ? 'Velocity COD'
-                      : (order.shipment?.courier
-                          ? (/delhivery/i.test(order.shipment.courier) ? 'Delhivery COD' : `${order.shipment.courier} COD`)
-                          : order.paymentReceivedSource && (order.paymentReceivedSource === 'DELHIVERY_REMITTANCE' || /delhivery/i.test(order.paymentReceivedSource))
-                            ? 'Delhivery COD'
-                            : 'COD'))
-                  : (`${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase().includes('phonepe') ||
-                     `${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase().includes('phone_pe') ||
-                     (order.tags || '').toLowerCase().includes('phonepe')
-                      ? 'PhonePe'
-                      : (`${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase().includes('gokwik') ||
-                         `${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase().includes('easebuzz') ||
-                         (order.tags || '').toLowerCase().includes('gokwik')
-                          ? 'GoKwik (Easebuzz)'
-                          : (order.paymentProvider || order.paymentGateway || 'Prepaid')))}
-              </dd>
+              <dd>{providerDisplay}</dd>
             </div>
-            <div>
-              <dt>Transaction ID</dt>
-              <dd>
-                {order.gatewayTransactionId ? (
-                  <CopyableBadge text={order.gatewayTransactionId} />
-                ) : (
-                  'Not recorded'
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Checkout reference</dt>
-              <dd>
-                {order.paymentReference ? <CopyableBadge text={order.paymentReference} /> : 'Not recorded'}
-              </dd>
-            </div>
-            {(order.refundSummary?.isRefunded || order.refundRrn || order.refundArn || order.refundSource) && (
+            {order.paymentInstrument && (
+              <div>
+                <dt>Payment instrument</dt>
+                <dd>{order.paymentInstrument}</dd>
+              </div>
+            )}
+            {txnId && (
+              <div>
+                <dt>Transaction ID</dt>
+                <dd><CopyableBadge text={txnId} monospace /></dd>
+              </div>
+            )}
+            {order.paymentReference && (
+              <div>
+                <dt>Checkout reference</dt>
+                <dd><CopyableBadge text={order.paymentReference} monospace /></dd>
+              </div>
+            )}
+            {(order.refundSummary?.isRefunded || refundRrn || refundArn || refundSource) && (
               <>
                 <div>
                   <dt>Refund RRN (Bank / UPI)</dt>
-                  <dd>
-                    {order.refundSummary?.refundRrn || order.refundRrn ? (
-                      <CopyableBadge text={(order.refundSummary?.refundRrn || order.refundRrn)!} />
-                    ) : (
-                      'Awaiting bank RRN'
-                    )}
-                  </dd>
+                  <dd>{refundRrn ? <CopyableBadge text={refundRrn} monospace /> : 'Awaiting bank RRN'}</dd>
                 </div>
-                {(order.refundSummary?.refundArn || order.refundArn) && (
+                {refundArn && (
                   <div>
-                    <dt>Gateway Refund ARN</dt>
-                    <dd>
-                      <CopyableBadge text={(order.refundSummary?.refundArn || order.refundArn)!} />
-                    </dd>
+                    <dt>Gateway refund ARN</dt>
+                    <dd><CopyableBadge text={refundArn} monospace /></dd>
                   </div>
                 )}
-                {(order.refundSummary?.refundSource || order.refundSource) && (
+                {refundSource && (
                   <div>
-                    <dt>Refund Source</dt>
-                    <dd>
-                      <strong>{order.refundSummary?.refundSource || order.refundSource}</strong>
-                    </dd>
+                    <dt>Refund source</dt>
+                    <dd><strong>{refundSource}</strong></dd>
                   </div>
                 )}
               </>
             )}
           </dl>
-          <p>
+
+          <p className="order-evidence-note">
             {isCod
               ? isVelocityShipment
-                ? 'COD order handled via Velocity. Cash is collected at doorstep by the delivery agent and remitted directly to Youthnic.'
-                : 'Customer payment is collected at doorstep in cash by the courier partner upon delivery.'
-              : `Prepaid order: payment was captured at checkout via ${order.paymentProvider || order.paymentGateway || 'online payment gateway'}.`}
+                ? 'COD handled by Velocity — cash collected at doorstep and remitted directly.'
+                : 'Doorstep COD collection by the courier partner upon delivery.'
+              : `Prepaid payment captured via ${order.paymentProvider || order.paymentGateway || 'online gateway'}.`}
           </p>
         </div>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <h3 style={{ margin: 0 }}>Bank settlement & Remittance</h3>
-            {settlementLogo && (
-              <img
-                src={settlementLogo}
-                alt=""
-                style={{ height: '22px', maxWidth: '85px', objectFit: 'contain' }}
-                onError={(e) => {
-                  ;(e.currentTarget as HTMLElement).style.display = 'none'
-                }}
+
+        {/* Right: Bank Settlement & Remittance */}
+        <div className="order-evidence-card">
+          <div className="order-evidence-head">
+            <div>
+              <h3>Bank settlement &amp; Remittance</h3>
+              <span className="order-evidence-sub">{remittanceStatusText}</span>
+            </div>
+            {settlementBrand && (
+              <BrandLogo
+                brand={settlementBrand}
+                variant="logo"
+                style={{ height: '18px', maxWidth: '88px', objectFit: 'contain' }}
               />
             )}
           </div>
-          <dl>
+
+          <div className="order-evidence-headline">
+            <strong>{netBankCredit ?? 'Not received yet'}</strong>
+            <span className={`shopify-pill ${netBankCredit ? (bankUtr ? 'shopify-pill-paid' : 'shopify-pill-progress') : 'shopify-pill-neutral'}`}>
+              {netBankCredit ? (bankUtr ? 'UTR Recorded' : 'Credited') : 'Pending'}
+            </span>
+          </div>
+
+          <dl className="order-evidence-grid">
             <div>
-              <dt>Remittance Status</dt>
-              <dd>
-                {isCod && isVelocityShipment && order.shipment?.codRemitted
-                  ? (order.paymentReceivedUtr || (order.shipment?.codRemittanceRef && order.shipment.codRemittanceRef !== 'VELOCITY_REMITTANCE'))
-                    ? 'Remitted by Velocity via Bank UTR'
-                    : 'Remitted by Velocity · Bank UTR in transit'
-                  : isCod && isVelocityShipment && order.shipment?.codCollected
-                  ? 'Cash Collected · Awaiting Velocity Remittance Cycle'
-                  : !order.paymentReceivedAt
-                  ? isCod
-                    ? 'Awaiting delivery & cash collection'
-                    : 'Awaiting gateway bank settlement'
-                  : !order.paymentReceivedUtr
-                  ? 'Receipt recorded · bank UTR missing'
-                  : 'Bank receipt and UTR recorded'}
-              </dd>
-            </div>
-            <div>
-              <dt>Net bank credit</dt>
-              <dd>
-                {order.paymentReceivedAt
-                  ? formatMoney(order.paymentReceivedAmount, order.currency)
-                  : order.shipment?.codRemittedAmount
-                  ? formatMoney(order.shipment.codRemittedAmount, order.currency)
-                  : 'Not received yet'}
-              </dd>
-            </div>
-            <div>
-              <dt>Bank UTR</dt>
-              <dd>
-                {order.paymentReceivedUtr ? (
-                  <CopyableBadge text={order.paymentReceivedUtr} />
-                ) : order.shipment?.codRemittanceRef && order.shipment.codRemittanceRef !== 'VELOCITY_REMITTANCE' ? (
-                  <CopyableBadge text={order.shipment.codRemittanceRef} />
-                ) : (
-                  'Not recorded'
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Settlement reference</dt>
-              <dd>
-                {order.paymentReceivedRef ? (
-                  <CopyableBadge text={order.paymentReceivedRef} />
-                ) : order.shipment?.codRemittanceRef ? (
-                  <CopyableBadge text={order.shipment.codRemittanceRef} />
-                ) : (
-                  'Not recorded'
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Recorded on</dt>
-              <dd>{formatDate(order.paymentReceivedAt || order.shipment?.codRemittedAt)}</dd>
-            </div>
-            <div>
-              <dt>Settlement Source</dt>
+              <dt>Settlement source</dt>
               <dd>
                 {isCod && isVelocityShipment
                   ? 'Velocity COD Remittance'
-                  : labelize(order.paymentReceivedSource) || (isCod ? 'Courier COD' : 'Payment Gateway')}
+                  : labelize(order.paymentReceivedSource) || (isCod ? `${codCarrierBrand} COD` : 'Payment Gateway')}
               </dd>
             </div>
-            <div>
-              <dt>Gateway fee</dt>
-              <dd>{formatMoney(order.gatewayFee, order.currency)}</dd>
-            </div>
+            {settledAt && (
+              <div>
+                <dt>Recorded on</dt>
+                <dd>{formatDate(settledAt)}</dd>
+              </div>
+            )}
+            {bankUtr && (
+              <div>
+                <dt>Bank UTR</dt>
+                <dd><CopyableBadge text={bankUtr} monospace /></dd>
+              </div>
+            )}
+            {settlementRef && settlementRef !== bankUtr && (
+              <div>
+                <dt>Settlement reference</dt>
+                <dd><CopyableBadge text={settlementRef} monospace /></dd>
+              </div>
+            )}
+            {(Number(order.gatewayFee || 0) > 0 || !isCod) && (
+              <div>
+                <dt>Gateway fee</dt>
+                <dd>
+                  {Number(order.gatewayFee || 0) > 0
+                    ? `${formatMoney(order.gatewayFee, order.currency)}${feeBreakdown ? ` (${feeBreakdown})` : ''}`
+                    : '—'}
+                </dd>
+              </div>
+            )}
           </dl>
-          <Link to="/remittance">Review remittance reports</Link>
+
+          <div className="order-evidence-footer">
+            <Link to="/remittance">Review remittance reports</Link>
+          </div>
         </div>
       </div>
     </Panel>

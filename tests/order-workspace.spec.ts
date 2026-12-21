@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contactPhone, displayTrackingEvents, hasCustomerDelivery } from '../frontend/src/order-workspace';
+import { compactOrderDate, contactPhone, displayTrackingEvents, hasCustomerDelivery, resolveOrderSettlementBrand } from '../frontend/src/order-workspace';
 import type { Order, TrackingLog } from '../frontend/src/types';
 
 const scan = (id: number, overrides: Partial<TrackingLog> = {}): TrackingLog => ({
@@ -32,5 +32,44 @@ describe('order workspace presentation', () => {
     expect(hasCustomerDelivery({ status: 'IN_TRANSIT', shipment: { trackingStatus: 'Not delivered' } } as Order)).toBe(false);
     expect(hasCustomerDelivery({ status: 'DELIVERED' } as Order)).toBe(true);
     expect(hasCustomerDelivery({ status: 'RETURN_REQUESTED', deliveredAt: '2026-10-17T00:00:00Z' } as Order)).toBe(true);
+  });
+  it('resolves COD settlement brand to the shipping carrier instead of checkout aggregator', () => {
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'COD',
+      paymentGateway: 'gokwik',
+      paymentAggregator: 'GoKwik',
+      shipment: { paymentMode: 'COD', courier: 'Delhivery Express', waybillNumber: '12345' },
+    } as Order)).toBe('delhivery');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'COD',
+      paymentGateway: 'gokwik',
+      shipment: { paymentMode: 'COD', courier: 'Velocity (Amazon Transportation)', waybillNumber: 'VELP0910897018' },
+    } as Order)).toBe('velocity');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'Prepaid',
+      paymentGateway: 'phonepe_pg',
+      paymentProvider: 'PhonePe',
+      paymentReceivedSource: 'PHONEPE_SETTLEMENT',
+    } as Order)).toBe('phonepe');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'COD',
+      paymentReceivedSource: 'MANUAL',
+      shipment: { paymentMode: 'COD', courier: 'Delhivery Express', waybillNumber: '12345' },
+    } as Order)).toBe('delhivery');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'Prepaid',
+      paymentGateway: 'phonepe_pg',
+      paymentProvider: 'PhonePe',
+      paymentReceivedSource: 'PG_SETTLEMENT_REPORT',
+    } as Order)).toBe('phonepe');
+  });
+  it('formats compact order timestamps without verbose year noise and preserves invalid input safely', () => {
+    expect(compactOrderDate('2026-12-18T14:53:00Z')).toMatch(/18\s+Dec/);
+    expect(compactOrderDate(null)).toBe('—');
+    expect(compactOrderDate('not-a-date')).toBe('not-a-date');
   });
 });

@@ -103,7 +103,7 @@ export interface RemittanceDefaults {
 const AWB_COLUMN = [/^(waybill|awb|lrn)( number| no| num)?$/, /waybill|^awb|awb no|tracking (number|id)|\blrn\b/];
 const ORDER_COLUMN = [
   /platform order (id|number|no|name)/,
-  /merchant order (id|number|no)/,
+  /merchant order (id|number|no)|merchantorderid/,
   /^(client )?order (number|no|id|name|ref|reference)$/,
   /merchant order id|order id|order no|order number|order name|client order|reference (number|no|id)|^reference$/,
   /udf[1-5]/,
@@ -1013,6 +1013,99 @@ export async function importDelhiveryCharges(
 
 const SETTLED_STATES = /(success|settled|processed|completed|paid|credited|captured)/i;
 const UNSETTLED_STATES = /(pending|failed|cancelled|canceled|rejected|declined|reversed|dropped)/i;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+function parseRawAmount(value?: string | null): number | null {
+  if (value === undefined || value === null) return null;
+  const text = String(value)
+    .trim()
+    .replace(/^(rs\.?|inr|₹)\s*/i, '')
+    .replace(/\s*(dr|cr)\.?$/i, '');
+  if (!text) return null;
+  const negative = /^\(.*\)$/.test(text) || /^-/.test(text);
+  const digits = text.replace(/[^0-9.]/g, '');
+  if (!digits || !/\d/.test(digits)) return null;
+  const amount = parseFloat(digits);
+  if (!Number.isFinite(amount)) return null;
+  return negative ? -amount : amount;
+}
+
+function rowVal(row: Record<string, string>, ...keys: string[]): string {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== '') return String(row[key]).trim();
+  }
+  const byNorm = new Map<string, string>();
+  for (const [k, v] of Object.entries(row)) {
+    if (v !== undefined && v !== '') byNorm.set(k.toLowerCase().replace(/[^a-z0-9]/g, ''), String(v).trim());
+  }
+  for (const key of keys) {
+    const hit = byNorm.get(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    if (hit) return hit;
+  }
+  return '';
+}
+
+export function normalizePhonePeInstrument(raw?: string | null): string | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const up = s.toUpperCase();
+  if (up === 'UPI_FULFILMENT' || up === 'UPI') return 'UPI';
+  if (up === 'UPI_CC_FULFILMENT') return 'RuPay Credit Card UPI';
+  if (up === 'PG_CC_FULFILMENT' || up === 'CREDIT_CARD') return 'Credit Card';
+  if (up === 'PG_DC_FULFILMENT' || up === 'DEBIT_CARD') return 'Debit Card';
+  if (up === 'PG_NB_FULFILMENT' || up === 'NET_BANKING') return 'NetBanking';
+  if (up.includes('WALLET')) return 'Wallet';
+  return s;
+}
+
+const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+const istYmdOf = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
+function swapDayMonthIst(d: Date): Date | null {
+  const ist = new Date(d.getTime() + IST_OFFSET_MS);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const day = ist.getUTCDate();
+  if (month > 12 || day > 12 || month === day) return null;
+  const time = ist.toISOString().slice(11, 19);
+  const swapped = new Date(`${year}-${String(day).padStart(2, '0')}-${String(month).padStart(2, '0')}T${time}+05:30`);
+  return Number.isNaN(swapped.getTime()) ? null : swapped;
+}
+
+/**
+ * PhonePe exports use DD-MM-YYYY, which US-locale Excel swaps to M/D/YYYY on days <= 12.
+ * PhonePeReferenceId (TYYMMDD...) gives the exact transaction date to un-swap reliably.
+ */
+function resolveGatewayDates(
+  txnStr: string,
+  settleStr: string,
+  phonePeRef: string
+): { txnDate: Date | null; settleDate: Date | null } {
+  let txnDate = parseDateLoose(txnStr);
+  let settleDate = parseDateLoose(settleStr);
+  const refMatch = phonePeRef.match(/^T(\d{2})(\d{2})(\d{2})/i);
+  if (refMatch) {
+    const refYmd = `20${refMatch[1]}-${refMatch[2]}-${refMatch[3]}`;
+    if (txnDate && istYmdOf(txnDate) !== refYmd) {
+      const swappedTxn = swapDayMonthIst(txnDate);
+      if (swappedTxn && istYmdOf(swappedTxn) === refYmd) txnDate = swappedTxn;
+    } else if (!txnDate) {
+      txnDate = new Date(`${refYmd}T00:00:00+05:30`);
+    }
+  }
+  const anchor = txnDate || settleDate;
+  if (settleDate && txnDate) {
+    const diffDays = (Date.parse(istYmdOf(settleDate)) - Date.parse(istYmdOf(txnDate))) / 86_400_000;
+    if (diffDays < 0 || diffDays > 10) {
+      const swappedSettle = swapDayMonthIst(settleDate);
+      if (swappedSettle) {
+        const swappedDiff = (Date.parse(istYmdOf(swappedSettle)) - Date.parse(istYmdOf(txnDate))) / 86_400_000;
+        if (swappedDiff >= 0 && swappedDiff <= 7) settleDate = swappedSettle;
+      }
+    }
+  }
+  return { txnDate: anchor ? txnDate : null, settleDate };
+}
 
 export async function importGatewaySettlement(
   fileName: string,
@@ -1023,24 +1116,29 @@ export async function importGatewaySettlement(
   defaults: RemittanceDefaults = {}
 ): Promise<ImportResult> {
   const headers = sheets.flatMap((s) => s.headers);
+  const hasPhonePeColumns = headers.some((h) => /phonepe|merchantreferenceid|bankreferenceno/i.test(h.replace(/\s+/g, '')));
   const columns = {
     order: pickColumn(headers, ORDER_COLUMN),
     transaction: pickColumn(headers, [
-      /merchant trxn id|easebuzz trxn id|merchant transaction id|pg transaction id|phonepe reference id|provider reference id|pg reference id|transaction id|txn ?id|txnid|trxn ?id/,
+      /merchant trxn id|easebuzz trxn id|merchant transaction id|merchant reference id|merchantreferenceid|pg transaction id|phonepe reference id|phonepereferenceid|provider reference id|pg reference id|transaction id|txn ?id|txnid|trxn ?id/,
       /easepayid|payment id|^reference$/,
     ]),
-    settlementRef: pickColumn(headers, [/settlement (id|ref|reference|number)|payout (id|ref)/]),
-    utr: pickColumn(headers, [/settlement utr|payout utr/, /^utr( no| number)?$|bank transaction id|bank utr|bank reference/, /utr|bank ref/]),
-    date: pickColumn(headers, [/settlement date|settled (on|date)|payout (actual )?date|settlement time/, /^date$|date/]),
-    amount: pickColumn(headers, [
+    settlementRef: pickColumn(headers, [/settlement (id|ref|reference|number)|settlementid|payout (id|ref)/]),
+    utr: pickColumn(headers, [/settlement utr|payout utr|bankreferenceno|bank reference no/, /^utr( no| number)?$|bank transaction id|bank utr|bank reference/, /utr|bank ref/]),
+    date: pickColumn(headers, [/settlement date|settlementdate|settled (on|date)|payout (actual )?date|settlement time/, /^date$|date/]),
+    txnDate: pickColumn(headers, [/transaction date|transactiondate/]),
+    netAmount: pickColumn(headers, [
       /settlement amount|settled amount|net settlement|payout amount|payable amount|net payable|net amount|amount settled/,
       /^credit$|^net credit$/,
-      /^amount$|amount/,
     ]),
-    fee: pickColumn(headers, [/total charges|fee|mdr|service charge|commission/]),
+    grossAmount: pickColumn(headers, [/transaction amount|gross amount|order amount|split amount/]),
+    amount: undefined as string | undefined,
+    fee: pickColumn(headers, [/total charges|service charge|\bfee\b|\bmdr\b|commission/]),
     tax: undefined as string | undefined,
     status: pickColumn(headers, [/settlement status|^status$|^state$/]),
+    paymentType: pickColumn(headers, [/transaction type|payment type|paymenttype|^type$/]),
   };
+  columns.amount = columns.netAmount || pickColumn(headers, [/^amount$|amount/]);
   // "Fee (incl. GST)" matches both patterns; never add the same column twice.
   columns.tax = pickColumn(
     headers.filter((h) => h !== columns.fee),
@@ -1051,6 +1149,8 @@ export async function importGatewaySettlement(
   const unmatched: string[] = [];
   const settlementRefs = new Set(columns.settlementRef ? rowsOf(sheets).map(({ row }) => row[columns.settlementRef!]).filter(Boolean) : []);
   const fileUtrs = new Set(columns.utr ? rowsOf(sheets).map(({ row }) => row[columns.utr!]).filter(Boolean) : []);
+  const settleDates = new Set(columns.date ? rowsOf(sheets).map(({ row }) => row[columns.date!]).filter(Boolean) : []);
+  const multiBatchFile = settlementRefs.size > 1 || fileUtrs.size > 1 || settleDates.size > 1;
   const typedUtr = settlementRefs.size <= 1 && fileUtrs.size <= 1 && (!fileUtrs.size || fileUtrs.has(defaults.utr || '')) ? defaults.utr : undefined;
   if (defaults.utr && !typedUtr) notes.push('The typed UTR was not applied to this mixed settlement file. Correct individual order evidence.');
   if (!columns.order && !columns.transaction) {
@@ -1083,11 +1183,19 @@ export async function importGatewaySettlement(
       utr: string;
       at: Date;
       ref: string;
+      phonePeRef?: string;
+      instrument?: string | null;
+      isPhonePe?: boolean;
+      currentProvider?: string | null;
+      currentRef?: string | null;
+      currentInstrument?: string | null;
     }
   >();
   const ambiguousOrders = new Set<number>();
   const matchedOrders: MatchedOrderSummary[] = [];
   const collectedSettledRows: Array<{
+    batchKey: string;
+    settlementDate: Date | null;
     orderId: number | null;
     shopifyOrderName: string | null;
     merchantTrxnId: string | null;
@@ -1103,6 +1211,8 @@ export async function importGatewaySettlement(
     status: string;
   }> = [];
   const collectedRefundRows: Array<{
+    batchKey: string;
+    settlementDate: Date | null;
     orderId: number | null;
     returnId: number | null;
     shopifyOrderName: string | null;
@@ -1115,11 +1225,32 @@ export async function importGatewaySettlement(
     status: string;
   }> = [];
 
+  const sheetMeta = sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0)?.metadata || {};
+  const cleanNameForId = fileName.replace(/#[^#]+$/, '');
+  const extractStrictPt = (s?: string | null) =>
+    s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
+  const normalizeRef = (s?: string | null) => {
+    const v = (s || '').trim();
+    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
+  };
+  const metaRef = normalizeRef(sheetMeta.payoutRef);
+  const defaultRef = normalizeRef(defaults.remittanceRef);
+  const strictDefaultRef =
+    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
+    extractStrictPt(defaults.remittanceRef) ||
+    (defaultRef && /^PT/.test(defaultRef) ? defaultRef : null) ||
+    extractStrictPt(cleanNameForId) ||
+    metaRef ||
+    defaultRef;
+  const fileDefaultBatchRef = strictDefaultRef || '';
+  const fallbackFileBatchId = cleanNameForId.replace(/\.[^.]+$/, '');
+
   let rowCount = 0;
   let skippedState = 0;
   let codRows = 0;
   let refundDebitsMatched = 0;
   let totalSettled = 0;
+  let sawPhonePeFrom = false;
   for (const { row } of rowsOf(sheets)) {
     const orderRef = columns.order ? row[columns.order] : '';
     const txn = columns.transaction ? row[columns.transaction] : '';
@@ -1133,18 +1264,35 @@ export async function importGatewaySettlement(
       }
     }
 
-    const txnType = (row['Transaction Type'] || row['transaction type'] || row['Type'] || row['type'] || '').toLowerCase();
-    const debitVal = parseAmount(row['Debit'] || row['debit']);
-    const isRefundDebit = txnType === 'refund' || (debitVal !== null && debitVal > 0);
+    const txnType = (columns.paymentType ? row[columns.paymentType] : rowVal(row, 'Transaction Type', 'PaymentType', 'Type')).toLowerCase();
+    const debitVal = parseAmount(rowVal(row, 'Debit'));
+    const isRefundDebit = /^(refund|reversal|chargeback|debit)/.test(txnType) || (debitVal !== null && debitVal > 0);
     const utr = (columns.utr ? row[columns.utr] : '') || typedUtr || '';
-    const at = (columns.date && parseDateLoose(row[columns.date])) || new Date();
-    const rawMerchantTrxnId = (row['Merchant Trxn ID'] || row['merchant transaction id'] || row['Merchant Reference ID'] || row['merchant reference id'] || row['txnid'] || txn || '').trim();
-    const rawEasebuzzTrxnId = (row['Easebuzz Trxn ID'] || row['easepayid'] || row['PhonePe Reference ID'] || row['phonepe reference id'] || row['Provider Reference ID'] || '').trim();
-    const rawPhone = (row['Customer Phone'] || row['customer phone'] || row['Phone'] || '').trim();
-    const rawEmail = (row['Customer Email'] || row['customer email'] || row['Email'] || '').trim();
-    const rawRefundId = (row['Refund ID'] || row['refund id'] || '').trim();
-    const rawRrn = (row['Transaction Reference Number'] || row['Transaction Reference No'] || row['ref_no'] || '').trim();
-    const rawUdf1 = (row['UDF1'] || row['udf1'] || '').trim();
+    const rawMerchantTrxnId = rowVal(row, 'Merchant Trxn ID', 'Merchant Transaction ID', 'Merchant Reference ID', 'MerchantReferenceId', 'Merchant Order Id', 'txnid') || txn.trim();
+    const rawEasebuzzTrxnId = rowVal(row, 'Easebuzz Trxn ID', 'easepayid', 'PhonePe Reference ID', 'PhonePeReferenceId', 'PhonePe Transaction Id', 'Provider Reference ID');
+    const rawPhone = rowVal(row, 'Customer Phone', 'Phone');
+    const rawEmail = rowVal(row, 'Customer Email', 'Email');
+    const rawRefundId = rowVal(row, 'Refund ID');
+    const rawRrn = rowVal(row, 'Transaction Reference Number', 'Transaction Reference No', 'ref_no');
+    const rawUdf1 = rowVal(row, 'UDF1');
+    const rawFrom = rowVal(row, 'From');
+    const rawInstrument = rowVal(row, 'Instrument');
+    if (/phonepe/i.test(rawFrom)) sawPhonePeFrom = true;
+    const isPhonePeRow = kind === 'PHONEPE_SETTLEMENT' || hasPhonePeColumns || /^T\d{6,}/i.test(rawEasebuzzTrxnId) || /phonepe/i.test(rawFrom);
+
+    const { txnDate: parsedTxnDate, settleDate: parsedSettleDate } = resolveGatewayDates(
+      (columns.txnDate ? row[columns.txnDate] : '') || rowVal(row, 'Transaction Date', 'TransactionDate', 'CreationDate'),
+      columns.date ? row[columns.date] : '',
+      rawEasebuzzTrxnId
+    );
+    const at = parsedSettleDate || parsedTxnDate || new Date();
+    const rowTxnDate = parsedTxnDate || at;
+    const rowSettlementRef = (columns.settlementRef && row[columns.settlementRef]) || '';
+    const rowBatchKey =
+      rowSettlementRef ||
+      fileDefaultBatchRef ||
+      (multiBatchFile ? utr || istYmdOf(at) : '') ||
+      '';
 
     const order =
       (orderRef && (await findOrderByReference(orderRef))) ||
@@ -1161,6 +1309,8 @@ export async function importGatewaySettlement(
       if (!order) {
         unmatched.push(orderRef || txn);
         collectedRefundRows.push({
+          batchKey: rowBatchKey,
+          settlementDate: parsedSettleDate || at,
           orderId: null,
           returnId: null,
           shopifyOrderName: null,
@@ -1257,13 +1407,13 @@ export async function importGatewaySettlement(
         returnId: matchingReturn?.id || null,
         eventType: 'REFUND_SETTLED',
         actorType: 'SYSTEM',
-        source: kind === 'GOKWIK_SETTLEMENT' ? 'GOKWIK_SETTLEMENT' : 'PG_SETTLEMENT_REPORT',
+        source: kind === 'GOKWIK_SETTLEMENT' ? 'GOKWIK_SETTLEMENT' : isPhonePeRow ? 'PHONEPE_SETTLEMENT' : 'PG_SETTLEMENT_REPORT',
         status: 'COMPLETED',
         amount: debitAmount,
         refundMode: 'ORIGINAL_PAYMENT_METHOD',
         externalReference: utr || null,
         note: `Gateway refund debited against settlement batch UTR ${utr || 'pending'}.`,
-        metadata: { settlementRef: (columns.settlementRef && row[columns.settlementRef]) || utr || txn },
+        metadata: { settlementRef: rowSettlementRef || utr || txn },
       });
 
       refundDebitsMatched++;
@@ -1279,6 +1429,8 @@ export async function importGatewaySettlement(
       });
 
       collectedRefundRows.push({
+        batchKey: rowBatchKey,
+        settlementDate: parsedSettleDate || at,
         orderId: order.id,
         returnId: matchingReturn?.id || null,
         shopifyOrderName: order.shopifyOrderName,
@@ -1293,33 +1445,58 @@ export async function importGatewaySettlement(
       continue;
     }
 
-    const splitGstSum =
-      (parseAmount(row['IGST'] || row['igst']) || 0) +
-      (parseAmount(row['CGST'] || row['cgst']) || 0) +
-      (parseAmount(row['SGST'] || row['sgst']) || 0);
-    const rawSc = parseAmount(row['Service Charge'] || row['service charge'] || (columns.fee ? row[columns.fee] : null)) ?? 0;
-    const rawGst = parseAmount(row['GST'] || row['gst'] || row['Total Tax'] || row['total tax']) ?? (splitGstSum > 0 ? splitGstSum : (columns.tax ? parseAmount(row[columns.tax]) : null) ?? 0);
-    const parsedSettlementAmt =
-      parseAmount(row['Settlement Amount'] || row['settlement amount']) ??
-      (columns.amount ? parseAmount(row[columns.amount]) : null);
-    const rawTxnAmt =
-      parseAmount(
-        row['Transaction Amount'] ||
-        row['transaction amount'] ||
-        row['Gross Amount'] ||
-        row['gross amount'] ||
-        row['Order Amount'] ||
-        row['Split Amount']
-      ) ??
-      (parsedSettlementAmt !== null ? Math.round((parsedSettlementAmt + rawSc + rawGst) * 100) / 100 : 0);
-    const rawNet =
-      parsedSettlementAmt ??
-      Math.max(0, Math.round((rawTxnAmt - rawSc - rawGst) * 100) / 100);
-    const rowTxnDate = (columns.date && parseDateLoose(row[columns.date])) || parseDateLoose(row['Transaction Date']) || at;
+    const igstRaw = parseRawAmount(rowVal(row, 'IGST'));
+    const cgstRaw = parseRawAmount(rowVal(row, 'CGST'));
+    const sgstRaw = parseRawAmount(rowVal(row, 'SGST'));
+    const hasSplitGst = igstRaw !== null || cgstRaw !== null || sgstRaw !== null;
+    const splitGstSigned = (igstRaw || 0) + (cgstRaw || 0) + (sgstRaw || 0);
+    const feeStr = rowVal(row, 'Service Charge') || (columns.fee ? row[columns.fee] : '');
+    const feeSigned = parseRawAmount(feeStr) ?? 0;
+    const explicitGstStr = rowVal(row, 'GST', 'Total Tax');
+    const explicitGst = parseRawAmount(explicitGstStr);
+    const taxColVal = columns.tax ? parseRawAmount(row[columns.tax]) : null;
+    const gstSigned = explicitGst ?? (hasSplitGst ? splitGstSigned : taxColVal ?? 0);
+
+    const explicitNet = columns.netAmount ? parseRawAmount(row[columns.netAmount]) : null;
+    const explicitGross = columns.grossAmount ? parseRawAmount(row[columns.grossAmount]) : null;
+    const genericAmt = explicitNet === null && columns.amount ? parseRawAmount(row[columns.amount]) : null;
+    const absFeeRaw = Math.abs(feeSigned);
+    const absGstRaw = Math.abs(gstSigned);
+
+    // PhonePe settlement exports report gross order value in "Amount" and negative Fee/IGST/CGST/SGST.
+    const genericIsGross =
+      genericAmt !== null &&
+      explicitNet === null &&
+      (feeSigned < 0 ||
+        gstSigned < 0 ||
+        (isPhonePeRow && (absFeeRaw > 0 || absGstRaw > 0)) ||
+        (order && order.totalAmount > 0 && Math.abs(genericAmt - order.totalAmount) <= 0.05 && (absFeeRaw > 0 || absGstRaw > 0)));
+
+    let rawTxnAmt = 0;
+    let rawSc = 0;
+    let rawGst = 0;
+    let rawNet: number | null = null;
+    let totalRowFee = 0;
+
+    if (genericIsGross && genericAmt !== null) {
+      rawTxnAmt = round2(genericAmt);
+      rawNet = round2(genericAmt - absFeeRaw - absGstRaw);
+      totalRowFee = Math.max(0, round2(rawTxnAmt - rawNet));
+      rawSc = round2(absFeeRaw);
+      rawGst = Math.max(0, round2(totalRowFee - rawSc));
+    } else {
+      rawSc = round2(absFeeRaw);
+      rawGst = round2(absGstRaw);
+      totalRowFee = round2(rawSc + rawGst);
+      rawNet = explicitNet !== null ? round2(explicitNet) : (genericAmt !== null ? round2(genericAmt) : null);
+      rawTxnAmt = explicitGross !== null ? round2(explicitGross) : (rawNet !== null ? round2(rawNet + totalRowFee) : 0);
+    }
 
     if (!order) {
       unmatched.push(orderRef || txn);
       collectedSettledRows.push({
+        batchKey: rowBatchKey,
+        settlementDate: parsedSettleDate || at,
         orderId: null,
         shopifyOrderName: null,
         merchantTrxnId: rawMerchantTrxnId || null,
@@ -1330,7 +1507,7 @@ export async function importGatewaySettlement(
         transactionAmount: rawTxnAmt,
         serviceCharge: rawSc,
         gst: rawGst,
-        netAmount: rawNet,
+        netAmount: rawNet ?? 0,
         bankUtr: utr || null,
         status: 'UNMATCHED',
       });
@@ -1346,7 +1523,15 @@ export async function importGatewaySettlement(
       continue;
     }
 
+    if (rawNet === null || rawNet < 0) {
+      unmatched.push(orderRef || txn);
+      notes.push(`${orderRef || txn}: settlement amount missing/negative; review instead of inferring a credit.`);
+      continue;
+    }
+
     collectedSettledRows.push({
+      batchKey: rowBatchKey,
+      settlementDate: parsedSettleDate || at,
       orderId: order.id,
       shopifyOrderName: order.shopifyOrderName,
       merchantTrxnId: rawMerchantTrxnId || null,
@@ -1370,19 +1555,29 @@ export async function importGatewaySettlement(
       at: new Date(0),
       utr: '',
       ref: '',
+      phonePeRef: rawEasebuzzTrxnId || undefined,
+      instrument: normalizePhonePeInstrument(rawInstrument),
+      isPhonePe: isPhonePeRow,
+      currentProvider: (order as any).paymentProvider ?? null,
+      currentRef: (order as any).paymentReference ?? null,
+      currentInstrument: (order as any).paymentInstrument ?? null,
     };
-    const rowAmount = columns.amount ? parseAmount(row[columns.amount]) : null;
-    if (rowAmount === null || rowAmount < 0) { unmatched.push(orderRef || txn); notes.push(`${orderRef || txn}: settlement amount missing/negative; review instead of inferring a credit.`); continue; }
-    entry.amount += rowAmount;
-    entry.fee += Math.abs(rawSc) + Math.abs(rawGst);
+    entry.amount += rawNet;
+    entry.fee += totalRowFee;
     if (entry.utr && utr && entry.utr !== utr) {
       ambiguousOrders.add(order.id); perOrder.delete(order.id); unmatched.push(orderRef || txn);
       notes.push(`${orderRef || txn}: multiple bank UTRs for one order; requires reconciliation rather than overwriting one.`);
       continue;
     }
     if (utr) entry.utr = utr;
-    entry.ref = (columns.settlementRef && row[columns.settlementRef]) || defaults.remittanceRef || utr || txn || entry.ref;
-    if (rowTxnDate && rowTxnDate > entry.at) entry.at = rowTxnDate;
+    if (!entry.phonePeRef && rawEasebuzzTrxnId) entry.phonePeRef = rawEasebuzzTrxnId;
+    if (!entry.instrument) {
+      const normalizedInst = normalizePhonePeInstrument(rawInstrument);
+      if (normalizedInst) entry.instrument = normalizedInst;
+    }
+    if (isPhonePeRow) entry.isPhonePe = true;
+    entry.ref = rowSettlementRef || defaults.remittanceRef || utr || txn || entry.ref;
+    if (at && at > entry.at) entry.at = at;
     perOrder.set(order.id, entry);
   }
 
@@ -1393,7 +1588,7 @@ export async function importGatewaySettlement(
   for (const [orderId, entry] of perOrder) {
     if (!entry.utr) missingUtr++;
     if (!primaryUtr && entry.utr) primaryUtr = entry.utr;
-    const amount = Math.round(entry.amount * 100) / 100;
+    const amount = round2(entry.amount);
     if (amount) totalSettled += amount;
 
     matchedOrders.push({
@@ -1409,21 +1604,30 @@ export async function importGatewaySettlement(
     const sourceLabel =
       kind === 'GOKWIK_SETTLEMENT'
         ? 'GOKWIK_SETTLEMENT'
-        : kind === 'PHONEPE_SETTLEMENT'
+        : kind === 'PHONEPE_SETTLEMENT' || (kind === 'PG_SETTLEMENT' && entry.isPhonePe)
           ? 'PHONEPE_SETTLEMENT'
           : 'PG_SETTLEMENT_REPORT';
 
     try {
-    await recordPaymentReceived(orderId, {
-      receivedAt: entry.at.getTime() > 0 ? entry.at : new Date(),
-      amount,
-      utr: entry.utr || null,
-      ref: entry.ref || null,
-      source: sourceLabel,
-      actor: actor || (uploadedBy ? { email: uploadedBy } : undefined),
-      gatewayFee: Math.round(entry.fee * 100) / 100,
-    });
-    recordedCount++;
+      await recordPaymentReceived(orderId, {
+        receivedAt: entry.at.getTime() > 0 ? entry.at : new Date(),
+        amount,
+        utr: entry.utr || null,
+        ref: entry.ref || null,
+        source: sourceLabel,
+        actor: actor || (uploadedBy ? { email: uploadedBy } : undefined),
+        gatewayFee: round2(entry.fee),
+      });
+      if (entry.isPhonePe) {
+        const metaUpdate: Record<string, string> = {};
+        if (!entry.currentProvider) metaUpdate.paymentProvider = 'PhonePe';
+        if (entry.phonePeRef && (!entry.currentRef || /^OMO/i.test(entry.currentRef))) metaUpdate.paymentReference = entry.phonePeRef;
+        if (entry.instrument && !entry.currentInstrument) metaUpdate.paymentInstrument = entry.instrument;
+        if (Object.keys(metaUpdate).length > 0 && typeof prisma.order?.update === 'function') {
+          await prisma.order.update({ where: { id: orderId }, data: metaUpdate }).catch(() => undefined);
+        }
+      }
+      recordedCount++;
     } catch (error: any) {
       totalSettled -= amount; matchedOrders.pop(); unmatched.push(entry.orderName || String(orderId));
       notes.push(`${entry.orderName || orderId}: bank evidence conflicts or could not be recorded; review this order.`);
@@ -1435,25 +1639,12 @@ export async function importGatewaySettlement(
   if (codRows) notes.push(`${codRows} row(s) matched COD orders and were skipped; COD money comes from the Delhivery remittance.`);
   if (missingUtr) notes.push(`${missingUtr} order(s) were matched but the file has no UTR for them.`);
 
-  const sheetMeta = sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0)?.metadata || {};
-  const cleanNameForId = fileName.replace(/#[^#]+$/, '');
-  const extractStrictPt = (s?: string | null) =>
-    s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
-  const normalizeRef = (s?: string | null) => {
-    const v = (s || '').trim();
-    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
-  };
-  const metaRef = normalizeRef(sheetMeta.payoutRef);
-  const defaultRef = normalizeRef(defaults.remittanceRef);
-  const batchId =
-    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
-    extractStrictPt(defaults.remittanceRef) ||
-    (defaultRef && /^PT/.test(defaultRef) ? defaultRef : null) ||
-    extractStrictPt(cleanNameForId) ||
-    metaRef ||
-    defaultRef ||
+  const isPhonePeBatch = kind === 'PHONEPE_SETTLEMENT' || hasPhonePeColumns || sawPhonePeFrom;
+  const gatewayName = isPhonePeBatch ? 'PHONEPE' : (kind === 'GOKWIK_SETTLEMENT' || kind === 'PG_SETTLEMENT' ? 'EASEBUZZ' : 'OTHER');
+  const defaultSingleBatchId =
+    strictDefaultRef ||
     primaryUtr ||
-    cleanNameForId.replace(/\.[^.]+$/, '');
+    fallbackFileBatchId;
 
   const bankUtrFinal =
     primaryUtr ||
@@ -1462,98 +1653,132 @@ export async function importGatewaySettlement(
     defaults.utr ||
     null;
 
-  const sumRows = (fn: (r: (typeof collectedSettledRows)[number]) => number) =>
-    Math.round(collectedSettledRows.reduce((s, r) => s + fn(r), 0) * 100) / 100;
-  const grossFinal = sheetMeta.totalAmount ?? (sumRows((r) => r.transactionAmount) || totalSettled);
-  const feeFinal = sheetMeta.totalServiceCharge ?? sumRows((r) => r.serviceCharge);
-  const gstFinal = sheetMeta.totalGst ?? sumRows((r) => r.gst);
-  const netFinal = sheetMeta.totalPayableAmount ?? totalSettled;
-  const refundFinal = sheetMeta.refundedAmount ?? 0;
+  // Group settlement lines into batches by Settlement ID / Bank UTR so multi-day exports create one batch per payout.
+  const batchGroups = new Map<
+    string,
+    {
+      settlementDate: Date | null;
+      bankUtr: string | null;
+      settledRows: typeof collectedSettledRows;
+      refundRows: typeof collectedRefundRows;
+    }
+  >();
+  const ensureGroup = (key: string, dt: Date | null, utrVal: string | null) => {
+    const resolvedKey = key || defaultSingleBatchId;
+    let g = batchGroups.get(resolvedKey);
+    if (!g) {
+      g = { settlementDate: dt, bankUtr: utrVal, settledRows: [], refundRows: [] };
+      batchGroups.set(resolvedKey, g);
+    } else {
+      if (!g.settlementDate && dt) g.settlementDate = dt;
+      if (!g.bankUtr && utrVal) g.bankUtr = utrVal;
+    }
+    return g;
+  };
+  for (const r of collectedSettledRows) ensureGroup(r.batchKey, r.settlementDate, r.bankUtr).settledRows.push(r);
+  for (const r of collectedRefundRows) ensureGroup(r.batchKey, r.settlementDate, r.bankUtr).refundRows.push(r);
+  if (batchGroups.size === 0) ensureGroup(defaultSingleBatchId, sheetMeta.payoutDate ? new Date(sheetMeta.payoutDate) : new Date(), bankUtrFinal);
+
+  const isSingleGroup = batchGroups.size === 1;
+  const sumRows = (rows: typeof collectedSettledRows, fn: (r: (typeof collectedSettledRows)[number]) => number) =>
+    round2(rows.reduce((s, r) => s + fn(r), 0));
 
   try {
-    if (prisma.gatewaySettlementBatch) {
-      await prisma.gatewaySettlementBatch.upsert({
-        where: { batchId },
-        create: {
-          gateway: kind === 'PHONEPE_SETTLEMENT' ? 'PHONEPE' : (kind === 'GOKWIK_SETTLEMENT' || kind === 'PG_SETTLEMENT' ? 'EASEBUZZ' : 'OTHER'),
-          batchId,
-          settlementDate: sheetMeta.payoutDate ? new Date(sheetMeta.payoutDate) : new Date(),
-          grossAmount: grossFinal,
-          feeAmount: feeFinal,
-          gstAmount: gstFinal,
-          netAmount: netFinal,
-          bankUtr: bankUtrFinal,
-          orderCount: sheetMeta.settledTransactions ?? collectedSettledRows.length,
-          refundCount: sheetMeta.refundedTransactions ?? collectedRefundRows.length,
-          refundAmount: refundFinal,
+    for (const [batchId, grp] of batchGroups) {
+      const grpUtr = grp.bankUtr || (isSingleGroup ? bankUtrFinal : null);
+      const grpDate = (isSingleGroup && sheetMeta.payoutDate ? new Date(sheetMeta.payoutDate) : null) || grp.settlementDate || new Date();
+      const grpGross = isSingleGroup && sheetMeta.totalAmount !== undefined
+        ? sheetMeta.totalAmount
+        : (sumRows(grp.settledRows, (r) => r.transactionAmount) || (isSingleGroup ? totalSettled : 0));
+      const grpFee = isSingleGroup && sheetMeta.totalServiceCharge !== undefined
+        ? sheetMeta.totalServiceCharge
+        : sumRows(grp.settledRows, (r) => r.serviceCharge);
+      const grpGst = isSingleGroup && sheetMeta.totalGst !== undefined
+        ? sheetMeta.totalGst
+        : sumRows(grp.settledRows, (r) => r.gst);
+      const grpRefundAmt = isSingleGroup && sheetMeta.refundedAmount !== undefined
+        ? sheetMeta.refundedAmount
+        : round2(grp.refundRows.reduce((s, r) => s + r.settlementAmount, 0));
+      const grpNet = isSingleGroup && sheetMeta.totalPayableAmount !== undefined
+        ? sheetMeta.totalPayableAmount
+        : (grp.settledRows.length > 0 || grp.refundRows.length > 0)
+          ? round2(sumRows(grp.settledRows, (r) => r.netAmount) - grpRefundAmt)
+          : round2(totalSettled);
+      const grpMatchedIds = [...new Set(grp.settledRows.map((r) => r.orderId).filter((id): id is number => id !== null))];
+
+      if (prisma.gatewaySettlementBatch) {
+        const batchPayload = {
+          settlementDate: grpDate,
+          grossAmount: grpGross,
+          feeAmount: grpFee,
+          gstAmount: grpGst,
+          netAmount: grpNet,
+          bankUtr: grpUtr,
+          orderCount: isSingleGroup && sheetMeta.settledTransactions !== undefined ? sheetMeta.settledTransactions : grp.settledRows.length,
+          refundCount: isSingleGroup && sheetMeta.refundedTransactions !== undefined ? sheetMeta.refundedTransactions : grp.refundRows.length,
+          refundAmount: grpRefundAmt,
           details: {
             ...sheetMeta,
             fileName,
             uploadedBy,
+            matchedOrderIds: grpMatchedIds,
           },
-        },
-        update: {
-          settlementDate: sheetMeta.payoutDate ? new Date(sheetMeta.payoutDate) : new Date(),
-          grossAmount: grossFinal,
-          feeAmount: feeFinal,
-          gstAmount: gstFinal,
-          netAmount: netFinal,
-          bankUtr: bankUtrFinal,
-          orderCount: sheetMeta.settledTransactions ?? collectedSettledRows.length,
-          refundCount: sheetMeta.refundedTransactions ?? collectedRefundRows.length,
-          refundAmount: refundFinal,
-          details: {
-            ...sheetMeta,
-            fileName,
-            uploadedBy,
+        };
+        await prisma.gatewaySettlementBatch.upsert({
+          where: { batchId },
+          create: {
+            gateway: gatewayName,
+            batchId,
+            ...batchPayload,
           },
-        },
-      });
-    }
+          update: batchPayload,
+        });
+      }
 
-    if (prisma.gatewaySettlementOrder && collectedSettledRows.length > 0) {
-      await prisma.gatewaySettlementOrder.deleteMany({ where: { batchId } });
-      await prisma.gatewaySettlementOrder.createMany({
-        data: collectedSettledRows.map((r) => ({
-          batchId,
-          orderId: r.orderId,
-          shopifyOrderName: r.shopifyOrderName,
-          merchantTrxnId: r.merchantTrxnId,
-          easebuzzTrxnId: r.easebuzzTrxnId,
-          customerPhone: r.customerPhone,
-          customerEmail: r.customerEmail,
-          transactionDate: r.transactionDate,
-          transactionAmount: r.transactionAmount,
-          serviceCharge: r.serviceCharge,
-          gst: r.gst,
-          netAmount: r.netAmount,
-          bankUtr: r.bankUtr || bankUtrFinal,
-          status: r.status,
-        })),
-      });
-    }
+      if (prisma.gatewaySettlementOrder && grp.settledRows.length > 0) {
+        await prisma.gatewaySettlementOrder.deleteMany({ where: { batchId } });
+        await prisma.gatewaySettlementOrder.createMany({
+          data: grp.settledRows.map((r) => ({
+            batchId,
+            orderId: r.orderId,
+            shopifyOrderName: r.shopifyOrderName,
+            merchantTrxnId: r.merchantTrxnId,
+            easebuzzTrxnId: r.easebuzzTrxnId,
+            customerPhone: r.customerPhone,
+            customerEmail: r.customerEmail,
+            transactionDate: r.transactionDate,
+            transactionAmount: r.transactionAmount,
+            serviceCharge: r.serviceCharge,
+            gst: r.gst,
+            netAmount: r.netAmount,
+            bankUtr: r.bankUtr || grpUtr,
+            status: r.status,
+          })),
+        });
+      }
 
-    if (prisma.gatewaySettlementRefund && collectedRefundRows.length > 0) {
-      await prisma.gatewaySettlementRefund.deleteMany({ where: { batchId } });
-      await prisma.gatewaySettlementRefund.createMany({
-        data: collectedRefundRows.map((r) => ({
-          batchId,
-          orderId: r.orderId,
-          returnId: r.returnId,
-          shopifyOrderName: r.shopifyOrderName,
-          refundId: r.refundId,
-          merchantTrxnId: r.merchantTrxnId,
-          easebuzzTrxnId: r.easebuzzTrxnId,
-          refundAmount: r.refundAmount,
-          settlementAmount: r.settlementAmount,
-          bankUtr: r.bankUtr || bankUtrFinal,
-          status: r.status,
-        })),
-      });
+      if (prisma.gatewaySettlementRefund && grp.refundRows.length > 0) {
+        await prisma.gatewaySettlementRefund.deleteMany({ where: { batchId } });
+        await prisma.gatewaySettlementRefund.createMany({
+          data: grp.refundRows.map((r) => ({
+            batchId,
+            orderId: r.orderId,
+            returnId: r.returnId,
+            shopifyOrderName: r.shopifyOrderName,
+            refundId: r.refundId,
+            merchantTrxnId: r.merchantTrxnId,
+            easebuzzTrxnId: r.easebuzzTrxnId,
+            refundAmount: r.refundAmount,
+            settlementAmount: r.settlementAmount,
+            bankUtr: r.bankUtr || grpUtr,
+            status: r.status,
+          })),
+        });
+      }
     }
   } catch (batchErr: any) {
-    logger.warn('Could not persist GatewaySettlementBatch / lines to DB', { batchId, error: batchErr.message });
-    notes.push(`Settlement batch ${batchId} database header could not be saved: ${batchErr.message}`);
+    logger.warn('Could not persist GatewaySettlementBatch / lines to DB', { batchId: defaultSingleBatchId, error: batchErr.message });
+    notes.push(`Settlement batch ${defaultSingleBatchId} database header could not be saved: ${batchErr.message}`);
   }
 
   return saveImport(
@@ -1565,7 +1790,7 @@ export async function importGatewaySettlement(
       unmatched,
       columns,
       notes,
-      totalRemittance: Math.round(totalSettled * 100) / 100,
+      totalRemittance: round2(totalSettled),
       bankTransactionId: bankUtrFinal,
       state: bankUtrFinal ? 'Completed' : 'Pending',
       matchedOrders,

@@ -533,11 +533,16 @@ def run():
                 page.wait_for_timeout(150)
                 page.screenshot(path=str(artifacts / "returns_workspace_complete.png"))
 
-                # E: Dark mode desktop check
+                # E: Dark mode desktop check + placeholder contrast token parity
                 page.evaluate("window.scrollTo(0, 0)")
                 page.locator(".theme-toggle-topbar").click()
                 expect(page.locator("html")).to_have_attribute("data-theme", "dark")
                 page.wait_for_timeout(300)
+                dark_placeholder = page.evaluate("""() => {
+                    const input = document.querySelector('.returns-search-field input');
+                    return getComputedStyle(input, '::placeholder').color;
+                }""")
+                assert dark_placeholder == "rgb(148, 163, 184)", dark_placeholder
                 page.screenshot(path=str(artifacts / "returns_workspace_dark.png"))
                 checks.append("dark mode parity verified")
 

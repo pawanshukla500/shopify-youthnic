@@ -251,6 +251,11 @@ export function Returns() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.isLoading, paged.page, urlPage, segment])
 
+  // Reset quick filter whenever the URL segment changes (including browser back/forward).
+  useEffect(() => {
+    setQuickFilter('ALL')
+  }, [segment])
+
   // Reset hidden pickup-issue quick filter automatically when the last pickup issue clears.
   useEffect(() => {
     if (!query.isLoading && segment === 'IN_TRANSIT' && quickFilter === 'PICKUP_ISSUE' && counts.pickupIssues === 0) {

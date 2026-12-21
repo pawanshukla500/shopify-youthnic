@@ -21,7 +21,8 @@ vi.mock('../src/modules/shopify/shopify.service', () => ({
   default: { fetchOrderRefundData: vi.fn().mockResolvedValue({ order: null, refunds: [], transactions: [] }) },
 }));
 
-import { recordManualRefund, ALLOWED_EVIDENCE_TYPES } from '../src/modules/accounts/account-trail.service';
+import { ALLOWED_EVIDENCE_TYPES } from '../src/modules/accounts/account-trail.service';
+import { recordManualRefund } from '../src/modules/accounts/manual-refund.service';
 
 const actor = {
   uid: 'operator-101',

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getTrackingUrl, isVelocityCourier, normalizeCourierName } from '../src/utils/courier';
 import invoiceService from '../src/modules/invoice/invoice.service';
-import { create4x6InvoicePdf } from '../src/utils/pdf-merger';
+import { create4x6InvoicePdf } from '../src/modules/shipping/pdf-merger';
 import { PDFDocument } from 'pdf-lib';
 import shippingLabelService from '../src/modules/delhivery/shipping-label.service';
 import kwikengageService from '../src/modules/whatsapp/kwikengage.service';

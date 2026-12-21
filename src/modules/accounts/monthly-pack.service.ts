@@ -30,7 +30,9 @@ import {
   monthRange,
   resolvePaymentRailName,
   sum,
-} from './accounts-report.service';
+  paymentStatus,
+} from './accounts-helpers';
+export { paymentStatus };
 import { registerChannel, REGISTER_CHANNELS, type RegisterChannel } from './gst-register.service';
 import { reconcileProvider, PROVIDER_CODES, type Consumption, type ProviderCode, type ProviderReconRow } from './provider-invoice.service';
 
@@ -483,15 +485,16 @@ export function buildLedger(data: PackData, month: string, now: Date): LedgerRow
   });
 }
 
-export function paymentStatus(row: LedgerRow): string {
-  const o = row.order;
-  const t = row.today;
-  if (Math.abs(t.outstanding) <= 1) return t.sales || t.receipts ? 'Reconciled' : 'No sale, no money';
-  if (t.outstanding > 0) return t.receipts > 0 ? 'Short paid' : 'Awaiting payment';
-  return o.deliveredAt ? 'Excess / refund not recorded' : 'Advance before delivery';
-}
-
 // ─── Pack ──────────────────────────────────────────────────
+
+/**
+ * Every provider's bill-vs-consumption row for the month. Consumption is the actual lines of the
+ * monthly pack's Other Charges report, so the Provider Bills tab and the pack always agree.
+ */
+export async function getProviderReconciliation(period: string): Promise<ProviderReconRow[]> {
+  monthRange(period);
+  return computeMonth(await loadPackData(period), period, new Date()).bills;
+}
 
 export interface MonthlyPack {
   month: string;

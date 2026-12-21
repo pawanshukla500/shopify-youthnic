@@ -27,52 +27,45 @@ import logger from '../../utils/logger';
 import resendService from '../email/resend.service';
 import { accountsStatus } from '../orders/order-tabs';
 import { istDateRange } from './settlement-summary';
-import { isDelhiveryCourier, isVelocityCourier } from '../../utils/courier';
 import { gstService } from './gst.service';
 import { tallyIntegrationService } from './tally-integration.service';
-
-export const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+import {
+  IST_OFFSET_MS,
+  PaymentRailName,
+  monthRange,
+  previousMonth,
+  istDay,
+  money,
+  sum,
+  resolvePaymentRailName,
+  isExchangeReplacement,
+  GST_STATE_CODES,
+  getGstStateCode,
+  RECIPIENTS_KEY,
+  CC_RECIPIENTS_KEY,
+  parseRecipients,
+  getReportRecipients,
+  getReportCcRecipients,
+} from './accounts-helpers';
 import { financialEventService } from './financial-event.service';
 import type { ProviderReconRow } from './provider-invoice.service';
 
-export type PaymentRailName = 'Delhivery' | 'EaseBuzz' | 'PhonePe' | 'Velocity';
-
-/** 'YYYY-MM' → the month's start and end instants in IST, plus a label. */
-export function monthRange(month: string): { start: Date; end: Date; label: string } {
-  const m = /^(\d{4})-(\d{2})$/.exec(month);
-  if (!m) throw new Error(`Month must be YYYY-MM, got "${month}"`);
-  const year = +m[1];
-  const monthIndex = +m[2] - 1;
-  if (monthIndex < 0 || monthIndex > 11) throw new Error(`Month must be YYYY-MM, got "${month}"`);
-  const start = new Date(Date.UTC(year, monthIndex, 1) - IST_OFFSET_MS);
-  const end = new Date(Date.UTC(year, monthIndex + 1, 1) - IST_OFFSET_MS);
-  const label = new Date(Date.UTC(year, monthIndex, 15)).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  return { start, end, label };
-}
-
-/** The month before `now` (in IST) as 'YYYY-MM'. */
-export function previousMonth(now: Date = new Date()): string {
-  const ist = new Date(now.getTime() + IST_OFFSET_MS);
-  const year = ist.getUTCMonth() === 0 ? ist.getUTCFullYear() - 1 : ist.getUTCFullYear();
-  const month = ist.getUTCMonth() === 0 ? 12 : ist.getUTCMonth();
-  return `${year}-${String(month).padStart(2, '0')}`;
-}
-
-/** An instant as an Excel date cell showing the IST calendar date. */
-export function istDay(value?: Date | string | null): Date | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  const ist = new Date(date.getTime() + IST_OFFSET_MS);
-  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()));
-}
-
-export const money = (value?: number | null): number | null =>
-  value === null || value === undefined || Number.isNaN(value) ? null : Math.round(value * 100) / 100;
-
-export function sum(values: Array<number | null | undefined>): number {
-  return Math.round(values.reduce<number>((total, v) => total + (v || 0), 0) * 100) / 100;
-}
+export {
+  IST_OFFSET_MS,
+  type PaymentRailName,
+  monthRange,
+  previousMonth,
+  istDay,
+  money,
+  sum,
+  resolvePaymentRailName,
+  isExchangeReplacement,
+  GST_STATE_CODES,
+  getGstStateCode,
+  parseRecipients,
+  getReportRecipients,
+  getReportCcRecipients,
+};
 
 export const SOURCE_LABELS: Record<string, string> = {
   DELHIVERY_REMITTANCE: 'Delhivery COD remittance',
@@ -105,62 +98,6 @@ export const STATUS_LABELS: Record<string, string> = {
   REFUNDED: 'Refunded',
   CANCELLED: 'Cancelled',
 };
-
-/**
- * Attribute an order's payment rail strictly into:
- *   - "Delhivery"
- *   - "EaseBuzz"
- *   - "PhonePe"
- *   - "Velocity"
- */
-export function resolvePaymentRailName(order: {
-  paymentReceivedSource?: string | null;
-  paymentGateway?: string | null;
-  paymentProvider?: string | null;
-  paymentAggregator?: string | null;
-  paymentMethod?: string | null;
-  tags?: string | null;
-  shipment?: { courier?: string | null; labelUrl?: string | null; waybillNumber?: string | null } | null;
-}): PaymentRailName {
-  const isCod = order.paymentMethod === 'COD' || (order.paymentGateway || '').toLowerCase().includes('cash');
-  const courier = order.shipment?.courier || '';
-  const labelUrl = order.shipment?.labelUrl || '';
-  const waybill = order.shipment?.waybillNumber || '';
-  const src = (order.paymentReceivedSource || '').toLowerCase();
-  const gwAll = `${order.paymentProvider || ''} ${order.paymentAggregator || ''} ${order.paymentGateway || ''} ${order.tags || ''}`.toLowerCase();
-
-  // 1. Velocity (courier or remittance source)
-  if (src.includes('velocity') || isVelocityCourier(courier, labelUrl, waybill)) {
-    return 'Velocity';
-  }
-
-  // 2. Delhivery COD
-  if (isCod) {
-    return 'Delhivery';
-  }
-
-  // 3. PhonePe
-  if (src.includes('phonepe') || gwAll.includes('phonepe') || gwAll.includes('phone_pe')) {
-    return 'PhonePe';
-  }
-
-  // 4. EaseBuzz (GoKwik / Easebuzz prepaid)
-  if (
-    src.includes('gokwik') ||
-    src.includes('easebuzz') ||
-    gwAll.includes('gokwik') ||
-    gwAll.includes('easebuzz')
-  ) {
-    return 'EaseBuzz';
-  }
-
-  return 'EaseBuzz';
-}
-
-/** OMS-created `-EX-FWD` replacement orders: ₹0, not a sale; their freight belongs to the parent exchange. */
-export function isExchangeReplacement(order: { paymentMethod?: string | null; shopifyOrderId?: string | null }): boolean {
-  return order.paymentMethod === 'EXCHANGE' || /^EX-FWD-/.test(order.shopifyOrderId || '');
-}
 
 /** Exchange freight = reverse pickup (return charge) + replacement forward leg. */
 export function exchangeFreight(ret: { shippingCharge?: number | null; exchangeForwardCharge?: number | null }): number {
@@ -219,56 +156,6 @@ export async function attachExchangeForwardFreight(returns: any[]): Promise<void
       r.exchangeForwardCostSource = s.shippingCostSource === 'ACTUAL' && rtoActual ? 'ACTUAL' : 'ESTIMATE';
     }
   }
-}
-
-export const GST_STATE_CODES: Record<string, string> = {
-  'jammu and kashmir': '01',
-  'jammu & kashmir': '01',
-  'himachal pradesh': '02',
-  'punjab': '03',
-  'chandigarh': '04',
-  'uttarakhand': '05',
-  'haryana': '06',
-  'delhi': '07',
-  'rajasthan': '08',
-  'uttar pradesh': '09',
-  'bihar': '10',
-  'sikkim': '11',
-  'arunachal pradesh': '12',
-  'nagaland': '13',
-  'manipur': '14',
-  'mizoram': '15',
-  'tripura': '16',
-  'meghalaya': '17',
-  'assam': '18',
-  'west bengal': '19',
-  'jharkhand': '20',
-  'odisha': '21',
-  'chhattisgarh': '22',
-  'madhya pradesh': '23',
-  'gujarat': '24',
-  'dadra and nagar haveli': '26',
-  'daman and diu': '26',
-  'maharashtra': '27',
-  'andhra pradesh': '37',
-  'karnataka': '29',
-  'goa': '30',
-  'lakshadweep': '31',
-  'kerala': '32',
-  'tamil nadu': '33',
-  'puducherry': '34',
-  'andaman and nicobar islands': '35',
-  'telangana': '36',
-  'ladakh': '38',
-};
-
-/**
- * Maps an Indian state or union territory name to its two-digit GST state code.
- * Defaults to '99' for unknown or unspecified states.
- */
-export function getGstStateCode(stateName?: string | null): string {
-  const norm = (stateName || '').toLowerCase().trim().replace(/[^a-z0-9 &]/g, '');
-  return GST_STATE_CODES[norm] || '99';
 }
 
 export interface StateAccountingRow {
@@ -2028,7 +1915,7 @@ export async function generateMonthlyReport(
     data.settlementBridge = bridgeResult;
   }
   try {
-    const { getProviderReconciliation } = await import('./provider-invoice.service');
+    const { getProviderReconciliation } = await import('./monthly-pack.service');
     data.providerBills = await getProviderReconciliation(month);
   } catch (err: any) {
     logger.warn('Provider bill reconciliation failed for monthly report', { month, error: err?.message });
@@ -2260,41 +2147,7 @@ export async function getStateMonthlyAccounting(
 
 // ─── Emailing ───────────────────────────────────────────────
 
-const RECIPIENTS_KEY = 'accounts_report_recipients';
-const CC_RECIPIENTS_KEY = 'accounts_report_cc_recipients';
 const sentKey = (month: string) => `accounts_report_sent:${month}`;
-
-/**
- * Splits a delimiter-separated email string into a deduplicated list of lowercase valid emails.
- */
-export function parseRecipients(value?: string | null): string[] {
-  return Array.from(
-    new Set(
-      (value || '')
-        .split(/[,;\s]+/)
-        .map((email) => email.trim().toLowerCase())
-        .filter((email) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
-    )
-  );
-}
-
-/**
- * Retrieves the primary email recipients for monthly accounting reports from settings.
- */
-export async function getReportRecipients(): Promise<string[]> {
-  const stored = await prisma.setting.findUnique({ where: { key: RECIPIENTS_KEY } });
-  const list = parseRecipients(stored?.value ?? config.accounts.reportRecipients);
-  return list.length ? list : ['accounts2@vbexports.co.in'];
-}
-
-/**
- * Retrieves the CC email recipients for monthly accounting reports from settings.
- */
-export async function getReportCcRecipients(): Promise<string[]> {
-  const stored = await prisma.setting.findUnique({ where: { key: CC_RECIPIENTS_KEY } });
-  const list = parseRecipients(stored?.value ?? config.accounts.reportCcRecipients);
-  return list.length ? list : ['returnorders@vbexports.co.in', 'vaibhav@vbexports.co.in', 'accounts@vbexports.co.in'];
-}
 
 /**
  * Configures the primary and optional CC recipient email lists for monthly accounting reports.

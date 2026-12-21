@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiError, getOrderOmsGuruStatus, syncExternalOrderFulfillment, syncOrderOmsGuru } from '../api'
-import { formatDate, isVelocityCourier, labelize } from '../lib'
-import type { Order } from '../types'
+import { apiError, getOrderOmsGuruStatus, syncExternalOrderFulfillment, syncOrderOmsGuru } from '../shared/api'
+import { formatDate, isVelocityCourier, labelize } from '../shared/lib'
+import type { Order } from '../shared/types'
 import { Button, ErrorBox, Icon, LoadingState, Panel, PanelHeading, useToast } from './UI'
 import './OrderOmsGuru.css'
 

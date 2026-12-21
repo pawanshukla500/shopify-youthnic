@@ -1,6 +1,6 @@
 import { accountsStatus, classifyOrderTab, isActiveNdrOrder, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
-import { formatMoney, shortDate, isVelocityCourier } from '../lib'
-import type { Order } from '../types'
+import { formatMoney, shortDate, isVelocityCourier } from '../shared/lib'
+import type { Order } from '../shared/types'
 import { Button, Icon, type IconName } from './UI'
 
 type Tone = 'info' | 'warn' | 'danger' | 'success' | 'neutral'

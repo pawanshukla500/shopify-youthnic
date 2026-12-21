@@ -18,17 +18,17 @@ import {
   syncBulkExternalFulfillments,
   syncDispatchTags,
   syncNdrStatuses,
-} from '../api'
-import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../lib'
+} from '../shared/api'
+import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../shared/lib'
 import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
-import { getOrderTabCounts } from '../api'
+import { getOrderTabCounts } from '../shared/api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { BrandLogo } from '../components/BrandLogo'
-import { resolveBrandKey } from '../brands'
-import { compactOrderDate } from '../order-workspace'
-import type { NdrActionType, Order, OrderStatus } from '../types'
+import { resolveBrandKey } from '../shared/brands'
+import { compactOrderDate } from '../shared/order-workspace'
+import type { NdrActionType, Order, OrderStatus } from '../shared/types'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import './Orders.css'
 

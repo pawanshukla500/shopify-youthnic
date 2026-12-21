@@ -16,10 +16,10 @@ import {
   getMetaAgentConfig,
   updateMetaAgentConfig,
   apiError,
-} from '../api'
+} from '../shared/api'
 import { ErrorBox, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
-import type { InboundEmail, CustomerHistoryEvent } from '../types'
-import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../lib'
+import type { InboundEmail, CustomerHistoryEvent } from '../shared/types'
+import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 
 type FilterTab = 'ALL' | 'URGENT' | 'RETURNS' | 'DELAYS' | 'RESOLVED'
 

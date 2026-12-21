@@ -11,7 +11,7 @@ import {
   type ExistingRefund,
 } from '../returns/refund-guard';
 import { formatManualRefundSource } from '../returns/refund-source-format';
-import { recordAccountTrailEvent, REFUND_MODES, type RefundMode } from './account-trail.writer';
+import { recordAccountTrailEvent, REFUND_MODES } from './account-trail.writer';
 import { decodeEvidence, type ManualRefundInput } from './account-trail.service';
 
 export type { ManualRefundInput };

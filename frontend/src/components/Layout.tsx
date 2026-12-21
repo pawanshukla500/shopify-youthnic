@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { getHealth, getOrdersCount, apiError } from '../api'
+import { getHealth, getOrdersCount, apiError } from '../shared/api'
 import { useAuth } from '../context/AuthContext'
 import { useTheme } from '../context/ThemeContext'
 import { Icon, ErrorBox, type IconName } from './UI'

@@ -103,7 +103,7 @@ describe('Velocity Aggregator Branding, Returns & Store Linkup', () => {
     });
 
     it('frontend isVelocityCourier excludes Delhivery shipments even if waybill has VEL/PD prefix', async () => {
-      const { isVelocityCourier: frontendIsVel } = await import('../frontend/src/lib');
+      const { isVelocityCourier: frontendIsVel } = await import('../frontend/src/shared/lib');
       expect(frontendIsVel('Delhivery', 'VEL999')).toBe(false);
       expect(frontendIsVel('Delhivery Surface', 'PD12345')).toBe(false);
       expect(frontendIsVel('Delhivery', 'https://delhivery.com/label.pdf', 'VEL999')).toBe(false);

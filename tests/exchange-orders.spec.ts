@@ -1032,7 +1032,7 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
     });
 
     it('carrierTrackingUrl resolves Velocity reverse AWBs starting with R to velocityshipping.in', async () => {
-      const { carrierTrackingUrl } = await import('../frontend/src/lib');
+      const { carrierTrackingUrl } = await import('../frontend/src/shared/lib');
       const url = carrierTrackingUrl(null, 'R2757220019VE0');
       expect(url).toBe('https://www.velocityshipping.in/track/R2757220019VE0');
     });

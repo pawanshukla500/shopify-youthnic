@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { api, apiError, getOrders, syncWaybillTrackingLive } from '../api'
-import { formatDate, carrierTrackingUrl, isVelocityCourier } from '../lib'
+import { api, apiError, getOrders, syncWaybillTrackingLive } from '../shared/api'
+import { formatDate, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import { Button, EmptyState, ErrorBox, Icon, LoadingState, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 
 type ScanEvent = {

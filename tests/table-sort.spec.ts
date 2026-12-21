@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sortRows } from '../frontend/src/lib';
+import { sortRows } from '../frontend/src/shared/lib';
 
 const rows = [
   { state: 'Gujarat', orders: 201, revenue: null as number | null },

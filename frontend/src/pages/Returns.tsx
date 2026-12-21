@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, apiError, decideReturnIssue, getReturns, syncAllRefundDetails } from '../api'
-import { formatDate, formatMoney } from '../lib'
+import { api, apiError, decideReturnIssue, getReturns, syncAllRefundDetails } from '../shared/api'
+import { formatDate, formatMoney } from '../shared/lib'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { ManualRefundModal, encodeFileBase64 } from '../components/ManualRefundModal'
 import { PickupActionModal } from '../components/PickupActionModal'
@@ -21,8 +21,8 @@ import {
   type ReturnQuickFilter,
   type ReturnSegment,
   type ReturnSortMode,
-} from '../return-segments'
-import type { ReturnRecord } from '../types'
+} from '../shared/return-segments'
+import type { ReturnRecord } from '../shared/types'
 import './Returns.css'
 
 const SEGMENTS: Array<{ key: ReturnSegment; label: string; hint: string; icon: 'package' | 'check' | 'alert'; dotClass: string }> = [

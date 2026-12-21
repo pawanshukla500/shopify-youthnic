@@ -25,8 +25,8 @@ import {
   getOrderShippingOptions,
   searchExchangeSkus,
   type SkuListingOption,
-} from '../api'
-import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../lib'
+} from '../shared/api'
+import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../shared/lib'
 import { BrandLogo, BrandLogoWell } from '../components/BrandLogo'
 import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
@@ -41,8 +41,8 @@ import { OrderPickupStatus } from '../components/OrderPickupStatus'
 import { OrderOmsGuru } from '../components/OrderOmsGuru'
 import { PickupActionButtons } from '../components/PickupActionModal'
 import { RefundDetailsCard } from '../components/RefundDetailsCard'
-import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../order-workspace'
-import type { AccountTrailEvent, Order, OrderItem, ReturnRecord } from '../types'
+import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../shared/order-workspace'
+import type { AccountTrailEvent, Order, OrderItem, ReturnRecord } from '../shared/types'
 import './OrderDetail.css'
 
 export function OrderDetail() {

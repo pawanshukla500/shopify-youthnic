@@ -27,7 +27,6 @@ import logger from '../../utils/logger';
 import resendService from '../email/resend.service';
 import { accountsStatus } from '../orders/order-tabs';
 import { istDateRange } from './settlement-summary';
-import { isDelhiveryCourier, isVelocityCourier } from '../../utils/courier';
 import { gstService } from './gst.service';
 import { tallyIntegrationService } from './tally-integration.service';
 import {

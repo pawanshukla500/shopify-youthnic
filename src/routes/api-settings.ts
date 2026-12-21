@@ -1,60 +1,23 @@
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
-import axios from 'axios';
-import orderService from '../modules/orders/order.service';
-import { DISPATCH_THIS_TAG, classifyOrderTab, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isOrderConfirmed, isPrepaidConfirmed, isPrepaidOrder, prioritizeOrdersForDispatch } from '../modules/orders/order-tabs';
-import returnService from '../modules/returns/return.service';
-import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
-import trackingService from '../modules/tracking/tracking.service';
+import { isCodConfirmed } from '../modules/orders/order-tabs';
 import shopifyService from '../modules/shopify/shopify.service';
-import paymentService from '../modules/payments/payment.service';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { readSpreadsheet } from '../modules/accounts/spreadsheet';
 import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
-import { importDelhiveryRemittance, recordPaymentReceived, syncVelocityRemittance } from '../modules/accounts/reconciliation.service';
-import { getOrderAccountTrail, presentAccountTrailEvent, recordAccountTrailEvent, type RefundMode } from '../modules/accounts/account-trail.service';
 import { recordManualRefund } from '../modules/accounts/manual-refund.service';
 import { config } from '../config';
 import prisma from '../database/prisma';
 import logger from '../utils/logger';
 import kwikengageService, { KwikEngageTriggerType } from '../modules/whatsapp/kwikengage.service';
 import whatsappGatewayService from '../modules/whatsapp/whatsapp-gateway.service';
-import gokwikService from '../modules/payments/gokwik.service';
-import productService from '../modules/products/product.service';
-import resendService, { EmailTemplateType } from '../modules/email/resend.service';
-import emailLogService from '../modules/email/email-log.service';
 import firebaseService from '../modules/firebase/firebase.service';
-import emailAnalyzerService from '../modules/ai/email-analyzer.service';
-import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
 import metaLlmService from '../modules/ai/meta-llm.service';
-import agentMemoryService from '../modules/ai/agent-memory.service';
-import conversationAgentService from '../modules/ai/conversation-agent.service';
-import shippingLabelService from '../modules/delhivery/shipping-label.service';
-import invoiceService from '../modules/invoice/invoice.service';
-import picklistService from '../modules/picklist/picklist.service';
-import bulkPackService from '../modules/bulk-pack/bulk-pack.service';
-import { isExpiredSignedUrl, isUsableHttpUrl } from '../utils/signed-url';
-import { queueManifestForPickup, scheduleWaitingParcels, submitPickupBatch } from '../modules/delhivery/pickup-batch.service';
-import { addStaffNote, getOrderActivity, recordOrderAction } from '../modules/orders/order-activity.service';
-import returnScanService from '../modules/returns/return-scan.service';
-import notificationEngine from '../modules/notifications/notification.service';
-import {
-  backfillStoredRefundDetails,
-  extractPaymentInstrument,
-  formatRefundSource,
-  pickHigherRefundStage,
-  resolveOrderRefundSummary,
-  syncOrderRefundDetails,
-  syncPendingRefundDetails,
-} from '../modules/returns/refund-details';
-import shippingRouterService, { CarrierPriority, CourierChoice } from '../modules/shipping/shipping-router.service';
+import { recordOrderAction } from '../modules/orders/order-activity.service';
+import shippingRouterService from '../modules/shipping/shipping-router.service';
 import velocityService from '../modules/velocity/velocity.service';
-import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
-import { isVelocityCourier, getTrackingUrl } from '../utils/courier';
-import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../modules/shipping/pdf-merger';
 import { analyticsService } from '../modules/analytics/analytics.service';
 import { WORKFLOW_DESIGN_KEY, workflowDesignError } from '../modules/workflows/workflow-design';
-import { downloadLabelBytes, loadFreshLabelPdf, parsePositiveInt } from './api-helpers';
 
 // ─── Settings & Admin Stack Information ────────────────────
 

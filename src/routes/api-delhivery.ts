@@ -533,8 +533,8 @@ const handle_post_setup_webhooks = async (_req: Request, res: Response): Promise
       appBaseUrl: config.appBaseUrl,
       https: /^https:\/\//i.test(config.appBaseUrl || ''),
       hint:
-        'Shopify webhooks → ${config.appBaseUrl}/webhooks/shopify. ' +
-        'Delhivery scan-push is manual: email lastmile-integration@delhivery.com with ${config.appBaseUrl}/webhooks/delhivery' +
+        `Shopify webhooks → ${config.appBaseUrl}/webhooks/shopify. ` +
+        `Delhivery scan-push is manual: email lastmile-integration@delhivery.com with ${config.appBaseUrl}/webhooks/delhivery` +
         (config.delhivery.webhookSecret ? ' + your DELHIVERY_WEBHOOK_SECRET.' : '.'),
     });
   } catch (error: any) {

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiError, getOrderNdrDetails, handleNdrAction } from '../api'
-import { carrierTrackingUrl, formatDate, formatMoney, isVelocityCourier } from '../lib'
+import { apiError, getOrderNdrDetails, handleNdrAction } from '../shared/api'
+import { carrierTrackingUrl, formatDate, formatMoney, isVelocityCourier } from '../shared/lib'
 import { isActiveNdrOrder } from '../../../src/modules/orders/order-tabs'
-import type { NdrActionType, Order, OrderNdrDetails } from '../types'
+import type { NdrActionType, Order, OrderNdrDetails } from '../shared/types'
 import { ErrorBox, FormField, Icon } from './UI'
 import './NdrResolutionModal.css'
 

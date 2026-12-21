@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, apiError } from '../api'
-import { formatMoney, labelize } from '../lib'
+import { api, apiError } from '../shared/api'
+import { formatMoney, labelize } from '../shared/lib'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, Panel, PanelHeading, useToast } from './UI'
 
 interface Activity {

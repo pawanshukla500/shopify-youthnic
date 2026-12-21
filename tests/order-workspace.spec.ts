@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compactOrderDate, contactPhone, displayTrackingEvents, hasCustomerDelivery, resolveOrderSettlementBrand } from '../frontend/src/order-workspace';
-import type { Order, TrackingLog } from '../frontend/src/types';
+import { compactOrderDate, contactPhone, displayTrackingEvents, hasCustomerDelivery, resolveOrderSettlementBrand } from '../frontend/src/shared/order-workspace';
+import type { Order, TrackingLog } from '../frontend/src/shared/types';
 
 const scan = (id: number, overrides: Partial<TrackingLog> = {}): TrackingLog => ({
   id, status: 'In Transit', location: 'Bhiwandi', remark: 'Trip Arrived', scannedAt: '2026-10-17T05:03:00Z', ...overrides,

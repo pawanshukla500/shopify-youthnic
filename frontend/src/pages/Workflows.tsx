@@ -12,10 +12,10 @@ import {
 import 'sequential-workflow-designer/css/designer.css'
 import 'sequential-workflow-designer/css/designer-light.css'
 import 'sequential-workflow-designer/css/designer-dark.css'
-import { apiError, getWorkflowDesign, lookupOrders, saveWorkflowDesign } from '../api'
+import { apiError, getWorkflowDesign, lookupOrders, saveWorkflowDesign } from '../shared/api'
 import { Button, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { useTheme } from '../context/ThemeContext'
-import { formatMoney, labelize, normalizeCourierName } from '../lib'
+import { formatMoney, labelize, normalizeCourierName } from '../shared/lib'
 import {
   activeReturn,
   DEFAULT_WORKFLOW,
@@ -30,7 +30,7 @@ import {
   type OrderPath,
   type WorkflowDefinition,
   type WorkflowStep,
-} from '../workflow-map'
+} from '../shared/workflow-map'
 import './Workflows.css'
 
 // ─── Step types: four kinds of stage plus a decision ────────────────────────

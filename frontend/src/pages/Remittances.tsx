@@ -1,9 +1,9 @@
 import { Fragment, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, summarizeGmailSyncResult, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../api'
+import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, summarizeGmailSyncResult, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../shared/api'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, LoadingState, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
-import { formatDate, formatMoney } from '../lib'
+import { formatDate, formatMoney } from '../shared/lib'
 import { BrandLogoWell } from '../components/BrandLogo'
 import './Remittances.css'
 

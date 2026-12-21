@@ -11,8 +11,8 @@ import {
   getDashboardStats,
   getGatewayBatchDetail,
   getOrders,
-} from '../api'
-import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../lib'
+} from '../shared/api'
+import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import { hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { useAuth } from '../context/AuthContext'
@@ -28,7 +28,7 @@ import {
   useToast,
 } from '../components/UI'
 import { BrandLogo } from '../components/BrandLogo'
-import type { DashboardStats, Order } from '../types'
+import type { DashboardStats, Order } from '../shared/types'
 import './Dashboard.css'
 
 type PeriodFilter = 'all' | 'today' | 'yesterday' | '7days' | 'month'

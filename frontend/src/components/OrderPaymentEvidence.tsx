@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
-import { formatDate, formatMoney, labelize, isVelocityCourier } from '../lib'
-import { resolveBrandKey } from '../brands'
-import { resolveOrderSettlementBrand } from '../order-workspace'
+import { formatDate, formatMoney, labelize, isVelocityCourier } from '../shared/lib'
+import { resolveBrandKey } from '../shared/brands'
+import { resolveOrderSettlementBrand } from '../shared/order-workspace'
 import { BrandLogo } from './BrandLogo'
 import { orderFinancialSummary } from '../../../src/modules/orders/order-financials'
-import type { Order } from '../types'
+import type { Order } from '../shared/types'
 import { CopyableBadge, Panel, PanelHeading } from './UI'
 
 export function OrderPaymentEvidence({ order }: { order: Order }) {

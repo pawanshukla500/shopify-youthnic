@@ -5,7 +5,7 @@ import {
   type BrandAssetVariant,
   type BrandKey,
   type BrandTheme,
-} from '../brands'
+} from '../shared/brands'
 import { useTheme } from '../context/ThemeContext'
 
 function readDomTheme(): BrandTheme {

@@ -9,10 +9,10 @@ import {
   openPrintableOrderLabel,
   openPrintableOrderLabelAndInvoice,
   syncExternalOrderFulfillment,
-} from '../api'
-import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../lib'
+} from '../shared/api'
+import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../shared/lib'
 import { isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel, isManifestRejected, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
-import type { NdrActionType, Order } from '../types'
+import type { NdrActionType, Order } from '../shared/types'
 import { Icon } from './UI'
 import { BrandLogo } from './BrandLogo'
 

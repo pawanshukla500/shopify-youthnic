@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { getCourierLogoUrl, getPaymentLogoUrl } from '../frontend/src/lib';
+import { getCourierLogoUrl, getPaymentLogoUrl } from '../frontend/src/shared/lib';
 import {
   ALL_BRANDS,
   BRAND_CATALOG,
@@ -9,7 +9,7 @@ import {
   getBrandDefinition,
   getBrandLogoCandidates,
   resolveBrandKey,
-} from '../frontend/src/brands';
+} from '../frontend/src/shared/brands';
 
 describe('Brandfetch Logos & Payment Partner Mapping', () => {
   it('maps all supported couriers to their official Brandfetch logos', () => {

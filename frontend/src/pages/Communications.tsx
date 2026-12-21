@@ -10,7 +10,7 @@ import {
   getOrders,
   getDelayedInTransitShipments,
   notifyDelayedInTransit,
-} from '../api'
+} from '../shared/api'
 import {
   ErrorBox,
   Icon,
@@ -21,8 +21,8 @@ import {
   useDocumentTitle,
   useToast,
 } from '../components/UI'
-import type { EmailLog, EmailTemplateType, DelayedInTransitShipment } from '../types'
-import { carrierTrackingUrl, isVelocityCourier } from '../lib'
+import type { EmailLog, EmailTemplateType, DelayedInTransitShipment } from '../shared/types'
+import { carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 
 const TEMPLATE_PREVIEWS: Record<
   EmailTemplateType,

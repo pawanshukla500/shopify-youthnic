@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
-import { displayTrackingEvents } from '../order-workspace'
-import { formatDate } from '../lib'
-import type { TrackingLog } from '../types'
+import { displayTrackingEvents } from '../shared/order-workspace'
+import { formatDate } from '../shared/lib'
+import type { TrackingLog } from '../shared/types'
 import { Icon } from './UI'
 
 export function OrderTrackingHistory({ logs = [], limit = 4 }: { logs?: TrackingLog[]; limit?: number }) {

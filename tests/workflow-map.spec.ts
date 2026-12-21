@@ -14,8 +14,8 @@ import {
   routeProgress,
   safeColor,
   type WorkflowDefinition,
-} from '../frontend/src/workflow-map';
-import type { Order, ReturnRecord, Shipment } from '../frontend/src/types';
+} from '../frontend/src/shared/workflow-map';
+import type { Order, ReturnRecord, Shipment } from '../frontend/src/shared/types';
 import { workflowDesignError } from '../src/modules/workflows/workflow-design';
 
 const order = (overrides: Partial<Order> = {}, shipment?: Partial<Shipment>, returns: Partial<ReturnRecord>[] = []): Order => ({

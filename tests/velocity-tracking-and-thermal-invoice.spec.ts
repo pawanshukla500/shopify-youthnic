@@ -7,7 +7,7 @@ import shippingLabelService from '../src/modules/delhivery/shipping-label.servic
 import kwikengageService from '../src/modules/whatsapp/kwikengage.service';
 import { renderTransitDelayEmail, renderInTransitEmail, renderNdrEmail } from '../src/modules/email/email-templates';
 import emailLogService from '../src/modules/email/email-log.service';
-import { carrierTrackingUrl } from '../frontend/src/lib';
+import { carrierTrackingUrl } from '../frontend/src/shared/lib';
 
 describe('Velocity Tracking URL & Customer Notification Synchronization', () => {
   const velocityAwb = 'VEHR9876543210';

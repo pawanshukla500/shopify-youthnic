@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, apiError, getCodSummary, recordCodRemittance } from '../api'
-import { formatMoney, labelize, shortDate } from '../lib'
+import { api, apiError, getCodSummary, recordCodRemittance } from '../shared/api'
+import { formatMoney, labelize, shortDate } from '../shared/lib'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 
 const PRESET_PINCODES = [

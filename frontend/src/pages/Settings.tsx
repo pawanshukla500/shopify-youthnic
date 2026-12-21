@@ -27,11 +27,11 @@ import {
   getVelocityStatus,
   testVelocityConnection,
   checkVelocityServiceability,
-} from '../api'
+} from '../shared/api'
 import { ErrorBox, FormField, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { BrandLogo, BrandLogoWell } from '../components/BrandLogo'
-import { ALL_BRANDS, type BrandCategory } from '../brands'
-import type { SystemUser, CarrierPriority, ShippingPreferences } from '../types'
+import { ALL_BRANDS, type BrandCategory } from '../shared/brands'
+import type { SystemUser, CarrierPriority, ShippingPreferences } from '../shared/types'
 
 type SettingsTab = 'stack' | 'shipping' | 'users'
 

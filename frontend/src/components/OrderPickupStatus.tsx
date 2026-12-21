@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, apiError } from '../api'
-import { labelize } from '../lib'
-import type { Order } from '../types'
+import { api, apiError } from '../shared/api'
+import { labelize } from '../shared/lib'
+import type { Order } from '../shared/types'
 import { Button, CopyableBadge, Panel, PanelHeading, useToast } from './UI'
 
 export function OrderPickupStatus({ order }: { order: Order }) {

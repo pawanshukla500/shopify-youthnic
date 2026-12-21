@@ -1,6 +1,6 @@
 import { orderFinancialSummary } from '../../../src/modules/orders/order-financials'
-import { formatMoney } from '../lib'
-import type { Order, OrderItem } from '../types'
+import { formatMoney } from '../shared/lib'
+import type { Order, OrderItem } from '../shared/types'
 
 export function OrderFinancialSummary({ order, items, currency }: { order: Order; items: OrderItem[]; currency: string }) {
   const amounts = orderFinancialSummary(order, items)

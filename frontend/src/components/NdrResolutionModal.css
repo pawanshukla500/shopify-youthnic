@@ -1,5 +1,5 @@
 .ndr-modal-backdrop {
-  z-index: 1050;
+  z-index: 1300;
 }
 
 .ndr-modal-card {
@@ -377,7 +377,25 @@
   }
 }
 
+.ndr-closed-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 9px);
+  border: 1px solid var(--tone-warning-border);
+  background: var(--tone-warning-bg);
+  color: var(--tone-warning-fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ndr-modal-backdrop,
+  .ndr-modal-card {
+    animation: none;
+  }
+
   .ndr-choice-card,
   .ndr-contact-chip {
     transition: none;

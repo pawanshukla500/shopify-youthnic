@@ -840,10 +840,11 @@ case 'IN_TRANSIT':
           (log) => log.status === act.activity && log.scannedAt.getTime() === actDate.getTime()
         );
         if (!exists) {
+          const isNdrActivity = /ndr|fail|undeliver|attempt|exception|refus|reject|unavailable/i.test(act.activity || '');
           newScans.push({
             status: act.activity,
             location: act.location || null,
-            remark: act.remark || (mapped.shipmentStatus === 'FAILED' ? vTracking.ndrReason || null : null),
+            remark: act.remark || (mapped.shipmentStatus === 'FAILED' && isNdrActivity ? vTracking.ndrReason || null : null),
             scannedAt: actDate,
           });
         }

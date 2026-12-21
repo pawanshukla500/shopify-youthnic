@@ -362,6 +362,14 @@ describe('Velocity Shipping Integration', () => {
         awb: 'VEL123456789IN',
       });
 
+      mockAxios.post.mockResolvedValueOnce({
+        status: 200,
+        data: { status: 'FAILED', message: 'Shipment is not in NDR Raised state' },
+      });
+      await expect(
+        service.submitNdrAction({ awb: 'VEL123456789IN', action: 'rto' })
+      ).rejects.toThrow('Velocity initiate-rto failed: Shipment is not in NDR Raised state');
+
       mockAxios.post.mockRejectedValueOnce({
         response: {
           status: 422,

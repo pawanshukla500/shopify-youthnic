@@ -242,4 +242,35 @@ describe('Orders NDR resolution, Velocity API routing, and sync', () => {
       byCourier: { velocity: 1, delhivery: 0 },
     });
   });
+
+  it('blocks closed RETURN_REQUESTED orders, unknown couriers, avoids duplicating Velocity landmark into address, and forwards Delhivery landmark', async () => {
+    prismaStub.order.findUnique.mockResolvedValueOnce(
+      makeVelocityOrder({ status: 'RETURN_REQUESTED', shipment: { status: 'DELIVERED', courier: 'Velocity', waybillNumber: 'VEL1' } })
+    );
+    await expect(orderService.handleNdrAction(701, 'RE-ATTEMPT')).rejects.toThrow('closed and cannot accept NDR actions');
+
+    prismaStub.order.findUnique.mockResolvedValueOnce(
+      makeVelocityOrder({ shipment: { id: 809, orderId: 701, courier: 'Shadowfax', waybillNumber: 'SFX999', status: 'FAILED' } })
+    );
+    await expect(orderService.handleNdrAction(701, 'RE-ATTEMPT')).rejects.toThrow('only supported for Velocity and Delhivery shipments');
+
+    prismaStub.order.findUnique.mockResolvedValueOnce(makeVelocityOrder());
+    velocityStub.submitNdrAction.mockResolvedValueOnce({ success: true, endpoint: '/custom/api/v1/reattempt', message: 'OK' });
+    await orderService.handleNdrAction(701, 'EDIT_DETAILS', { landmark: 'Opposite Metro Gate' });
+    expect(velocityStub.submitNdrAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({ address: undefined, landmark: 'Opposite Metro Gate' })
+    );
+
+    prismaStub.order.findUnique.mockResolvedValueOnce({
+      ...makeVelocityOrder(),
+      shipment: { id: 802, orderId: 701, waybillNumber: '30100810099999', courier: 'Delhivery', status: 'FAILED' },
+    });
+    delhiveryStub.ndrAction.mockResolvedValueOnce({ success: true, uplId: 'UPL-888' });
+    await orderService.handleNdrAction(701, 'EDIT_DETAILS', { landmark: 'Near City Mall' });
+    expect(delhiveryStub.ndrAction).toHaveBeenLastCalledWith('30100810099999', 'EDIT_DETAILS', {
+      deferredDate: undefined,
+      phone: undefined,
+      address: '12 Linking Road, Near City Mall',
+    });
+  });
 });

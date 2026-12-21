@@ -548,6 +548,17 @@
   white-space: nowrap;
 }
 
+.orders-table .order-state-pill.is-ndr-reason {
+  max-width: 100%;
+}
+
+.orders-table .order-state-pill .order-state-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .orders-table .order-state-pill .state-dot {
   width: 6px;
   height: 6px;

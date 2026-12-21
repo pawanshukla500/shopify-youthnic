@@ -1582,6 +1582,7 @@ export function Orders() {
                                   e.stopPropagation()
                                   setNdrTarget({ order })
                                 }}
+                                aria-label={`Resolve NDR for ${order.shopifyOrderName}: ${order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}`}
                                 title={`${order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'} — click to resolve NDR`}
                               >
                                 NDR{order.ndrAttempts && order.ndrAttempts > 1 ? ` · ${order.ndrAttempts}x` : ''}
@@ -1612,8 +1613,8 @@ export function Orders() {
                               <span className="state-dot" /> Manifest failed
                             </span>
                           ) : isActiveNdrOrder(order) ? (
-                            <span className="order-state-pill is-failed" title={order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}>
-                              <span className="state-dot" /> {order.ndrReason || 'Delivery failed (NDR)'}
+                            <span className="order-state-pill is-failed is-ndr-reason" title={order.ndrReason || order.shipment?.trackingStatus || 'Delivery attempt failed'}>
+                              <span className="state-dot" /> <span className="order-state-text">{order.ndrReason || 'Delivery failed (NDR)'}</span>
                             </span>
                           ) : order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO' ? (
                             <span className="order-state-pill is-cancelled" title={`AWB: ${order.shipment?.waybillNumber || ''}`}>

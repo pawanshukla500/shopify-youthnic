@@ -1519,6 +1519,23 @@ export class VelocityService {
   // 9. NDR ACTIONS (Non-Delivery Report Management)
   // ═══════════════════════════════════════════════════════════
 
+  private isVelocityActionAccepted(responseStatus: number, data: any): boolean {
+    const statusText = String(data?.status || '').trim();
+    const explicitlyRejected =
+      data?.success === false ||
+      data?.status === 0 ||
+      /^(fail|failed|error|rejected)$/i.test(statusText) ||
+      Boolean(data?.error) ||
+      (Array.isArray(data?.errors) && data.errors.length > 0);
+    if (explicitlyRejected) return false;
+    return (
+      data?.success === true ||
+      statusText.toUpperCase() === 'SUCCESS' ||
+      data?.status === 1 ||
+      (responseStatus >= 200 && responseStatus < 300)
+    );
+  }
+
   /**
    * Submit NDR action via official Velocity Custom API v1 endpoints:
    * - Re-attempt / edit phone or street: POST /custom/api/v1/reattempt
@@ -1543,12 +1560,7 @@ export class VelocityService {
       try {
         const response = await this.client.post(endpoint, { awb: cleanAwb });
         const data = response.data;
-        const ok =
-          data?.success === true ||
-          data?.status === 'SUCCESS' ||
-          data?.status === 1 ||
-          (response.status >= 200 && response.status < 300 && !data?.error && data?.success !== false);
-        if (!ok) {
+        if (!this.isVelocityActionAccepted(response.status, data)) {
           throw new Error(extractVelocityErrorMessage(data, 'Velocity rejected the RTO initiation request'));
         }
         return {
@@ -1592,12 +1604,7 @@ export class VelocityService {
     try {
       const response = await this.client.post(endpoint, payload);
       const data = response.data;
-      const ok =
-        data?.success === true ||
-        data?.status === 'SUCCESS' ||
-        data?.status === 1 ||
-        (response.status >= 200 && response.status < 300 && !data?.error && data?.success !== false);
-      if (!ok) {
+      if (!this.isVelocityActionAccepted(response.status, data)) {
         throw new Error(extractVelocityErrorMessage(data, 'Velocity rejected the re-attempt request'));
       }
       return {

@@ -102,7 +102,7 @@ export function NdrResolutionModal({
           'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]'
         ) ?? []
       )
-    focusables()[0]?.focus()
+    ;(focusables().find((el) => !el.classList.contains('modal-close-btn')) ?? dialog)?.focus()
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -219,6 +219,7 @@ export function NdrResolutionModal({
     >
       <div
         ref={cardRef}
+        tabIndex={-1}
         className="modal-card ndr-modal-card"
         role="dialog"
         aria-modal="true"
@@ -396,7 +397,7 @@ export function NdrResolutionModal({
           )}
 
           {!activeNdr ? (
-            <div className="orders-modal-note is-danger" style={{ borderColor: 'var(--tone-warning-border)', background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>
+            <div className="ndr-closed-note">
               <Icon name="alert" size={16} />
               <span>
                 This shipment is currently marked <strong>{details?.orderStatus || order.status}</strong> and is no longer an active NDR. Click Sync {courier} above or close this dialog.

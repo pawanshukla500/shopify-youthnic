@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { apiError, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord } from '../api'
+import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../api'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, LoadingState, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { formatDate, formatMoney } from '../lib'
 import './Remittances.css'
@@ -90,6 +90,32 @@ export function Remittances() {
     },
     onError: (e) => toast.toast('error', apiError(e)),
   })
+  const [gmailAudit, setGmailAudit] = useState<GmailSettlementAuditReport | null>(null)
+  const gmailStatus = useQuery({ queryKey: ['gmail-settlement-status'], queryFn: getGmailSettlementStatus, enabled: provider === 'GoKwik', retry: false })
+  const gmailAuditMutation = useMutation({
+    mutationFn: () => auditGmailSettlements(),
+    onSuccess: (report) => {
+      setGmailAudit(report)
+      if (report.healthy) {
+        toast.toast('success', `Easebuzz Gmail audit clean: ${report.gmail.messagesChecked} messages (${report.gmail.multiMessageThreads} multi-email threads), 0 missed batches.`)
+      } else {
+        toast.toast('error', `Audit found ${report.gmail.missingCount} missed Gmail batch(es) and ${report.oms.unsettledPrepaidOrdersCount} unsettled Easebuzz order(s).`)
+      }
+    },
+    onError: (e) => toast.toast('error', apiError(e)),
+  })
+  const gmailSyncMutation = useMutation({
+    mutationFn: () => syncGmailSettlements({ auditMissed: true }),
+    onSuccess: async (r) => {
+      const msg = r.configured
+        ? `Easebuzz Gmail sync: ${r.emailsScanned} email(s) scanned (${r.siblingMessagesFound || 0} in shared threads), ${r.settlementsImported} new batch(es), ${r.matchedOrdersCount} matched orders.`
+        : 'Gmail API is not configured.'
+      toast.toast(r.errors?.length && !r.settlementsImported ? 'error' : 'success', msg)
+      await Promise.all([refresh(), gmailStatus.refetch()])
+      if (gmailAudit) gmailAuditMutation.mutate()
+    },
+    onError: (e) => toast.toast('error', apiError(e)),
+  })
   const records = useMemo(() => (query.data?.imports || []).filter((r) => {
     const source = r.kind.startsWith('DELHIVERY') ? 'Delhivery' : (r.kind === 'VELOCITY_REMITTANCE' || r.kind === 'AMAZON_SHIPPING' || r.kind === 'EKART_SHIPPING') ? 'Velocity' : r.kind === 'GOKWIK_SETTLEMENT' ? 'GoKwik' : r.kind === 'PHONEPE_SETTLEMENT' ? 'PhonePe' : 'Other providers'
     const { summary, rows, state, extractedFiles } = evidence(r)
@@ -136,12 +162,59 @@ export function Remittances() {
       {duplicate && <div className="remittance-warning"><p>This report already exists. Add missing UTRs in history rather than crediting the same rows again.</p><Button className="button-secondary" disabled={upload.isPending} onClick={() => { if (window.confirm('Reprocess this report? Existing payment duplicate guards still apply.')) upload.mutate(true) }}>Reprocess matching data</Button></div>}{outcome && <p role="status">{outcome}</p>}</Panel>}
     <nav className="remittance-provider-nav" aria-label="Settlement providers">{providers.map((name) => <button type="button" key={name} aria-pressed={provider === name} onClick={() => { setProvider(name); setFilter('All statuses'); setExpanded(null) }}>{name}</button>)}</nav>
     {provider === 'GoKwik' && (
-      <div className="surface-card" style={{ display: 'flex', alignItems: 'center', padding: '14px 18px', borderRadius: '10px', marginBottom: '14px', gap: '14px' }}>
-        <div className="logo-well-md"><img src="/logos/gokwik.svg" alt="GoKwik" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
-        <div>
-          <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>GoKwik Checkout & Payment Settlements</strong>
-          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Prepaid orders processed through GoKwik checkout. Upload settlement reports to match bank credits with customer payments.</span>
+      <div style={{ display: 'grid', gap: '10px', marginBottom: '14px' }}>
+        <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderRadius: '10px', gap: '14px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: '1 1 280px', minWidth: 0 }}>
+            <div className="logo-well-md"><img src="/logos/gokwik.svg" alt="GoKwik" style={{ height: '24px', objectFit: 'contain' }} onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none' }} /></div>
+            <div style={{ minWidth: 0 }}>
+              <strong style={{ display: 'block', fontSize: '14px', fontWeight: 650, color: 'var(--ink)' }}>GoKwik &amp; Easebuzz Settlement Sync</strong>
+              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
+                {gmailStatus.data?.configured
+                  ? `Gmail thread-safe sync active (${gmailStatus.data.batchCount ?? 0} batches imported${gmailStatus.data.lastSync?.syncedAt ? ` · Last sync: ${formatDate(gmailStatus.data.lastSync.syncedAt)}` : ''}). Expands multi-email threads automatically.`
+                  : 'Prepaid orders processed through GoKwik / Easebuzz. Configure Gmail credentials for auto-sync or upload reports below.'}
+              </span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <Button className="button-secondary" loading={gmailAuditMutation.isPending} onClick={() => gmailAuditMutation.mutate()}>
+              <Icon name="check" size={14} /> Audit missed
+            </Button>
+            <Button className="button-primary" loading={gmailSyncMutation.isPending} onClick={() => gmailSyncMutation.mutate()}>
+              <Icon name="refresh" size={14} /> Sync Easebuzz Gmail
+            </Button>
+          </div>
         </div>
+        {gmailAudit && (
+          <div
+            className="surface-card"
+            style={{
+              padding: '12px 16px',
+              borderRadius: '10px',
+              border: `1px solid ${gmailAudit.healthy ? 'var(--tone-success-border)' : 'var(--tone-warning-border)'}`,
+              background: gmailAudit.healthy ? 'var(--tone-success-bg)' : 'var(--tone-warning-bg)',
+              color: gmailAudit.healthy ? 'var(--tone-success-fg)' : 'var(--tone-warning-fg)',
+              fontSize: '12.5px',
+              display: 'grid',
+              gap: '6px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <strong>
+                {gmailAudit.healthy ? 'Leakproof audit healthy' : 'Settlement coverage gaps detected'} · {gmailAudit.gmail.messagesChecked} emails ({gmailAudit.gmail.multiMessageThreads} multi-message threads), {gmailAudit.gmail.missingCount} missed in Gmail, {gmailAudit.oms.unsettledPrepaidOrdersCount} unsettled prepaid orders
+              </strong>
+              {gmailAudit.gmail.missingCount > 0 && (
+                <Button className="button-primary button-small" loading={gmailSyncMutation.isPending} onClick={() => gmailSyncMutation.mutate()}>
+                  Recover {gmailAudit.gmail.missingCount} missed
+                </Button>
+              )}
+            </div>
+            {gmailAudit.gmail.missingFromDb.slice(0, 5).map((m) => (
+              <div key={m.messageId} style={{ fontSize: '12px' }}>
+                <code>{m.payoutIds.join(', ') || m.fileNames.join(', ') || m.messageId}</code> — {m.subject || 'Settlement Report'} ({m.emailDate}) · {m.reason}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     )}
     {provider === 'PhonePe' && (

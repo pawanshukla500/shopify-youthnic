@@ -95,6 +95,12 @@ def run():
                             route.fulfill(status=409, content_type="application/json", body=json.dumps({"code": "DUPLICATE_FILE_ALREADY_UPLOADED", "error": "Duplicate file upload blocked."}))
                             return
                         data = {"matchedCount": 0, "rowCount": 1, "unmatched": [], "notes": ["Existing AWB was not credited twice."]}
+                    elif path == "accounts/gmail/status":
+                        data = {"configured": True, "userEmail": "me", "query": "from:info@easebuzz.com", "cron": "30 12,16,23 * * *", "enabled": True, "batchCount": 14, "lastSync": {"syncedAt": "2026-12-21T07:00:00Z", "success": True, "emailsScanned": 14, "settlementsImported": 2, "siblingMessagesFound": 1}}
+                    elif path == "accounts/gmail/audit":
+                        data = {"generatedAt": "2026-12-21T08:00:00Z", "configured": True, "startDate": "2026-09-24", "query": "from:info@easebuzz.com", "gmail": {"messagesChecked": 14, "threadsChecked": 12, "multiMessageThreads": 2, "totalAttachments": 14, "importedCount": 13, "missingCount": 1, "missingFromDb": [{"messageId": "m_dec07_2", "threadId": "t_dec07", "subject": "Settlement Report for 2026-12-07 - MID-159037", "emailDate": "2026-12-07", "payoutIds": ["PTGN2GD6CO"], "fileNames": ["2026-12-07-PTGN2GD6CO.csv"], "reason": "NOT_PROCESSED"}], "errors": []}, "oms": {"unsettledPrepaidOrdersCount": 1, "unsettledPrepaidOrders": [], "batchesMissingUtrCount": 0}, "lastSync": None, "healthy": False}
+                    elif path == "accounts/gmail/sync":
+                        data = {"success": True, "configured": True, "emailsScanned": 14, "emailsProcessed": 1, "settlementsImported": 1, "matchedOrdersCount": 3, "siblingMessagesFound": 1, "errors": []}
                     elif path.startswith("accounts/template/") or path == "accounts/report":
                         route.fulfill(content_type="application/octet-stream", headers={"Content-Disposition": 'attachment; filename="mock-report.xlsx"'}, body="mock")
                         return
@@ -162,6 +168,12 @@ def run():
                 page.get_by_label("From", exact=True).fill("2026-10-01")
                 page.get_by_label("Through", exact=True).fill("2026-10-31")
                 page.get_by_role("button", name="Import report", exact=True).click()
+                page.get_by_role("button", name="GoKwik", exact=True).click()
+                expect(page.get_by_text("GoKwik & Easebuzz Settlement Sync")).to_be_visible()
+                page.get_by_role("button", name="Audit missed").click()
+                expect(page.get_by_text("PTGN2GD6CO")).to_be_visible()
+                page.get_by_role("button", name="Recover 1 missed").click()
+                expect(page.get_by_text(re.compile("Easebuzz Gmail sync: 14 email\\(s\\) scanned"))).to_be_visible()
                 for width in [375, 768, 1440]:
                     page.set_viewport_size({"width": width, "height": 1000})
                     page.wait_for_timeout(250)  # Wait for the existing sidebar CSS transition before capturing.

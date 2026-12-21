@@ -2143,6 +2143,89 @@ export async function getGatewayBatches(): Promise<any[]> {
   return response.data
 }
 
+export interface GmailSettlementStatus {
+  configured: boolean
+  userEmail: string
+  query: string
+  cron: string
+  startDate?: string
+  enabled: boolean
+  batchCount?: number
+  lastSync?: {
+    syncedAt: string
+    success: boolean
+    emailsScanned: number
+    emailsProcessed: number
+    settlementsImported: number
+    matchedOrdersCount: number
+    threadsExpanded?: number
+    siblingMessagesFound?: number
+    errorsCount?: number
+    errors?: string[]
+  } | null
+}
+
+export interface GmailSettlementAuditReport {
+  generatedAt: string
+  configured: boolean
+  startDate: string
+  query: string
+  gmail: {
+    messagesChecked: number
+    threadsChecked: number
+    multiMessageThreads: number
+    totalAttachments: number
+    importedCount: number
+    missingCount: number
+    missingFromDb: Array<{
+      messageId: string
+      threadId: string
+      subject: string
+      emailDate: string
+      payoutIds: string[]
+      fileNames: string[]
+      reason: string
+    }>
+    errors: string[]
+  }
+  oms: {
+    unsettledPrepaidOrdersCount: number
+    unsettledPrepaidOrders: Array<{
+      orderId: number
+      shopifyOrderName: string
+      customerName: string
+      totalAmount: number
+      status: string
+      paymentGateway: string | null
+      shopifyCreatedAt: string | null
+      deliveredAt: string | null
+    }>
+    batchesMissingUtrCount: number
+  }
+  lastSync: GmailSettlementStatus['lastSync']
+  healthy: boolean
+}
+
+export async function getGmailSettlementStatus(): Promise<GmailSettlementStatus> {
+  const response = await api.get('/api/accounts/gmail/status')
+  return response.data
+}
+
+export async function syncGmailSettlements(payload?: {
+  query?: string
+  maxMessages?: number
+  forceReimport?: boolean
+  auditMissed?: boolean
+}): Promise<any> {
+  const response = await api.post('/api/accounts/gmail/sync', { auditMissed: true, ...payload })
+  return response.data
+}
+
+export async function auditGmailSettlements(): Promise<GmailSettlementAuditReport> {
+  const response = await api.get('/api/accounts/gmail/audit')
+  return response.data
+}
+
 export async function getGatewayBatchDetail(batchId: string): Promise<any> {
   const response = await api.get(`/api/accounts/gateway/batches/${encodeURIComponent(batchId)}`)
   return response.data

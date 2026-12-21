@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
-import { gmailSettlementService } from '../src/modules/accounts/gmail-settlement.service';
+import { extractEasebuzzPayoutId, gmailSettlementService } from '../src/modules/accounts/gmail-settlement.service';
 import { config } from '../src/config';
 import prisma from '../src/database/prisma';
 import * as reconciliationService from '../src/modules/accounts/reconciliation.service';
@@ -16,8 +16,12 @@ describe('Gmail Settlement Service', () => {
     config.gmail.refreshToken = 'test-refresh-token';
     config.gmail.userEmail = 'me';
     config.gmail.settlementQuery = 'from:info@easebuzz.com "Settlement Report" has:attachment';
+    config.gmail.startDate = '2026-09-24';
     (gmailSettlementService as any).cachedToken = null;
     vi.spyOn(prisma.gatewaySettlementBatch, 'findUnique').mockResolvedValue(null);
+    vi.spyOn(prisma.gatewaySettlementBatch, 'count').mockResolvedValue(0);
+    vi.spyOn(prisma.gatewaySettlementBatch, 'findMany').mockResolvedValue([]);
+    vi.spyOn(prisma.order, 'findMany').mockResolvedValue([]);
   });
 
   describe('Configuration & Authentication', () => {
@@ -302,6 +306,235 @@ describe('Gmail Settlement Service', () => {
       expect(importSpy).toHaveBeenCalledTimes(2);
       expect(mockPost).toHaveBeenCalledWith('/me/messages/msg_payout_1/modify', { removeLabelIds: ['UNREAD'] });
       expect(mockPost).toHaveBeenCalledWith('/me/messages/msg_payout_2/modify', { removeLabelIds: ['UNREAD'] });
+    });
+
+    it('expands single Gmail thread to recover missed sibling payout, parses HTML body Payout ID & inline MIME data across pagination', async () => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { access_token: 'mock-token', expires_in: 3600 } });
+
+      const csvPayout1 = Buffer.from('"PAYOUTS - PTV179J56Z"\r\n"NEFT Ref. No.","YESF11"\r\n"SETTLED TRANSACTIONS"\r\n"#","Merchant Trxn ID","Settlement Amount"\r\n"1","ORD1","1079.37"').toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      const csvPayout2 = Buffer.from('"PAYOUTS - PTGN2GD6CO"\r\n"NEFT Ref. No.","YESF22"\r\n"SETTLED TRANSACTIONS"\r\n"#","Merchant Trxn ID","Settlement Amount"\r\n"1","ORD2","8468.50"').toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      const bodyHtml2 = Buffer.from('<p>Your payout has been made successfully.</p><p>Payout ID : PTGN2GD6CO</p><p>Payout Date : 2026-12-07</p>', 'utf8')
+        .toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+
+      const mockGet = vi.fn(async (url: string) => {
+        if (url === '/me/messages') {
+          // Only returns msg_dec07_1 (misses sibling msg_dec07_2 inside the SAME thread_dec07!)
+          return { data: { messages: [{ id: 'msg_dec07_1', threadId: 'thread_dec07' }] } };
+        }
+        if (url === '/me/messages/msg_dec07_1') {
+          return {
+            data: {
+              id: 'msg_dec07_1',
+              threadId: 'thread_dec07',
+              payload: {
+                headers: [
+                  { name: 'Subject', value: 'Settlement Report for 2026-12-07 - MID-159037' },
+                  { name: 'Date', value: 'Mon, 07 Dec 2026 07:39:00 +0530' },
+                ],
+                parts: [{ filename: '2026-12-07-PTV179J56Z-MID-159037.csv', mimeType: 'text/csv', body: { attachmentId: 'att_p1' } }],
+              },
+            },
+          };
+        }
+        if (url === '/me/messages/msg_dec07_1/attachments/att_p1') {
+          return { data: { data: csvPayout1 } };
+        }
+        if (url === '/me/threads/thread_dec07') {
+          return {
+            data: {
+              id: 'thread_dec07',
+              messages: [
+                { id: 'msg_dec07_1', threadId: 'thread_dec07' },
+                {
+                  id: 'msg_dec07_2',
+                  threadId: 'thread_dec07',
+                  snippet: 'Hi Youthnic, Your payout has been made...',
+                  payload: {
+                    headers: [
+                      { name: 'Subject', value: 'Settlement Report for 2026-12-07 - MID-159037' },
+                      { name: 'Date', value: 'Mon, 07 Dec 2026 11:49:00 +0530' },
+                    ],
+                    parts: [
+                      { mimeType: 'text/html', body: { data: bodyHtml2 } },
+                      {
+                        mimeType: 'application/octet-stream',
+                        headers: [{ name: 'Content-Disposition', value: 'attachment; filename="SettlementReceipt2026.csv"' }],
+                        body: { data: csvPayout2 },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return { data: {} };
+      });
+      const mockPost = vi.fn().mockResolvedValue({ data: {} });
+      mockedAxios.create.mockReturnValue({ get: mockGet, post: mockPost } as any);
+
+      vi.spyOn(prisma.setting, 'findUnique').mockResolvedValue(null);
+      vi.spyOn(prisma.reconciliationImport, 'findFirst').mockResolvedValue(null);
+      vi.spyOn(prisma.setting, 'upsert').mockResolvedValue({} as any);
+
+      const importSpy = vi.spyOn(reconciliationService, 'importGatewaySettlement').mockResolvedValue({
+        kind: 'GOKWIK_SETTLEMENT',
+        fileName: 'mock.csv',
+        rowCount: 1,
+        matchedCount: 1,
+        unmatched: [],
+        columns: {} as any,
+        notes: [],
+        totalRemittance: 100,
+        bankTransactionId: 'YESF11',
+        state: 'Completed',
+        matchedOrders: [],
+        extractedFiles: [],
+        storageMode: 'POSTGRESQL_RELATIONAL_DATA',
+        zipStoredOnDisk: false,
+      });
+
+      const res = await gmailSettlementService.syncSettlementEmails({ unreadOnly: true });
+
+      expect(extractEasebuzzPayoutId('SettlementReceipt2026.csv')).toBeNull();
+      expect(res.siblingMessagesFound).toBe(1);
+      expect(res.threadsExpanded).toBe(1);
+      expect(res.settlementsImported).toBe(2);
+      expect(importSpy).toHaveBeenNthCalledWith(1, '2026-12-07-PTV179J56Z-MID-159037.csv#msg_dec07_1', expect.any(Array), expect.any(String), 'GOKWIK_SETTLEMENT', expect.any(Object), { remittanceRef: 'PTV179J56Z' });
+      expect(importSpy).toHaveBeenNthCalledWith(2, 'SettlementReceipt2026.csv#msg_dec07_2', expect.any(Array), expect.any(String), 'GOKWIK_SETTLEMENT', expect.any(Object), { remittanceRef: 'PTGN2GD6CO' });
+    });
+
+    it('keeps email unmarked & UNREAD on partial attachment failure so missed attachment retries without duplicating batch 1', async () => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { access_token: 'mock-token', expires_in: 3600 } });
+
+      const csv1 = Buffer.from('"PAYOUTS - PTAAA11111"\r\n"NEFT Ref. No.","YESF1"\r\n"SETTLED TRANSACTIONS"\r\n"#","Merchant Trxn ID","Settlement Amount"\r\n"1","ORD1","500"').toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      const csv2 = Buffer.from('"PAYOUTS - PTBBB22222"\r\n"NEFT Ref. No.","YESF2"\r\n"SETTLED TRANSACTIONS"\r\n"#","Merchant Trxn ID","Settlement Amount"\r\n"1","ORD2","900"').toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+
+      const mockGet = vi.fn(async (url: string) => {
+        if (url === '/me/messages') return { data: { messages: [{ id: 'msg_partial', threadId: 't_partial' }] } };
+        if (url === '/me/messages/msg_partial') {
+          return {
+            data: {
+              id: 'msg_partial',
+              threadId: 't_partial',
+              payload: {
+                headers: [
+                  { name: 'Subject', value: 'Settlement Report' },
+                  { name: 'Date', value: 'Thu, 24 Sep 2026 00:30:00 +0530' }, // boundary IST midnight check!
+                ],
+                parts: [
+                  { filename: '2026-09-24-PTAAA11111.csv', mimeType: 'text/csv', body: { data: csv1 } },
+                  { filename: '2026-09-24-PTBBB22222.csv', mimeType: 'text/csv', body: { attachmentId: 'att_fail' } },
+                ],
+              },
+            },
+          };
+        }
+        if (url === '/me/messages/msg_partial/attachments/att_fail') throw new Error('Gmail 503 temporary error');
+        return { data: {} };
+      });
+      const mockPost = vi.fn().mockResolvedValue({ data: {} });
+      mockedAxios.create.mockReturnValue({ get: mockGet, post: mockPost } as any);
+
+      vi.spyOn(prisma.setting, 'findUnique').mockResolvedValue(null);
+      vi.spyOn(prisma.reconciliationImport, 'findFirst').mockResolvedValue(null);
+      const upsertSpy = vi.spyOn(prisma.setting, 'upsert').mockResolvedValue({} as any);
+      vi.spyOn(reconciliationService, 'importGatewaySettlement').mockResolvedValue({
+        kind: 'GOKWIK_SETTLEMENT', fileName: 'ok.csv', rowCount: 1, matchedCount: 1, unmatched: [], columns: {} as any, notes: [], totalRemittance: 500, bankTransactionId: 'YESF1', state: 'Completed', matchedOrders: [], extractedFiles: [], storageMode: 'POSTGRESQL_RELATIONAL_DATA', zipStoredOnDisk: false,
+      });
+
+      const firstRun = await gmailSettlementService.syncSettlementEmails({ expandThreads: false });
+      expect(firstRun.settlementsImported).toBe(1);
+      expect(firstRun.emailsProcessed).toBe(0);
+      expect(firstRun.failedMessages).toHaveLength(1);
+      expect(upsertSpy).not.toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'gmail_processed_msg_partial' } }));
+      expect(mockPost).not.toHaveBeenCalledWith('/me/messages/msg_partial/modify', expect.anything());
+
+      // Retry: PTAAA11111 already exists in DB; PTBBB22222 now succeeds
+      vi.spyOn(prisma.gatewaySettlementBatch, 'findUnique').mockImplementation(async ({ where }: any) =>
+        where.batchId === 'PTAAA11111' ? ({ id: 1, batchId: 'PTAAA11111' } as any) : null
+      );
+      mockGet.mockImplementation(async (url: string) => {
+        if (url === '/me/messages') return { data: { messages: [{ id: 'msg_partial', threadId: 't_partial' }] } };
+        if (url === '/me/messages/msg_partial') {
+          return {
+            data: {
+              id: 'msg_partial',
+              threadId: 't_partial',
+              payload: {
+                headers: [{ name: 'Subject', value: 'Settlement Report' }, { name: 'Date', value: 'Thu, 24 Sep 2026 00:30:00 +0530' }],
+                parts: [
+                  { filename: '2026-09-24-PTAAA11111.csv', mimeType: 'text/csv', body: { data: csv1 } },
+                  { filename: '2026-09-24-PTBBB22222.csv', mimeType: 'text/csv', body: { attachmentId: 'att_fail' } },
+                ],
+              },
+            },
+          };
+        }
+        if (url === '/me/messages/msg_partial/attachments/att_fail') return { data: { data: csv2 } };
+        return { data: {} };
+      });
+
+      const secondRun = await gmailSettlementService.syncSettlementEmails({ expandThreads: false });
+      expect(secondRun.settlementsImported).toBe(1);
+      expect(secondRun.emailsProcessed).toBe(1);
+      expect(upsertSpy).toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'gmail_processed_msg_partial' } }));
+    });
+
+    it('audits Gmail multi-thread coverage & detects marked messages missing GatewaySettlementBatch and unsettled Easebuzz orders', async () => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { access_token: 'mock-token', expires_in: 3600 } });
+
+      const mockGet = vi.fn(async (url: string) => {
+        if (url === '/me/messages') return { data: { messages: [{ id: 'm1', threadId: 't_dec7' }] } };
+        if (url === '/me/threads/t_dec7') {
+          return {
+            data: {
+              id: 't_dec7',
+              messages: [
+                {
+                  id: 'm1',
+                  threadId: 't_dec7',
+                  payload: {
+                    headers: [{ name: 'Subject', value: 'Settlement Report for 2026-12-07 - MID-159037' }],
+                    parts: [{ filename: '2026-12-07-PTV179J56Z-MID-159037.csv', mimeType: 'text/csv', body: { attachmentId: 'a1' } }],
+                  },
+                },
+                {
+                  id: 'm2',
+                  threadId: 't_dec7',
+                  payload: {
+                    headers: [{ name: 'Subject', value: 'Settlement Report for 2026-12-07 - MID-159037' }],
+                    parts: [{ filename: '2026-12-07-PTGN2GD6CO-MID-159037.csv', mimeType: 'text/csv', body: { attachmentId: 'a2' } }],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return { data: {} };
+      });
+      mockedAxios.create.mockReturnValue({ get: mockGet } as any);
+
+      vi.spyOn(prisma.gatewaySettlementBatch, 'findMany').mockResolvedValue([{ batchId: 'PTV179J56Z' }] as any);
+      vi.spyOn(prisma.setting, 'findUnique').mockImplementation(async ({ where }: any) =>
+        where.key === 'gmail_processed_m2' ? ({ key: 'gmail_processed_m2', value: '{}' } as any) : null
+      );
+      vi.spyOn(prisma.order, 'findMany').mockResolvedValue([
+        { id: 99, shopifyOrderName: '#26YOU9999', customerName: 'Test Buyer', totalAmount: 1099, status: 'DELIVERED', paymentGateway: 'gokwik', shopifyCreatedAt: new Date('2026-12-01T10:00:00Z'), deliveredAt: new Date('2026-12-05T10:00:00Z') } as any,
+      ]);
+
+      const audit = await gmailSettlementService.auditSettlementCoverage();
+      expect(audit.gmail.multiMessageThreads).toBe(1);
+      expect(audit.gmail.messagesChecked).toBe(2);
+      expect(audit.gmail.importedCount).toBe(1);
+      expect(audit.gmail.missingCount).toBe(1);
+      expect(audit.gmail.missingFromDb[0]).toMatchObject({
+        messageId: 'm2',
+        payoutIds: ['PTGN2GD6CO'],
+        reason: 'MARKED_PROCESSED_WITHOUT_BATCH',
+      });
+      expect(audit.oms.unsettledPrepaidOrdersCount).toBe(1);
+      expect(audit.healthy).toBe(false);
     });
   });
 });

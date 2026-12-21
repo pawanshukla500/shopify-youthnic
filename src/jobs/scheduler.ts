@@ -179,13 +179,23 @@ class Scheduler {
             logger.info('[CRON] Running automated Gmail settlement sync...');
             try {
               if (gmailSettlementService.isConfigured()) {
-                const res = await gmailSettlementService.syncSettlementEmails();
+                const res = await gmailSettlementService.syncSettlementEmails({ auditMissed: true });
                 logger.info('[CRON] Gmail settlement sync finished', {
                   scanned: res.emailsScanned,
                   processed: res.emailsProcessed,
+                  imported: res.settlementsImported,
+                  threadsExpanded: res.threadsExpanded,
+                  siblingsFound: res.siblingMessagesFound,
                   matchedOrders: res.matchedOrdersCount,
                   refundsDebited: res.refundsDebitedCount,
+                  errorsCount: res.errors.length,
                 });
+                if (res.errors.length > 0) {
+                  logger.warn('[CRON] Gmail settlement sync reported errors; failed emails left retryable', {
+                    errors: res.errors,
+                    failedMessages: res.failedMessages,
+                  });
+                }
                 const { syncProviderBillsFromGmail } = await import('../modules/accounts/provider-bill-sync.service');
                 const billRes = await syncProviderBillsFromGmail().catch((err: any) => ({ error: err.message }));
                 logger.info('[CRON] Provider bills Gmail sync finished', billRes);

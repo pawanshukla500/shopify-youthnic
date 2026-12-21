@@ -53,6 +53,19 @@ describe('order workspace presentation', () => {
       paymentProvider: 'PhonePe',
       paymentReceivedSource: 'PHONEPE_SETTLEMENT',
     } as Order)).toBe('phonepe');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'COD',
+      paymentReceivedSource: 'MANUAL',
+      shipment: { paymentMode: 'COD', courier: 'Delhivery Express', waybillNumber: '12345' },
+    } as Order)).toBe('delhivery');
+
+    expect(resolveOrderSettlementBrand({
+      paymentMethod: 'Prepaid',
+      paymentGateway: 'phonepe_pg',
+      paymentProvider: 'PhonePe',
+      paymentReceivedSource: 'PG_SETTLEMENT_REPORT',
+    } as Order)).toBe('phonepe');
   });
   it('formats compact order timestamps without verbose year noise and preserves invalid input safely', () => {
     expect(compactOrderDate('2026-12-18T14:53:00Z')).toMatch(/18\s+Dec/);

@@ -1009,6 +1009,7 @@ export function Settings() {
                           key={cat}
                           type="button"
                           className="btn-table-action"
+                          aria-pressed={brandFilter === cat}
                           style={
                             brandFilter === cat
                               ? { background: 'var(--blue)', borderColor: 'var(--blue)', color: '#ffffff' }
@@ -1072,7 +1073,7 @@ export function Settings() {
                             Light Mode
                           </span>
                           <div style={{ height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <BrandLogo brand={b.key} surface="light" style={{ maxHeight: '22px', maxWidth: '105px', objectFit: 'contain' }} />
+                            <BrandLogo brand={b.key} surface="light" alt="" style={{ maxHeight: '22px', maxWidth: '105px', objectFit: 'contain' }} />
                           </div>
                         </div>
                         <div
@@ -1101,6 +1102,7 @@ export function Settings() {
                               <BrandLogo
                                 brand={b.key}
                                 surface={b.assets.dark.needsContrastWell ? 'light' : 'dark'}
+                                alt=""
                                 style={{ maxHeight: '20px', maxWidth: '100px', objectFit: 'contain' }}
                               />
                             </div>

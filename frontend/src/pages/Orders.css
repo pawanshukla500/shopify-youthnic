@@ -1456,7 +1456,7 @@
 }
 
 @media (max-width: 768px) {
-  .orders-page :is(.analytics-tab-btn, .sla-strip-action, .sla-strip-dismiss, .btn-export, .orders-table .btn-pack, .bulk-btn, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .modal-footer .button),
+  .orders-page :is(.analytics-tab-btn, .sla-strip-action, .sla-strip-dismiss, .btn-export, .orders-table .btn-pack, .orders-page-btn, .bulk-btn, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .modal-footer .button),
   .row-more-menu :is(button, a) {
     min-height: 44px;
   }

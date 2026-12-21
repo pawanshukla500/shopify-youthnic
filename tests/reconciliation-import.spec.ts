@@ -2,6 +2,7 @@
  * Uploaded reconciliation files → money fields on orders and shipments.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { gatewayExpenseService } from '../src/modules/accounts/gateway-expense.service';
 
 vi.mock('../src/utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -865,6 +866,62 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
         ],
       })
     );
+  });
+
+  it('parsePhonePeRows excludes REFUND, negative Amount, and negative Net Settlement rows cleanly', () => {
+    const settlementDate = new Date('2026-10-08T12:00:00Z');
+    const parsed = gatewayExpenseService.parsePhonePeRows(
+      [
+        {
+          MerchantReferenceId: 'OMO1001',
+          PhonePeReferenceId: 'T2610080001',
+          TransactionType: 'PAYMENT',
+          Amount: '1000',
+          Fee: '-20',
+          CGST: '-1.80',
+          SGST: '-1.80',
+          BankReferenceNo: 'UTRPAY1',
+        },
+        {
+          MerchantReferenceId: 'OMO1002',
+          PhonePeReferenceId: 'T2610080002',
+          TransactionType: 'PAYMENT',
+          Amount: '-200',
+          Fee: '0',
+        },
+        {
+          MerchantReferenceId: 'OMO1003',
+          PhonePeReferenceId: 'T2610080003',
+          TransactionType: 'REFUND',
+          Amount: '200',
+          Fee: '0',
+        },
+        {
+          MerchantReferenceId: 'OMO1004',
+          PhonePeReferenceId: 'T2610080004',
+          TransactionType: 'PAYMENT',
+          Amount: '200',
+          'Net Settlement': '-180',
+        },
+      ],
+      'PP-BATCH-1',
+      settlementDate
+    );
+
+    expect(parsed).toEqual([
+      {
+        orderReference: 'OMO1001',
+        gateway: 'PHONEPE',
+        transactionId: 'T2610080001',
+        grossAmount: 1000,
+        mdrFee: 20,
+        gstOnFee: 3.6,
+        netCredit: 976.4,
+        batchId: 'PP-BATCH-1',
+        bankUtr: 'UTRPAY1',
+        settlementDate,
+      },
+    ]);
   });
 });
 

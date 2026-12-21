@@ -63,6 +63,8 @@ export function BrandLogo({
       key={sources[idx]}
       src={sources[idx]}
       alt={alt ?? def.name}
+      loading="lazy"
+      decoding="async"
       className={className}
       style={style}
       onError={() => setImgState({ key: sourceKey, idx: idx + 1 })}

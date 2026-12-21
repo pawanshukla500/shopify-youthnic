@@ -51,13 +51,13 @@ export function resolveOrderSettlementBrand(
 
   if (isCod) {
     const carrierFallback = isVelocityShipment ? 'Velocity' : order.shipment?.courier || 'Delhivery'
-    return resolveBrandKey(order.paymentReceivedSource || carrierFallback)
+    return resolveBrandKey(order.paymentReceivedSource) || resolveBrandKey(carrierFallback)
   }
 
   const paymentBrand = resolveBrandKey(
     `${order.paymentProvider || ''} ${order.paymentAggregator || ''} ${order.paymentGateway || ''} ${order.paymentMethod || ''}`
   )
-  return resolveBrandKey(order.paymentReceivedSource || paymentBrand || undefined)
+  return resolveBrandKey(order.paymentReceivedSource) || paymentBrand
 }
 
 export function contactPhone(phone: string | null | undefined): string {

@@ -1570,6 +1570,12 @@ export async function importGatewaySettlement(
       continue;
     }
     if (utr) entry.utr = utr;
+    if (!entry.phonePeRef && rawEasebuzzTrxnId) entry.phonePeRef = rawEasebuzzTrxnId;
+    if (!entry.instrument) {
+      const normalizedInst = normalizePhonePeInstrument(rawInstrument);
+      if (normalizedInst) entry.instrument = normalizedInst;
+    }
+    if (isPhonePeRow) entry.isPhonePe = true;
     entry.ref = rowSettlementRef || defaults.remittanceRef || utr || txn || entry.ref;
     if (at && at > entry.at) entry.at = at;
     perOrder.set(order.id, entry);

@@ -272,11 +272,16 @@ export class GatewayExpenseService {
     };
     const r2 = (n: number) => Math.round(n * 100) / 100;
 
-    return rows.map((r) => {
+    return rows.flatMap((r) => {
       const norm: Record<string, any> = {};
       for (const [k, v] of Object.entries(r || {})) norm[k.toLowerCase().replace(/[^a-z0-9]/g, '')] = v;
 
-      const gross = Math.abs(num(pick(norm, 'Amount', 'Transaction Amount')));
+      const txnType = String(pick(norm, 'TransactionType', 'Transaction Type', 'Type') ?? '').trim().toUpperCase();
+      if (/(REFUND|REVERSAL|CHARGEBACK|DEBIT)/.test(txnType)) return [];
+
+      const gross = num(pick(norm, 'Amount', 'Transaction Amount'));
+      if (gross <= 0) return [];
+
       const rawFee = Math.abs(num(pick(norm, 'Fee', 'MDR', 'Service Charge')));
       const explicitTax = Math.abs(num(pick(norm, 'Tax', 'GST', 'GST on Fee')));
       const rawGst = explicitTax || (
@@ -284,22 +289,27 @@ export class GatewayExpenseService {
         Math.abs(num(pick(norm, 'CGST'))) +
         Math.abs(num(pick(norm, 'SGST')))
       );
-      const explicitNet = num(pick(norm, 'Net Settlement', 'Net Amount', 'Settlement Amount'));
-      const orderRef = String(pick(norm, 'MerchantReferenceId', 'Merchant Reference Id', 'Merchant Order Id', 'Order ID') ?? '').trim();
+      const explicitNetRaw = pick(norm, 'Net Settlement', 'Net Amount', 'Settlement Amount');
+      const explicitNet = explicitNetRaw !== undefined ? num(explicitNetRaw) : undefined;
+      if (explicitNet !== undefined && explicitNet < 0) return [];
 
-      return {
+      const netCredit = r2(explicitNet !== undefined ? explicitNet : (gross - rawFee - rawGst));
+      const orderRef = String(pick(norm, 'MerchantReferenceId', 'Merchant Reference Id', 'Merchant Order Id', 'Order ID') ?? '').trim();
+      if (!orderRef || netCredit < 0) return [];
+
+      return [{
         orderReference: orderRef,
         gateway: 'PHONEPE' as const,
         transactionId: String(pick(norm, 'PhonePeReferenceId', 'PhonePe Reference Id', 'PhonePe Transaction Id', 'Transaction ID', 'Payment ID') ?? orderRef),
         grossAmount: r2(gross),
         mdrFee: r2(rawFee),
         gstOnFee: r2(rawGst),
-        netCredit: r2(explicitNet || (gross - rawFee - rawGst)),
+        netCredit,
         batchId,
         bankUtr: String(pick(norm, 'BankReferenceNo', 'Bank Reference No', 'UTR', 'Bank Reference') ?? bankUtr ?? '').trim() || undefined,
         settlementDate,
-      };
-    }).filter((r) => r.grossAmount > 0 && Boolean(r.orderReference));
+      }];
+    });
   }
 }
 

@@ -1151,69 +1151,6 @@ export function Orders() {
         eyebrow="Order management"
         title="Orders"
         description="Order lifecycle, carrier dispatch, SKUs, and 3-way payment reconciliation."
-        action={
-          <div className="orders-header-actions">
-            <button
-              type="button"
-              className="btn-export btn-export-primary"
-              onClick={handleSyncShopify}
-              disabled={isSyncingShopify}
-              title="Fetch new and historical orders directly from Shopify"
-            >
-              <Icon name="refresh" size={14} />
-              <span>{isSyncingShopify ? 'Syncing…' : 'Sync Shopify'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-export"
-              onClick={handleSyncChannel}
-              disabled={isSyncingChannel}
-              title="Synchronize all unfulfilled orders with Delhivery One Shopify channel"
-            >
-              <Icon name="truck" size={14} />
-              <span>{isSyncingChannel ? 'Syncing channel…' : 'Delhivery channel'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-export"
-              onClick={handleSyncExternalFulfillments}
-              disabled={isSyncingExternal}
-              title="Reconcile fulfillment tracking & carrier details from OMS Guru, Velocity API, or Delhivery ONE"
-            >
-              <Icon name="zap" size={14} />
-              <span>{isSyncingExternal ? 'Fetching…' : 'Fetch AWBs'}</span>
-            </button>
-
-            {activeTab === 'dispatch' && (
-              <button
-                type="button"
-                className="btn-export"
-                onClick={handleSyncDispatchTags}
-                disabled={isSyncingDispatchTags}
-                title="Tag up to 1,000 Ready to Dispatch orders with #DISPATCH_THIS on Shopify and database"
-              >
-                <Icon name="tag" size={14} />
-                <span>{isSyncingDispatchTags ? 'Tagging…' : 'Sync #DISPATCH_THIS'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="btn-export"
-              onClick={() => exportCsv(selectedOrderIds.size > 0 ? filtered.filter((o) => selectedOrderIds.has(o.id)) : filtered)}
-              title="Download CSV report of orders"
-            >
-              <Icon name="download" size={14} />
-              <span>
-                {selectedOrderIds.size > 0
-                  ? `Export (${selectedOrderIds.size})`
-                  : `Export (${filtered.length})`}
-              </span>
-            </button>
-          </div>
-        }
       />
 
       {/* KPI cards in two groups: money by payment channel, and work that needs action */}
@@ -1872,6 +1809,7 @@ export function Orders() {
                       key={size}
                       type="button"
                       className={`orders-page-btn ${pageSize === size ? 'is-active' : ''}`}
+                      aria-pressed={pageSize === size}
                       onClick={() => setPageSize(size)}
                     >
                       {size === 0 ? 'All' : size}

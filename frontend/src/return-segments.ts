@@ -49,11 +49,9 @@ function returnCreatedMs(r: Pick<ReturnRecord, 'createdAt'>): number {
   return Number.isFinite(ms) ? ms : 0
 }
 
-function returnAmountValue(r: Pick<ReturnRecord, 'refundAmount' | 'order'>): number {
+function returnAmountValue(r: Pick<ReturnRecord, 'refundAmount'>): number {
   const amt = Number(r.refundAmount)
-  if (Number.isFinite(amt) && amt > 0) return amt
-  const orderAmt = Number(r.order?.totalAmount)
-  return Number.isFinite(orderAmt) ? orderAmt : 0
+  return Number.isFinite(amt) ? amt : 0
 }
 
 export function filterAndSortReturns(

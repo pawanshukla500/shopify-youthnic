@@ -286,6 +286,12 @@
   outline: none;
 }
 
+.returns-queue-region:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--ret-r-card);
+}
+
 .search-clear-btn {
   border: 0;
   background: transparent;
@@ -396,6 +402,11 @@
 .returns-tab-btn.active .returns-tab-count.is-warning {
   background: var(--tone-warning-bg);
   color: var(--tone-warning-fg);
+}
+
+[data-theme="dark"] .returns-tab-btn.active .returns-tab-count.is-warning {
+  background: var(--tone-warning-fg);
+  color: var(--panel);
 }
 
 /* ─── Returns Data Table ─────────────────────────────────────── */

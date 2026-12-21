@@ -86,11 +86,10 @@ export function Returns() {
   const tabParam = searchParams.get('tab') as ReturnSegment | null
   const segment: ReturnSegment = tabParam && SEGMENTS.some((x) => x.key === tabParam) ? tabParam : 'IN_TRANSIT'
   const rawPage = Number(searchParams.get('page') || '1')
-  const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1
+  const urlPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1
 
   const [quickFilter, setQuickFilter] = useState<ReturnQuickFilter>('ALL')
   const [sortMode, setSortMode] = useState<ReturnSortMode>('DEFAULT')
-  const [page, setPage] = useState<number>(initialPage)
   const [pageSize, setPageSize] = useState<number>(DEFAULT_RETURN_PAGE_SIZE)
 
   const [waybill, setWaybill] = useState('')
@@ -115,16 +114,20 @@ export function Returns() {
   } | null>(null)
 
   const updateUrl = (nextTab: ReturnSegment, nextPage: number) => {
-    const next = new URLSearchParams(searchParams)
-    next.set('tab', nextTab)
-    if (nextPage > 1) next.set('page', String(nextPage))
-    else next.delete('page')
-    setSearchParams(next, { replace: true })
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.set('tab', nextTab)
+        if (nextPage > 1) next.set('page', String(nextPage))
+        else next.delete('page')
+        return next
+      },
+      { replace: true }
+    )
   }
 
   const selectSegment = (key: ReturnSegment) => {
     setQuickFilter('ALL')
-    setPage(1)
     updateUrl(key, 1)
   }
 
@@ -237,17 +240,23 @@ export function Returns() {
     [returnsList, segment, quickFilter, search, sortMode]
   )
 
-  const paged = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
+  const paged = useMemo(() => paginateItems(filtered, urlPage, pageSize), [filtered, urlPage, pageSize])
   const pageTokens = useMemo(() => buildPageTokens(paged.page, paged.totalPages), [paged.page, paged.totalPages])
 
-  // Keep page state & URL clamped when filtered list shrinks after a mutation.
+  // Keep URL page clamped when the filtered list shrinks after a mutation.
   useEffect(() => {
-    if (!query.isLoading && paged.page !== page) {
-      setPage(paged.page)
+    if (!query.isLoading && paged.page !== urlPage) {
       updateUrl(segment, paged.page)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.isLoading, paged.page, page, segment])
+  }, [query.isLoading, paged.page, urlPage, segment])
+
+  // Reset hidden pickup-issue quick filter automatically when the last pickup issue clears.
+  useEffect(() => {
+    if (!query.isLoading && segment === 'IN_TRANSIT' && quickFilter === 'PICKUP_ISSUE' && counts.pickupIssues === 0) {
+      setQuickFilter('ALL')
+    }
+  }, [query.isLoading, segment, quickFilter, counts.pickupIssues])
 
   // Focus the queue region after user-triggered pagination so focus never drops when Prev/Next becomes disabled.
   useEffect(() => {
@@ -261,7 +270,6 @@ export function Returns() {
     if (clamped !== paged.page) {
       shouldFocusQueueRef.current = true
     }
-    setPage(clamped)
     updateUrl(segment, clamped)
     const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     queuePanelRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
@@ -269,25 +277,21 @@ export function Returns() {
 
   const changePageSize = (nextSize: number) => {
     setPageSize(nextSize)
-    setPage(1)
     updateUrl(segment, 1)
   }
 
   const handleSearchChange = (value: string) => {
     setSearch(value)
-    setPage(1)
     updateUrl(segment, 1)
   }
 
   const handleQuickFilterChange = (nextFilter: ReturnQuickFilter) => {
     setQuickFilter(nextFilter)
-    setPage(1)
     updateUrl(segment, 1)
   }
 
   const handleSortChange = (nextSort: ReturnSortMode) => {
     setSortMode(nextSort)
-    setPage(1)
     updateUrl(segment, 1)
   }
 
@@ -465,7 +469,7 @@ export function Returns() {
             }
           />
 
-          {segment === 'IN_TRANSIT' && counts.pickupIssues > 0 && (
+          {segment === 'IN_TRANSIT' && (counts.pickupIssues > 0 || quickFilter === 'PICKUP_ISSUE') && (
             <div className="returns-filter-nav" role="group" aria-label="In-transit quick filters">
               <button
                 type="button"
@@ -932,7 +936,6 @@ export function Returns() {
                     onClick={() => {
                       setSearch('')
                       setQuickFilter('ALL')
-                      setPage(1)
                       updateUrl(segment, 1)
                     }}
                   >

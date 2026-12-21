@@ -537,12 +537,13 @@ describe('Returns queue filtering, sorting, and pagination helpers', () => {
       mkReturn(2, { returnStatus: 'PICKUP_SCHEDULED', qcStatus: null, qcCheckedAt: null, pickupAction: { issue: 'Failed attempt', reraise: { enabled: true, reason: '' }, reschedule: { enabled: true, reason: '' } } }),
       mkReturn(3, { refundAmount: 1999 }),
       mkReturn(4, { refundAmount: 799, order: { shopifyOrderName: '#26YOU1004', customerName: 'Riya', paymentMethod: 'COD', paymentGateway: 'Cash on Delivery', financialStatus: 'pending', status: 'DELIVERED', totalAmount: 799 } }),
+      mkReturn(6, { refundAmount: 0, order: { shopifyOrderName: '#26YOU1006', customerName: 'Zero', paymentMethod: 'PREPAID', paymentGateway: 'Easebuzz', financialStatus: 'paid', status: 'DELIVERED', totalAmount: 9999 } }),
       mkReturn(5, { qcStatus: 'PARTIAL', issueDecision: null }),
     ];
 
     expect(isPickupIssueReturn(rows[1])).toBe(true);
     expect(isPickupIssueReturn(rows[0])).toBe(false);
-    expect(isAwaitingIssueDecision(rows[4])).toBe(true);
+    expect(isAwaitingIssueDecision(rows[5])).toBe(true);
 
     const transit = filterAndSortReturns(rows, { segment: 'IN_TRANSIT' });
     expect(transit.map((r) => r.id)).toEqual([2, 1]);
@@ -553,8 +554,9 @@ describe('Returns queue filtering, sorting, and pagination helpers', () => {
     const codPending = filterAndSortReturns(rows, { segment: 'RECEIVED', quickFilter: 'COD_PENDING' });
     expect(codPending.map((r) => r.id)).toEqual([4]);
 
+    // Sorting by amount uses refundAmount directly rather than falling back to order.totalAmount.
     const byAmountDesc = filterAndSortReturns(rows, { segment: 'RECEIVED', sort: 'AMOUNT_DESC' });
-    expect(byAmountDesc.map((r) => r.id)).toEqual([3, 4]);
+    expect(byAmountDesc.map((r) => r.id)).toEqual([3, 4, 6]);
 
     const bySearch = filterAndSortReturns(rows, { segment: 'RECEIVED', search: 'riya' });
     expect(bySearch.map((r) => r.id)).toEqual([4]);

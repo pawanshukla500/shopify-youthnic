@@ -489,11 +489,21 @@ def run():
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 41–45 of 45 returns")
                 expect(page.locator(".returns-queue-region")).to_be_focused()
 
-                page.get_by_role("button", name="Page 2").click()
+                # Client-side URL ?page= updates (or popstate) while mounted must sync page cleanly
+                page.evaluate("""() => {
+                    window.history.pushState({}, '', '/returns?tab=RECEIVED&page=2');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                }""")
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 21–40 of 45 returns")
                 page.get_by_role("button", name="Previous page").click()
                 expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–20 of 45 returns")
                 expect(page.locator(".returns-queue-region")).to_be_focused()
+
+                # Sorting by Amount: high to low keeps ₹0.00 size-exchange row below positive-amount rows
+                page.get_by_label("Sort returns").select_option("AMOUNT_DESC")
+                first_row_amount = page.locator(".returns-table tbody tr .returns-amount-cell").first.inner_text()
+                assert first_row_amount != "₹0.00", f"Expected positive amount first, got {first_row_amount}"
+                page.get_by_label("Sort returns").select_option("DEFAULT")
 
                 # Shopify Auto-Refund modal confirmation + Escape check
                 page.get_by_role("button", name="Shopify Auto-Refund").first.click()

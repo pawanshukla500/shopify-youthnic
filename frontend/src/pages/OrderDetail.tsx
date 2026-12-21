@@ -11,7 +11,6 @@ import {
   cancelOrder,
   deleteOrder,
   processRtoRefund,
-  handleNdrAction,
   sendOrderWhatsAppTrigger,
   downloadSingleLabelPdf,
   openPrintableOrderLabel,
@@ -28,7 +27,8 @@ import {
   type SkuListingOption,
 } from '../api'
 import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../lib'
-import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed, isHighRtoCancel, isPrepaidOrder } from '../../../src/modules/orders/order-tabs'
+import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { Button, ButtonGroup, CopyableBadge, EmptyState, ErrorBox, FormField, Icon, InfoCard, LoadingState, PageIntro, Panel, PanelHeading, StatCard, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderNextStep } from '../components/OrderNextStep'
 import { OrderMoneyCard } from '../components/OrderMoneyCard'
@@ -79,11 +79,8 @@ export function OrderDetail() {
   const [isDownloadingPack, setIsDownloadingPack] = useState(false)
   const [isFetchingExternalAwb, setIsFetchingExternalAwb] = useState(false)
 
-  // NDR Resolution States
+  // NDR Resolution State
   const [showNdrModal, setShowNdrModal] = useState(false)
-  const [ndrActionType, setNdrActionType] = useState<'RE-ATTEMPT' | 'RTO'>('RE-ATTEMPT')
-  const [ndrNotes, setNdrNotes] = useState('')
-  const [isSubmittingNdr, setIsSubmittingNdr] = useState(false)
 
   // Edit delivery details (Delhivery Edit Order API: phone/address while Manifested/In Transit/Pending)
   const [showEditDetails, setShowEditDetails] = useState(false)
@@ -267,19 +264,18 @@ export function OrderDetail() {
       }
       if (!isCancelling) setShowCancelModal(false)
       if (!isDeleting) setShowDeleteModal(false)
-      if (!isSubmittingNdr) setShowNdrModal(false)
       if (!isSendingWhatsApp) setShowWhatsAppModal(false)
       if (!action.isPending) setShowCarrierModal(false)
       if (!updateCourierMutation.isPending) setShowSwitchCourierModal(false)
     }
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
-  }, [moreOpen, isCancelling, isDeleting, isSubmittingNdr, isSendingWhatsApp, action.isPending, updateCourierMutation.isPending])
+  }, [moreOpen, isCancelling, isDeleting, isSendingWhatsApp, action.isPending, updateCourierMutation.isPending])
 
   useEffect(() => {
-    if (!showCancelModal && !showDeleteModal && !showNdrModal && !showWhatsAppModal && !showCarrierModal && !showSwitchCourierModal && !showExchangeModal) return
+    if (!showCancelModal && !showDeleteModal && !showWhatsAppModal && !showCarrierModal && !showSwitchCourierModal && !showExchangeModal) return
     const previous = document.activeElement as HTMLElement | null
-    const dialog = document.querySelector<HTMLElement>('.shopify-order-page .modal-card')
+    const dialog = document.querySelector<HTMLElement>('.shopify-order-page .modal-card:not(.ndr-modal-card)')
     const controls = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]') || [])
     controls()[0]?.focus()
     const trap = (event: KeyboardEvent) => {
@@ -294,7 +290,7 @@ export function OrderDetail() {
     }
     dialog?.addEventListener('keydown', trap)
     return () => { dialog?.removeEventListener('keydown', trap); previous?.focus() }
-  }, [showCancelModal, showDeleteModal, showNdrModal, showWhatsAppModal, showCarrierModal, showSwitchCourierModal, showExchangeModal])
+  }, [showCancelModal, showDeleteModal, showWhatsAppModal, showCarrierModal, showSwitchCourierModal, showExchangeModal])
 
   useEffect(() => {
     if (!moreOpen) return
@@ -413,23 +409,7 @@ export function OrderDetail() {
     }
   }
 
-  // NDR Resolution Handler
-  const handleConfirmNdr = async () => {
-    if (!order) return
-    setIsSubmittingNdr(true)
-    try {
-      const res = await handleNdrAction(order.id, ndrActionType, ndrNotes)
-      toast.toast('success', res.message || 'NDR action scheduled successfully!')
-      setShowNdrModal(false)
-      setNdrNotes('')
-      await queryClient.invalidateQueries({ queryKey: ['order', id] })
-      await queryClient.invalidateQueries({ queryKey: ['orders'] })
-    } catch (err: any) {
-      toast.toast('error', apiError(err))
-    } finally {
-      setIsSubmittingNdr(false)
-    }
-  }
+  // Removed inline NDR handler — handled by shared NdrResolutionModal
 
   // RTO Auto-Refund (Prepaid via Shopify to Easebuzz/PhonePe) or Restock (COD) Handler
   const handleProcessRtoRefund = async () => {
@@ -799,7 +779,7 @@ export function OrderDetail() {
               {order.status === 'DELIVERED' && (
                 <button type="button" role="menuitem" onClick={() => { closeMore(); openSection('returns') }}>Create reverse pickup</button>
               )}
-              {(order.hasNdrException || ['FAILED_DELIVERY', 'RTO_INITIATED'].includes(order.status)) && (
+              {isActiveNdrOrder(order) && (
                 <button type="button" role="menuitem" onClick={() => { closeMore(); setShowNdrModal(true) }}>Resolve NDR</button>
               )}
               {order.status === 'RTO_DELIVERED' && order.paymentMethod !== 'COD' && order.financialStatus !== 'refunded' && (
@@ -1929,155 +1909,21 @@ export function OrderDetail() {
 
     {/* ─── NDR Exception Resolution Modal ─── */}
     {showNdrModal && order && (
-      <div className="modal-backdrop" onClick={() => !isSubmittingNdr && setShowNdrModal(false)}>
-        <div className="modal-card" role="dialog" aria-modal="true" aria-label="Resolve NDR" onClick={(e) => e.stopPropagation()}>
-          <div className="modal-header">
-            <div className="modal-header-left">
-              <div className="modal-icon-badge danger">
-                <Icon name="alert" size={20} />
-              </div>
-              <div>
-                <h3 className="modal-title">NDR Exception: {order.shopifyOrderName}</h3>
-                <p className="modal-desc">Delivery attempt failed · Schedule re-attempt or return</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="modal-close-btn"
-              disabled={isSubmittingNdr}
-              onClick={() => setShowNdrModal(false)}
-            >
-              <Icon name="close" size={16} />
-            </button>
-          </div>
-
-          <div className="modal-body">
-            <div className="modal-order-summary-box">
-              <div className="modal-order-summary-left">
-                <span className="modal-order-name">{order.shopifyOrderName} · {order.customerName}</span>
-                <span className="modal-order-sub">
-                  {order.customerPhone} · {order.customerCity}, {order.customerState} ({order.customerPincode})
-                </span>
-              </div>
-              <span className="modal-order-amount">{formatMoney(order.totalAmount, order.currency)}</span>
-            </div>
-
-            {order.shipment && (
-              <div style={{ background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', color: 'var(--tone-danger-fg)', borderRadius: 'var(--radius-md)', padding: '12px', fontSize: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                  <span style={{ fontWeight: 700 }}>
-                    Courier Status: {order.shipment.courier || 'Delhivery'} (AWB: {order.shipment.waybillNumber})
-                  </span>
-                  <span style={{ fontWeight: 700 }}>
-                    {order.shipment.trackingStatus || 'Failed Delivery Attempt'}
-                  </span>
-                </div>
-                <div style={{ fontSize: '12px' }}>
-                  Location: {order.shipment.trackingLocation || 'Destination Delivery Center'}
-                </div>
-              </div>
-            )}
-
-            <fieldset className="order-ndr-options">
-              <legend>Select NDR action</legend>
-              <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
-                <label
-                  style={{
-                    flex: 1,
-                    border: ndrActionType === 'RE-ATTEMPT' ? '2px solid var(--blue)' : '1px solid var(--border-strong)',
-                    background: ndrActionType === 'RE-ATTEMPT' ? 'var(--tone-info-bg)' : 'var(--panel)',
-                    borderRadius: 'var(--radius-md)',
-                    padding: '12px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="ndrDetailAction"
-                    value="RE-ATTEMPT"
-                    aria-label="Re-attempt delivery"
-                    checked={ndrActionType === 'RE-ATTEMPT'}
-                    onChange={() => setNdrActionType('RE-ATTEMPT')}
-                    style={{ marginRight: '8px' }}
-                  />
-                  <strong>Re-attempt Delivery</strong>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                    Request courier to re-attempt delivery tomorrow & notify customer via WhatsApp.
-                  </p>
-                </label>
-
-                <label
-                  style={{
-                    flex: 1,
-                    border: ndrActionType === 'RTO' ? '2px solid var(--red)' : '1px solid var(--border-strong)',
-                    background: ndrActionType === 'RTO' ? 'var(--tone-danger-bg)' : 'var(--panel)',
-                    borderRadius: 'var(--radius-md)',
-                    padding: '12px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="ndrDetailAction"
-                    value="RTO"
-                    aria-label="Return to origin"
-                    checked={ndrActionType === 'RTO'}
-                    onChange={() => setNdrActionType('RTO')}
-                    style={{ marginRight: '8px' }}
-                  />
-                  <strong>Return to Origin (RTO)</strong>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                    Package will be returned to our Surat warehouse. (Prepaid orders get auto-refunded upon warehouse delivery).
-                  </p>
-                </label>
-              </div>
-            </fieldset>
-
-            <FormField label="Instruction / Courier Remarks (Optional)">
-              <input
-                type="text"
-                placeholder="e.g. Customer requested evening delivery / Verified alternate phone"
-                value={ndrNotes}
-                onChange={(e) => setNdrNotes(e.target.value)}
-                disabled={isSubmittingNdr}
-                style={{ width: '100%' }}
-              />
-            </FormField>
-          </div>
-
-          <div className="modal-footer">
-            <button
-              type="button"
-              className="modal-btn-cancel"
-              disabled={isSubmittingNdr}
-              onClick={() => setShowNdrModal(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="modal-btn-primary"
-              style={{
-                background: ndrActionType === 'RE-ATTEMPT' ? 'var(--blue)' : 'var(--red)',
-                color: 'var(--panel)',
-                border: 'none',
-                borderRadius: 'var(--radius-sm)',
-                padding: '8px 16px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-              disabled={isSubmittingNdr}
-              onClick={handleConfirmNdr}
-            >
-              {isSubmittingNdr
-                ? 'Submitting Action…'
-                : ndrActionType === 'RE-ATTEMPT'
-                ? 'Schedule Courier Re-Attempt'
-                : 'Mark Return to Origin (RTO)'}
-            </button>
-          </div>
-        </div>
-      </div>
+      <NdrResolutionModal
+        order={order}
+        onClose={() => setShowNdrModal(false)}
+        onSendWhatsAppAlert={() => {
+          setShowNdrModal(false)
+          setWhatsAppTrigger('NDR_ALERT')
+          setShowWhatsAppModal(true)
+        }}
+        onSuccess={async () => {
+          await queryClient.invalidateQueries({ queryKey: ['order', id] })
+          await queryClient.invalidateQueries({ queryKey: ['orders'] })
+          await queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] })
+        }}
+        toast={toast.toast}
+      />
     )}
 
     {/* ─── KwikEngage WhatsApp Trigger Modal ─── */}

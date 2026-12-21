@@ -206,12 +206,17 @@ export interface VelocityTrackingActivity {
   date: string;
   activity: string;
   location?: string;
+  remark?: string;
 }
 
 export interface VelocityTrackingResult {
   awb: string;
   shipmentStatus: string;
   currentStatus: string;
+  subStatus?: string | null;
+  ndrReason?: string | null;
+  attemptsCount?: number;
+  subCarrier?: string | null;
   trackStatus?: string | null;
   trackUrl?: string;
   destination?: string;
@@ -1048,12 +1053,31 @@ export class VelocityService {
           date: act.date,
           activity: act.activity,
           location: act.location,
+          remark: act.remark || act['sr-status-label'] || act.reason || act.status_description || undefined,
         }));
+
+        const rawAttempts = Number(
+          mainTrack.attempts_count ?? item.attempts_count ?? mainTrack.delivery_attempts ?? item.delivery_attempts
+        );
+        const ndrReason =
+          String(
+            mainTrack.ndr_reason ||
+              item.ndr_reason ||
+              mainTrack.reason ||
+              item.reason ||
+              item.sub_status ||
+              mainTrack.sub_status ||
+              ''
+          ).trim() || null;
 
         results[awb] = {
           awb,
           shipmentStatus: item.shipment_status || mainTrack.current_status || item.status || 'in_transit',
           currentStatus: mainTrack.current_status || item.current_status || item.shipment_status || 'in_transit',
+          subStatus: item.sub_status || mainTrack.sub_status || null,
+          ndrReason,
+          attemptsCount: Number.isFinite(rawAttempts) && rawAttempts > 0 ? rawAttempts : undefined,
+          subCarrier: item.courier_name || item.carrier_name || mainTrack.courier_name || null,
           trackStatus: item.track_status,
           trackUrl: item.track_url,
           destination: mainTrack.destination,
@@ -1495,9 +1519,27 @@ export class VelocityService {
   // 9. NDR ACTIONS (Non-Delivery Report Management)
   // ═══════════════════════════════════════════════════════════
 
+  private isVelocityActionAccepted(responseStatus: number, data: any): boolean {
+    const statusText = String(data?.status || '').trim();
+    const explicitlyRejected =
+      data?.success === false ||
+      data?.status === 0 ||
+      /^(fail|failed|error|rejected)$/i.test(statusText) ||
+      Boolean(data?.error) ||
+      (Array.isArray(data?.errors) && data.errors.length > 0);
+    if (explicitlyRejected) return false;
+    return (
+      data?.success === true ||
+      statusText.toUpperCase() === 'SUCCESS' ||
+      data?.status === 1 ||
+      (responseStatus >= 200 && responseStatus < 300)
+    );
+  }
+
   /**
-   * Submit NDR action: Re-attempt delivery or initiate RTO
-   * POST /custom/api/v1/ndr-action
+   * Submit NDR action via official Velocity Custom API v1 endpoints:
+   * - Re-attempt / edit phone or street: POST /custom/api/v1/reattempt
+   * - Initiate RTO: POST /custom/api/v1/initiate-rto
    */
   async submitNdrAction(params: {
     awb: string;
@@ -1506,29 +1548,151 @@ export class VelocityService {
     remarks?: string;
     phone?: string;
     address?: string;
-  }): Promise<{ success: boolean; message: string; raw?: any }> {
-    const payload = {
-      awb: params.awb.trim(),
-      action: params.action === 'rto' ? 'RTO' : 'REATTEMPT',
-      deferred_date: params.deferredDate,
-      remarks: params.remarks || (params.action === 'rto' ? 'Customer rejected delivery' : 'Customer requested reattempt'),
-      shipping_phone: params.phone ? params.phone.replace(/\D/g, '').slice(-10) : undefined,
-      shipping_address: params.address,
-    };
+    landmark?: string;
+  }): Promise<{ success: boolean; message: string; endpoint: string; raw?: any }> {
+    const cleanAwb = params.awb.trim();
+    if (!cleanAwb) {
+      throw new Error('AWB is required to submit a Velocity NDR action.');
+    }
+
+    if (params.action === 'rto') {
+      const endpoint = '/custom/api/v1/initiate-rto';
+      try {
+        const response = await this.client.post(endpoint, { awb: cleanAwb });
+        const data = response.data;
+        if (!this.isVelocityActionAccepted(response.status, data)) {
+          throw new Error(extractVelocityErrorMessage(data, 'Velocity rejected the RTO initiation request'));
+        }
+        return {
+          success: true,
+          endpoint,
+          message: data?.message || 'RTO initiated on Velocity successfully',
+          raw: data,
+        };
+      } catch (error: any) {
+        const msg = error.response?.data
+          ? extractVelocityErrorMessage(error.response.data, error.message)
+          : error.message;
+        logger.error('Failed to initiate Velocity RTO', { awb: cleanAwb, error: msg });
+        throw new Error(`Velocity initiate-rto failed: ${msg}`);
+      }
+    }
+
+    const endpoint = '/custom/api/v1/reattempt';
+    const payload: Record<string, any> = { awb: cleanAwb };
+
+    if (params.phone?.trim()) {
+      const digits = params.phone.replace(/\D/g, '').slice(-10);
+      if (digits.length !== 10) {
+        throw new Error('Corrected customer phone must be a valid 10-digit mobile number.');
+      }
+      payload.updated_phone_number = `+91${digits}`;
+    }
+
+    if (params.address?.trim() || params.landmark?.trim()) {
+      const addrLine = (params.address || '').trim();
+      const landmark = (params.landmark || '').trim();
+      payload.updated_address = {
+        ...(addrLine ? { address_line: addrLine } : {}),
+        ...(landmark ? { landmark } : {}),
+      };
+    }
+
+    const commentText = (params.remarks || '').trim() || 'Customer requested reattempt';
+    payload.comments = commentText;
 
     try {
-      const response = await this.client.post('/custom/api/v1/ndr-action', payload);
+      const response = await this.client.post(endpoint, payload);
       const data = response.data;
+      if (!this.isVelocityActionAccepted(response.status, data)) {
+        throw new Error(extractVelocityErrorMessage(data, 'Velocity rejected the re-attempt request'));
+      }
       return {
-        success: data?.status === 'SUCCESS' || data?.success === true,
-        message: data?.message || 'NDR action submitted successfully',
+        success: true,
+        endpoint,
+        message: data?.message || 'Reattempt initiated successfully on Velocity',
         raw: data,
       };
     } catch (error: any) {
-      const msg = error.response?.data?.message || error.message;
-      logger.error('Failed to submit Velocity NDR action', { awb: params.awb, error: msg });
-      throw new Error(`Velocity NDR action failed: ${msg}`);
+      const msg = error.response?.data
+        ? extractVelocityErrorMessage(error.response.data, error.message)
+        : error.message;
+      logger.error('Failed to submit Velocity NDR reattempt', { awb: cleanAwb, error: msg });
+      throw new Error(`Velocity reattempt failed: ${msg}`);
     }
+  }
+
+  /**
+   * Query Velocity directly for open NDR shipments (`status: 'ndr_raised'`)
+   * so OMS NDR queue counts stay aligned with Velocity's NDR console.
+   */
+  async fetchOpenNdrShipments(maxPages = 5): Promise<
+    Array<{
+      awb: string;
+      orderIds: string[];
+      status: string;
+      subStatus?: string;
+      ndrReason?: string;
+      attemptsCount?: number;
+      courierName?: string;
+      location?: string;
+      updatedAt?: string;
+      raw: any;
+    }>
+  > {
+    const collected: Array<{
+      awb: string;
+      orderIds: string[];
+      status: string;
+      subStatus?: string;
+      ndrReason?: string;
+      attemptsCount?: number;
+      courierName?: string;
+      location?: string;
+      updatedAt?: string;
+      raw: any;
+    }> = [];
+
+    for (let page = 1; page <= maxPages; page++) {
+      const res = await this.getShipmentsList({ page, per_page: 50, status: 'ndr_raised' });
+      const items = res.data || [];
+      if (!items.length) break;
+
+      for (const item of items) {
+        const attr = item?.attributes || item || {};
+        const awb = String(attr.tracking_number || attr.awb_code || attr.awb || '').trim();
+        if (!awb) continue;
+        const attemptsRaw = Number(attr.attempts_count ?? attr.delivery_attempts ?? attr.attempt_count);
+        const ndrReason =
+          String(
+            attr.ndr_reason ||
+              attr.latest_ndr_reason ||
+              (Array.isArray(attr.ndr_reasons) ? attr.ndr_reasons[0] : '') ||
+              attr.reason ||
+              attr.sub_status ||
+              ''
+          ).trim() || undefined;
+
+        collected.push({
+          awb,
+          orderIds: extractVelocityShipmentOrderIds(attr),
+          status: String(attr.status || attr.shipment_status || item?.status || 'ndr_raised').trim(),
+          subStatus: attr.sub_status ? String(attr.sub_status).trim() : undefined,
+          ndrReason,
+          attemptsCount: Number.isFinite(attemptsRaw) && attemptsRaw > 0 ? attemptsRaw : undefined,
+          courierName:
+            String(attr.courier_name || attr.carrier_name || attr.carrier?.name || '').trim() || undefined,
+          location: String(attr.current_location || attr.location || attr.destination || '').trim() || undefined,
+          updatedAt: attr.updated_at || attr.last_updated_at || attr.assigned_date_time || undefined,
+          raw: item,
+        });
+      }
+
+      const totalPages = Number((res.meta as any)?.pagination?.total_pages || 1);
+      if (items.length < 50 || page >= totalPages) break;
+    }
+
+    return collected;
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -1956,14 +2120,30 @@ export class VelocityService {
       case 'delivered':
         return { shipmentStatus: 'DELIVERED', orderStatus: 'DELIVERED', description: 'Delivered' };
       case 'ndr_raised':
+      case 'ndr':
       case 'need_attention':
       case 'reattempt_delivery':
+      case 'reattempt_requested':
+      case 'reattempt':
+      case 'undelivered':
+      case 'delivery_failed':
+      case 'failed_delivery':
+      case 'attempted_delivery':
+      case 'attempt_failed':
+      case 'customer_unavailable':
+      case 'action_required':
         return { shipmentStatus: 'FAILED', orderStatus: 'FAILED_DELIVERY', description: 'Delivery Attempt Failed (NDR)' };
       case 'rto_initiated':
       case 'rto_in_transit':
+      case 'rto_pending':
+      case 'rto_out_for_delivery':
+      case 'rto_requested':
+      case 'return_to_origin':
       case 'rto':
         return { shipmentStatus: 'RTO', orderStatus: 'RTO_INITIATED', description: 'Return to Origin Initiated' };
       case 'rto_delivered':
+      case 'rto_complete':
+      case 'rto_completed':
         return { shipmentStatus: 'RTO_DELIVERED', orderStatus: 'RTO_DELIVERED', description: 'RTO Delivered to Origin' };
       case 'cancelled':
       case 'rejected':

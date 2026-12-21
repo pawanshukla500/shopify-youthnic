@@ -378,15 +378,52 @@ export async function syncAllRefundDetails(limit = 30): Promise<{
   return response.data
 }
 
+export type NdrActionInput =
+  | string
+  | {
+      notes?: string
+      deferredDate?: string
+      phone?: string
+      address?: string
+      landmark?: string
+    }
+
 export async function handleNdrAction(
   orderId: number,
-  action: 'RE-ATTEMPT' | 'RTO',
-  notes?: string
+  action: 'RE-ATTEMPT' | 'DEFER_DLV' | 'EDIT_DETAILS' | 'RTO',
+  optionsOrNotes?: NdrActionInput
 ): Promise<{
   success: boolean
+  courier?: string
+  uplId?: string
   message: string
 }> {
-  const response = await api.post(`/api/orders/${orderId}/ndr-action`, { action, notes })
+  const payload =
+    typeof optionsOrNotes === 'string'
+      ? { action, notes: optionsOrNotes }
+      : { action, ...(optionsOrNotes || {}) }
+  const response = await api.post(`/api/orders/${orderId}/ndr-action`, payload)
+  return response.data
+}
+
+export async function getOrderNdrDetails(orderId: number, refresh = false) {
+  const response = await api.get(`/api/orders/${orderId}/ndr-details`, {
+    params: refresh ? { refresh: '1' } : undefined,
+  })
+  return response.data.details
+}
+
+export async function syncNdrStatuses(): Promise<{
+  success: boolean
+  checked: number
+  updated: number
+  activeNdrs: number
+  velocityOpenNdrs: number | null
+  delhiveryChecked: number
+  byCourier: { velocity: number; delhivery: number }
+  warning?: string
+}> {
+  const response = await api.post('/api/orders/sync-ndr')
   return response.data
 }
 

@@ -26,9 +26,12 @@ import {
   DISPATCH_THIS_TAG,
   appendOrderTagString,
   classifyOrderTab,
+  extractOrderNdrSummary,
   hasConfirmedTag,
   hasDispatchThisTag,
+  isActiveNdrOrder,
   isApprovedForDispatch,
+  isClosedForNdr,
   isCodConfirmed as orderIsCodConfirmed,
   isCodRiskHold,
   isHighRtoCancel,
@@ -44,8 +47,10 @@ export {
   DISPATCH_THIS_TAG,
   appendOrderTagString,
   classifyOrderTab,
+  extractOrderNdrSummary,
   hasConfirmedTag,
   hasDispatchThisTag,
+  isActiveNdrOrder,
   isApprovedForDispatch,
   isCodConfirmed,
   isCodRiskHold,
@@ -2247,15 +2252,45 @@ await prisma.syncLog.create({
       });
     } else if (filter === 'NDR') {
       andConditions.push({
+        status: {
+          notIn: [
+            'DELIVERED',
+            'RTO_INITIATED',
+            'RTO_DELIVERED',
+            'CANCELLED',
+            'REFUNDED',
+            'RETURN_REQUESTED',
+            'EXCHANGE_REQUESTED',
+            'RETURN_DISPATCHED',
+            'RETURN_RECEIVED',
+          ],
+        },
+      });
+      andConditions.push({
         OR: [
-          { status: { in: ['FAILED_DELIVERY', 'RTO_INITIATED'] } },
+          { status: 'FAILED_DELIVERY' },
           {
             shipment: {
-              OR: [
-                { status: { in: ['FAILED', 'RTO'] } },
-                { trackingStatus: { contains: 'failure', mode: 'insensitive' } },
-                { trackingStatus: { contains: 'attempt', mode: 'insensitive' } },
-                { trackingStatus: { contains: 'undeliver', mode: 'insensitive' } },
+              AND: [
+                { status: { notIn: ['DELIVERED', 'RTO', 'RTO_DELIVERED', 'CANCELLED', 'ERROR'] } },
+                {
+                  OR: [
+                    { status: 'FAILED' },
+                    { trackingStatus: { contains: 'fail', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'attempt', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'undeliver', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'ndr', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'attention', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'customer', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'unavailable', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'refus', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'reject', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'reschedul', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'locked', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'reachable', mode: 'insensitive' } },
+                    { trackingStatus: { contains: 'address', mode: 'insensitive' } },
+                  ],
+                },
               ],
             },
           },
@@ -2336,7 +2371,9 @@ await prisma.syncLog.create({
       where.AND = andConditions;
     }
 
-    const deferPagination = Boolean(classifyTab || filter === 'PREPAID_DISPATCH' || filter === 'DELAYED_DISPATCH');
+    const deferPagination = Boolean(
+      classifyTab || filter === 'PREPAID_DISPATCH' || filter === 'DELAYED_DISPATCH' || filter === 'NDR'
+    );
     const orders = await prisma.order.findMany({
       where,
       include: { items: true, shipment: true, returns: true },
@@ -2355,6 +2392,8 @@ await prisma.syncLog.create({
       mapped = mapped.filter((order) => classifyOrderTab(order) === 'dispatch' && order.isDispatchOverdue);
     } else if (filter === 'PREPAID_DISPATCH') {
       mapped = mapped.filter((order) => classifyOrderTab(order) === 'dispatch' && isPrepaidOrder(order));
+    } else if (filter === 'NDR') {
+      mapped = mapped.filter((order) => isActiveNdrOrder(order));
     }
     if (deferPagination && (limit !== undefined || offset !== undefined)) {
       const start = offset ?? 0;
@@ -2534,9 +2573,8 @@ await prisma.syncLog.create({
     const dispatchOverdueHours = isDispatchOverdue ? Math.round(hoursSincePlaced - 24) : 0;
     const expectedDispatchAt = order.expectedDispatchAt || new Date(new Date(order.shopifyCreatedAt).getTime() + 24 * 3600 * 1000);
 
-    const hasNdrException =
-      order.status === 'FAILED_DELIVERY' ||
-      (order.shipment?.trackingStatus && /fail|attempt|undeliver/i.test(order.shipment.trackingStatus));
+    const hasNdrException = isActiveNdrOrder(order);
+    const ndrSummary = hasNdrException ? extractOrderNdrSummary(order) : { reason: null, attempts: 0 };
 
     const isCodBlocked = isCodRiskHold(order);
     const isCodConfirmed = orderIsCodConfirmed(order);
@@ -2574,6 +2612,8 @@ await prisma.syncLog.create({
       dispatchOverdueHours,
       expectedDispatchAt,
       hasNdrException: Boolean(hasNdrException),
+      ndrReason: ndrSummary.reason,
+      ndrAttempts: ndrSummary.attempts,
       operationalTab,
       rtoRiskLevel,
       rtoRiskReason,
@@ -2947,13 +2987,29 @@ await prisma.syncLog.create({
   }
 
   /**
-   * Handle NDR action (re-attempt or mark RTO) with Delhivery and customer notification.
+   * Handle NDR action across both Velocity and Delhivery shipments:
+   * - RE-ATTEMPT / EDIT_DETAILS -> Velocity /custom/api/v1/reattempt OR Delhivery /api/p/update
+   * - DEFER_DLV -> Delhivery /api/p/update (rejected cleanly on Velocity)
+   * - RTO -> Velocity /custom/api/v1/initiate-rto + RTO_INITIATED sync, OR Delhivery RTO transition
    */
   async handleNdrAction(
     orderId: number,
-    action: 'RE-ATTEMPT' | 'RTO',
-    notes?: string
-  ): Promise<{ success: boolean; message: string }> {
+    action: 'RE-ATTEMPT' | 'DEFER_DLV' | 'EDIT_DETAILS' | 'RTO',
+    optionsOrNotes?:
+      | string
+      | {
+          notes?: string;
+          deferredDate?: string;
+          phone?: string;
+          address?: string;
+          landmark?: string;
+        }
+  ): Promise<{ success: boolean; courier: string; uplId?: string; message: string }> {
+    const opts =
+      typeof optionsOrNotes === 'string'
+        ? { notes: optionsOrNotes }
+        : optionsOrNotes || {};
+
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: { shipment: true },
@@ -2963,83 +3019,508 @@ await prisma.syncLog.create({
       throw new Error(`Order ${orderId} not found`);
     }
 
-    const shipCourier = order.shipment?.courier;
-    const isVelocity = isVelocityCourier(shipCourier, order.shipment?.labelUrl, order.shipment?.waybillNumber);
+    if (order.status === 'RTO_INITIATED' || order.shipment?.status === 'RTO') {
+      throw new Error(`RTO is already initiated for ${order.shopifyOrderName}. Use Sync NDRs to refresh status.`);
+    }
 
-    if (action === 'RE-ATTEMPT') {
-      if (order.shipment?.waybillNumber) {
-        if (isVelocity) {
-          try {
-            await velocityService.submitNdrAction({
-              awb: order.shipment.waybillNumber,
-              action: 'reattempt',
-              remarks: notes || 'Customer requested reattempt',
-            });
-          } catch (velErr: any) {
-            logger.warn('Velocity NDR reattempt action failed', { error: velErr.message });
-          }
-        } else if (isDelhiveryCourier(shipCourier, order.shipment?.labelUrl, order.shipment?.waybillNumber)) {
-          try {
-            await delhiveryService.ndrAction(order.shipment.waybillNumber, 'RE-ATTEMPT');
-          } catch (delhErr: any) {
-            logger.warn('Delhivery NDR action failed (courier may be offline)', { error: delhErr.message });
-          }
+    if (isClosedForNdr(order)) {
+      const shipPart = order.shipment?.status ? ` / shipment ${order.shipment.status}` : '';
+      throw new Error(`Order ${order.shopifyOrderName} (${order.status}${shipPart}) is closed and cannot accept NDR actions.`);
+    }
+
+    const waybill = order.shipment?.waybillNumber?.trim() || '';
+    const shipCourier = order.shipment?.courier;
+    const isVelocity = isVelocityCourier(shipCourier, order.shipment?.labelUrl, waybill);
+    const isDelhivery = !isVelocity && isDelhiveryCourier(shipCourier, order.shipment?.labelUrl, waybill);
+    if (!isVelocity && !isDelhivery) {
+      throw new Error(
+        `NDR actions are only supported for Velocity and Delhivery shipments (order ${order.shopifyOrderName} has ${shipCourier || 'unassigned carrier'}).`
+      );
+    }
+    const courierLabel = isVelocity ? 'Velocity' : 'Delhivery';
+
+    if (action === 'DEFER_DLV') {
+      if (isVelocity) {
+        throw new Error('Deferred delivery date is only supported on Delhivery shipments; use Re-attempt delivery for Velocity.');
+      }
+      if (!waybill) {
+        throw new Error(`No AWB assigned on ${order.shopifyOrderName} — cannot defer delivery.`);
+      }
+      if (!opts.deferredDate || !/^\d{4}-\d{2}-\d{2}$/.test(opts.deferredDate)) {
+        throw new Error('Valid deferred date (YYYY-MM-DD, up to 6 days out) is required.');
+      }
+    }
+
+    if (action === 'EDIT_DETAILS') {
+      if (!opts.phone?.trim() && !opts.address?.trim() && !opts.landmark?.trim()) {
+        throw new Error('Enter a corrected phone number and/or street address.');
+      }
+    }
+
+    let uplId: string | undefined;
+    const delhiveryAddress =
+      action === 'EDIT_DETAILS' && !isVelocity
+        ? [opts.address?.trim() || (opts.landmark?.trim() ? order.customerAddress?.trim() : undefined), opts.landmark?.trim()]
+            .filter(Boolean)
+            .join(', ') || undefined
+        : undefined;
+
+    if (action === 'RE-ATTEMPT' || action === 'DEFER_DLV' || action === 'EDIT_DETAILS') {
+      if (isVelocity) {
+        if (!waybill) {
+          throw new Error(`No Velocity AWB assigned on ${order.shopifyOrderName}.`);
+        }
+        await velocityService.submitNdrAction({
+          awb: waybill,
+          action: 'reattempt',
+          remarks: opts.notes?.trim() || (action === 'EDIT_DETAILS' ? 'Customer details updated; reattempt requested' : undefined),
+          phone: action === 'EDIT_DETAILS' ? opts.phone?.trim() || undefined : undefined,
+          address: action === 'EDIT_DETAILS' ? opts.address?.trim() || undefined : undefined,
+          landmark: action === 'EDIT_DETAILS' ? opts.landmark?.trim() || undefined : undefined,
+        });
+      } else {
+        if (!waybill) {
+          throw new Error(`No Delhivery AWB assigned on ${order.shopifyOrderName}.`);
+        }
+        const delhiveryAct = action === 'RE-ATTEMPT' ? 'RE-ATTEMPT' : action === 'DEFER_DLV' ? 'DEFER_DLV' : 'EDIT_DETAILS';
+        const delRes = await delhiveryService.ndrAction(waybill, delhiveryAct, {
+          deferredDate: opts.deferredDate,
+          phone: opts.phone?.trim() || undefined,
+          address: delhiveryAddress,
+        });
+        uplId = delRes.uplId;
+        if (!delRes.success && (action !== 'RE-ATTEMPT' || config.delhivery.apiToken)) {
+          throw new Error(delRes.message || `Delhivery NDR ${delhiveryAct} request failed.`);
         }
       }
 
-      await notificationEngine.sendCustomMessage(
-        order,
-        `Hi ${order.customerName}, our courier will re-attempt delivery of your order ${order.shopifyOrderName} tomorrow. Please ensure someone is available at the address. If you need assistance, reply to this message.`
-      );
+      if (action === 'EDIT_DETAILS') {
+        const nextPhone = opts.phone?.replace(/\D/g, '').slice(-10);
+        const orderPatch: Record<string, any> = {};
+        if (nextPhone && nextPhone.length === 10) orderPatch.customerPhone = nextPhone;
+        const savedAddress = isVelocity ? opts.address?.trim() : delhiveryAddress;
+        if (savedAddress) orderPatch.customerAddress = savedAddress;
+        if (Object.keys(orderPatch).length > 0) {
+          await prisma.order.update({ where: { id: order.id }, data: orderPatch }).catch(() => undefined);
+        }
+      }
+
+      if (order.shipment) {
+        const nextTrackingLabel =
+          action === 'DEFER_DLV'
+            ? `Delivery Deferred to ${opts.deferredDate} (NDR)`
+            : action === 'EDIT_DETAILS'
+              ? 'Re-attempt Requested · Details Updated (NDR)'
+              : 'Re-attempt Requested (NDR)';
+        await prisma.shipment
+          .update({
+            where: { id: order.shipment.id },
+            data: { trackingStatus: nextTrackingLabel },
+          })
+          .catch(() => undefined);
+      }
+
+      if (action !== 'EDIT_DETAILS' || opts.notes?.trim()) {
+        const customerText =
+          action === 'DEFER_DLV'
+            ? `Hi ${order.customerName}, your order ${order.shopifyOrderName} delivery has been rescheduled to ${opts.deferredDate}. Please ensure availability on that date.`
+            : `Hi ${order.customerName}, our courier will re-attempt delivery of your order ${order.shopifyOrderName} tomorrow. Please ensure someone is available at the address. If you need assistance, reply to this message.`;
+        await notificationEngine.sendCustomMessage(order, customerText).catch((nErr: any) =>
+          logger.warn('NDR customer notification failed after courier action', { orderId: order.id, error: nErr?.message })
+        );
+      }
 
       await prisma.syncLog.create({
         data: {
           orderId: order.id,
           syncType: 'TRACKING_UPDATE',
           status: 'SUCCESS',
-          message: `NDR Re-attempt requested for ${order.shopifyOrderName}. Notes: ${notes || 'None'}`,
+          message: `NDR ${action} (${courierLabel}) requested for ${order.shopifyOrderName}${uplId ? ` · UPL: ${uplId}` : ''}. Notes: ${opts.notes || 'None'}`,
         },
       });
 
-      return { success: true, message: `Re-attempt scheduled for ${order.shopifyOrderName}. Customer notified on WhatsApp.` };
-    } else {
-      // Mark RTO Initiated
-      if (order.shipment?.waybillNumber && isVelocity) {
-        try {
-          await velocityService.submitNdrAction({
-            awb: order.shipment.waybillNumber,
-            action: 'rto',
-            remarks: notes || 'Marked RTO by merchant',
-          });
-        } catch (velErr: any) {
-          logger.warn('Velocity NDR RTO action failed', { error: velErr.message });
+      this.clearTabCountsCache();
+
+      return {
+        success: true,
+        courier: courierLabel,
+        uplId,
+        message:
+          action === 'DEFER_DLV'
+            ? `Delivery deferred to ${opts.deferredDate} on Delhivery${uplId ? ` (UPL: ${uplId})` : ''}.`
+            : action === 'EDIT_DETAILS'
+              ? `Updated phone/address submitted to ${courierLabel} for ${order.shopifyOrderName}${uplId ? ` (UPL: ${uplId})` : ''}.`
+              : `Re-attempt scheduled via ${courierLabel} for ${order.shopifyOrderName}. Customer notified on WhatsApp.`,
+      };
+    }
+
+    // action === 'RTO'
+    if (isVelocity) {
+      if (!waybill) {
+        throw new Error(`No Velocity AWB assigned on ${order.shopifyOrderName}.`);
+      }
+      try {
+        await velocityService.submitNdrAction({
+          awb: waybill,
+          action: 'rto',
+          remarks: opts.notes || 'Marked RTO by merchant',
+        });
+      } catch (velErr: any) {
+        const alreadyRto = /already.*rto|rto.*initiated/i.test(velErr?.message || '');
+        if (!alreadyRto) {
+          throw velErr;
         }
       }
+    }
 
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { status: 'RTO_INITIATED' },
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'RTO_INITIATED' },
+    });
+    if (order.shipment) {
+      await prisma.shipment.update({
+        where: { id: order.shipment.id },
+        data: { status: 'RTO', trackingStatus: 'Return to Origin Initiated' },
       });
-      if (order.shipment) {
-        await prisma.shipment.update({
-          where: { id: order.shipment.id },
-          data: { status: 'RTO' },
-        });
-      }
+    }
 
-      try {
-        await shopifyService.updateOrderTags(order.shopifyOrderId, ['RTO_INITIATED']);
-      } catch (e: any) {
-        // ignore
-      }
+    try {
+      await shopifyService.updateOrderTags(order.shopifyOrderId, ['RTO_INITIATED']);
+    } catch {
+      // Non-fatal Shopify tag error
+    }
 
-      await notificationEngine.sendCustomMessage(
+    await notificationEngine
+      .sendCustomMessage(
         order,
         `Hi ${order.customerName}, delivery of your order ${order.shopifyOrderName} could not be completed and is being returned to our warehouse (RTO). If you have questions, please reach out to us.`
+      )
+      .catch((nErr: any) =>
+        logger.warn('RTO customer notification failed after initiation', { orderId: order.id, error: nErr?.message })
       );
 
-      return { success: true, message: `Order ${order.shopifyOrderName} marked as RTO Initiated.` };
+    await prisma.syncLog
+      .create({
+        data: {
+          orderId: order.id,
+          syncType: 'TRACKING_UPDATE',
+          status: 'SUCCESS',
+          message: `NDR RTO Initiated (${courierLabel}) for ${order.shopifyOrderName}. Notes: ${opts.notes || 'None'}`,
+        },
+      })
+      .catch(() => undefined);
+
+    this.clearTabCountsCache();
+
+    return {
+      success: true,
+      courier: courierLabel,
+      message: `Order ${order.shopifyOrderName} marked as RTO Initiated via ${courierLabel}.`,
+    };
+  }
+
+  /**
+   * Fetch rich per-order NDR diagnostics for the popup modal, pulling live
+   * Velocity / Delhivery tracking & order details when requested.
+   */
+  async getOrderNdrDetails(orderId: number, refresh = false): Promise<any> {
+    const loadOrder = () =>
+      prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          shipment: {
+            include: {
+              trackingLogs: { orderBy: { scannedAt: 'desc' }, take: 15 },
+            },
+          },
+          notifications: {
+            where: { type: 'NDR_ALERT' },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+          },
+        },
+      });
+
+    let order = await loadOrder();
+    if (!order) throw new Error(`Order ${orderId} not found`);
+
+    const waybill = order.shipment?.waybillNumber?.trim() || '';
+    const isVelocity = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, waybill);
+    const courier: 'Velocity' | 'Delhivery' = isVelocity ? 'Velocity' : 'Delhivery';
+    let liveSubCarrier: string | null = null;
+    let liveNdrReason: string | null = null;
+    let liveAttemptsCount: number | undefined;
+    let liveRefreshed = false;
+
+    if (refresh && waybill) {
+      if (isVelocity && config.velocity.apiToken) {
+        const [trackRes, detailRes] = await Promise.allSettled([
+          velocityService.trackShipment(waybill),
+          velocityService.getForwardOrderDetails({ awb: waybill }),
+        ]);
+
+        if (trackRes.status === 'fulfilled' && trackRes.value) {
+          liveRefreshed = true;
+          liveSubCarrier = trackRes.value.subCarrier || null;
+          liveNdrReason = trackRes.value.ndrReason || null;
+          liveAttemptsCount = trackRes.value.attemptsCount;
+
+          const { default: trackingService } = await import('../tracking/tracking.service');
+          if (order.shipment) {
+            await trackingService.applyVelocityResult({ ...order.shipment, order }, trackRes.value).catch(() => undefined);
+          }
+        }
+        if (detailRes.status === 'fulfilled' && detailRes.value) {
+          liveRefreshed = true;
+          const p = detailRes.value?.payload || detailRes.value?.data || detailRes.value || {};
+          liveSubCarrier = liveSubCarrier || p.courier_name || p.carrier_name || null;
+          liveNdrReason = liveNdrReason || p.ndr_reason || p.sub_status || p.reason || null;
+          const detAttempts = Number(p.attempts_count ?? p.delivery_attempts);
+          if (!liveAttemptsCount && Number.isFinite(detAttempts) && detAttempts > 0) {
+            liveAttemptsCount = detAttempts;
+          }
+        }
+        if (liveRefreshed) {
+          order = (await loadOrder()) || order;
+        }
+      } else if (!isVelocity && config.delhivery.apiToken && isDelhiveryCourier(order.shipment?.courier, order.shipment?.labelUrl, waybill)) {
+        try {
+          const { default: trackingService } = await import('../tracking/tracking.service');
+          await trackingService.syncShipmentTracking(waybill);
+          liveRefreshed = true;
+          order = (await loadOrder()) || order;
+        } catch {
+          // Non-fatal fallback to DB scans
+        }
+      }
     }
+
+    let previousActions: Array<{ id: number; message: string; createdAt: string }> = [];
+    try {
+      if (typeof (prisma as any)?.syncLog?.findMany === 'function') {
+        const logs = await prisma.syncLog.findMany({
+          where: { orderId: order.id, message: { contains: 'NDR', mode: 'insensitive' } },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        });
+        previousActions = logs.map((l) => ({
+          id: l.id,
+          message: l.message || '',
+          createdAt: l.createdAt.toISOString(),
+        }));
+      }
+    } catch {
+      // Partial mock fallback
+    }
+
+    const storedSummary = extractOrderNdrSummary(order);
+    const activeNdr = isActiveNdrOrder(order);
+    const ndrReason = liveNdrReason || storedSummary.reason || order.shipment?.trackingStatus || null;
+    const attemptsCount = Math.max(liveAttemptsCount || 0, storedSummary.attempts || 0, activeNdr ? 1 : 0);
+    const maxReattempts = isVelocity ? 2 : 3;
+
+    const logsFromDb = Array.isArray(order.shipment?.trackingLogs)
+      ? order.shipment!.trackingLogs.map((l) => ({
+          status: l.status,
+          location: l.location,
+          remark: l.remark || l.instructions || null,
+          scannedAt: l.scannedAt instanceof Date ? l.scannedAt.toISOString() : String(l.scannedAt),
+        }))
+      : [];
+    const logsFromJson = Array.isArray(order.shipment?.trackingHistory)
+      ? (order.shipment!.trackingHistory as Array<Record<string, any>>).map((s) => ({
+          status: String(s.activity || s.status || s.Scan || 'Scan'),
+          location: s.location || s.ScanLocation || null,
+          remark: s.remark || s.Instructions || null,
+          scannedAt: String(s.date || s.dateTime || s.ScanDateTime || ''),
+        }))
+      : [];
+    const recentScans = (logsFromDb.length > 0 ? logsFromDb : logsFromJson).slice(0, 6);
+
+    const supportedActions: Array<'RE-ATTEMPT' | 'DEFER_DLV' | 'EDIT_DETAILS' | 'RTO'> = !activeNdr
+      ? []
+      : isVelocity
+        ? ['RE-ATTEMPT', 'EDIT_DETAILS', 'RTO']
+        : ['RE-ATTEMPT', 'DEFER_DLV', 'EDIT_DETAILS', 'RTO'];
+
+    return {
+      orderId: order.id,
+      shopifyOrderName: order.shopifyOrderName,
+      orderStatus: order.status,
+      isActiveNdr: activeNdr,
+      courier,
+      subCarrier: liveSubCarrier,
+      waybillNumber: waybill || null,
+      shipmentStatus: order.shipment?.status || null,
+      trackingStatus: order.shipment?.trackingStatus || null,
+      trackingLocation: order.shipment?.trackingLocation || null,
+      trackingUpdatedAt: order.shipment?.trackingUpdatedAt?.toISOString?.() || null,
+      ndrReason,
+      attemptsCount,
+      maxReattempts,
+      supportedActions,
+      liveRefreshed,
+      customer: {
+        name: order.customerName,
+        phone: order.customerPhone,
+        address: order.customerAddress,
+        city: order.customerCity,
+        state: order.customerState,
+        pincode: order.customerPincode,
+      },
+      payment: {
+        method: order.paymentMethod || 'Pre-paid',
+        amount: order.totalAmount,
+        currency: order.currency || 'INR',
+        gateway: order.paymentGateway || null,
+      },
+      recentScans,
+      ndrNotificationsCount: Array.isArray(order.notifications) ? order.notifications.length : 0,
+      lastNdrNotifiedAt: order.notifications?.[0]?.createdAt?.toISOString?.() || null,
+      previousActions,
+    };
+  }
+
+  /**
+   * Reconciles active OMS NDR orders with live Velocity (`status: 'ndr_raised'`)
+   * and Delhivery tracking so resolved/RTO-moved shipments drop out of the NDR count immediately.
+   */
+  async syncNdrStatuses(): Promise<{
+    checked: number;
+    updated: number;
+    activeNdrs: number;
+    velocityOpenNdrs: number | null;
+    delhiveryChecked: number;
+    byCourier: { velocity: number; delhivery: number };
+    warning?: string;
+  }> {
+    let checked = 0;
+    let updated = 0;
+    let velocityOpenNdrs: number | null = null;
+    let delhiveryChecked = 0;
+    let warning: string | undefined;
+
+    const { default: trackingService } = await import('../tracking/tracking.service');
+
+    const localNdrOrders: any[] = await this.getOrders({ filter: 'NDR' });
+    const localVelShipments = localNdrOrders.filter((o) =>
+      o.shipment?.waybillNumber && isVelocityCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber)
+    );
+    const localDelShipments = localNdrOrders.filter((o) =>
+      o.shipment?.waybillNumber &&
+      !isVelocityCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber) &&
+      isDelhiveryCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber)
+    );
+
+    if (config.velocity.apiToken) {
+      try {
+        const velOpenList = await velocityService.fetchOpenNdrShipments(5);
+        velocityOpenNdrs = velOpenList.length;
+
+        const velOpenMap = new Map<string, (typeof velOpenList)[number]>();
+        for (const item of velOpenList) {
+          velOpenMap.set(item.awb.toUpperCase(), item);
+        }
+
+        // Poll ALL local active Velocity NDR AWBs plus any live Velocity NDR AWBs to pull latest reasons & resolve stale RTO/Delivered states.
+        const awbsToPoll = new Set<string>();
+        for (const o of localVelShipments) {
+          if (o.shipment?.waybillNumber) awbsToPoll.add(o.shipment.waybillNumber.trim());
+        }
+        for (const item of velOpenList) {
+          awbsToPoll.add(item.awb.trim());
+        }
+
+        const awbList = Array.from(awbsToPoll).filter(Boolean);
+        for (let offset = 0; offset < awbList.length; offset += 50) {
+          const chunk = awbList.slice(offset, offset + 50);
+          checked += chunk.length;
+          let bulkMap: Record<string, any> = {};
+          try {
+            bulkMap = await velocityService.trackShipmentsBulk(chunk);
+          } catch (err: any) {
+            warning = warning || `Velocity bulk tracking warning: ${err.message}`;
+          }
+
+          const dbShipments = await prisma.shipment.findMany({
+            where: { waybillNumber: { in: chunk } },
+            include: { order: { include: { items: true } } },
+          });
+
+          for (const ship of dbShipments) {
+            const wb = (ship.waybillNumber || '').trim();
+            if (!wb) continue;
+            const liveOpen = velOpenMap.get(wb.toUpperCase());
+            const vTrack = bulkMap[wb];
+
+            if (vTrack) {
+              const enrichedTrack = liveOpen?.ndrReason && !vTrack.ndrReason
+                ? { ...vTrack, ndrReason: liveOpen.ndrReason, attemptsCount: liveOpen.attemptsCount ?? vTrack.attemptsCount }
+                : vTrack;
+              const res = await trackingService.applyVelocityResult(ship, enrichedTrack).catch(() => null);
+              if (res?.progressed) updated++;
+            } else if (liveOpen && ship.order && !isClosedForNdr({ status: ship.order.status, shipment: ship })) {
+              // Live Velocity shipments list explicitly confirms ndr_raised even if bulk track omitted it.
+              const reasonText = liveOpen.ndrReason ? `Delivery Attempt Failed (NDR) · ${liveOpen.ndrReason}` : 'Delivery Attempt Failed (NDR)';
+              await prisma.shipment.update({
+                where: { id: ship.id },
+                data: {
+                  courier: 'Velocity',
+                  status: 'FAILED',
+                  trackingStatus: reasonText,
+                  trackingLocation: liveOpen.location || ship.trackingLocation,
+                  trackingUpdatedAt: new Date(),
+                },
+              });
+              if (ship.order.status !== 'FAILED_DELIVERY') {
+                await prisma.order.update({ where: { id: ship.order.id }, data: { status: 'FAILED_DELIVERY' } });
+              }
+              updated++;
+            }
+          }
+        }
+      } catch (velErr: any) {
+        logger.warn('Velocity NDR queue sync failed', { error: velErr.message });
+        warning = `Velocity NDR sync partial: ${velErr.message}`;
+      }
+    }
+
+    if (config.delhivery.apiToken) {
+      for (const o of localDelShipments.slice(0, 30)) {
+        const wb = o.shipment?.waybillNumber?.trim();
+        if (!wb) continue;
+        delhiveryChecked++;
+        checked++;
+        try {
+          const prevStatus = o.shipment?.status;
+          const res = await trackingService.syncShipmentTracking(wb);
+          if (res?.shipment?.status && res.shipment.status !== prevStatus) {
+            updated++;
+          }
+        } catch {
+          // Continue other AWBs
+        }
+      }
+    }
+
+    this.clearTabCountsCache();
+    const afterNdrs: any[] = await this.getOrders({ filter: 'NDR' });
+    const velAfter = afterNdrs.filter((o) =>
+      isVelocityCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber)
+    ).length;
+
+    return {
+      checked,
+      updated,
+      activeNdrs: afterNdrs.length,
+      velocityOpenNdrs,
+      delhiveryChecked,
+      byCourier: {
+        velocity: velAfter,
+        delhivery: afterNdrs.length - velAfter,
+      },
+      ...(warning ? { warning } : {}),
+    };
   }
 
   async clearManifestReview(orderId: number): Promise<{ success: boolean; message: string }> {

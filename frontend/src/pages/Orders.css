@@ -470,6 +470,7 @@
 
 /* Compact alert flags (overdue / NDR / support) */
 .orders-table .flag-chip {
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -545,6 +546,17 @@
   line-height: 1.6;
   border: 1px solid;
   white-space: nowrap;
+}
+
+.orders-table .order-state-pill.is-ndr-reason {
+  max-width: 100%;
+}
+
+.orders-table .order-state-pill .order-state-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .orders-table .order-state-pill .state-dot {
@@ -936,6 +948,7 @@
   padding: 0 10px;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
   border-radius: 7px;
   background: var(--panel);
   border-color: var(--line);

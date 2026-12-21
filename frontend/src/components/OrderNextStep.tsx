@@ -1,4 +1,4 @@
-import { accountsStatus, classifyOrderTab, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
+import { accountsStatus, classifyOrderTab, isActiveNdrOrder, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
 import { formatMoney, shortDate, isVelocityCourier } from '../lib'
 import type { Order } from '../types'
 import { Button, Icon, type IconName } from './UI'
@@ -53,14 +53,18 @@ function nextStep(p: OrderNextStepProps): Step {
     }
   }
 
+  const courierName = isVelocityCourier(shipment?.courier, shipment?.labelUrl, shipment?.waybillNumber)
+    ? 'Velocity'
+    : 'Delhivery'
+
   if (order.status === 'CANCELLED') {
     return { tone: 'neutral', title: 'Cancelled', text: 'This order was cancelled. Nothing to ship or collect.' }
   }
-  if (order.hasNdrException || order.status === 'FAILED_DELIVERY') {
+  if (isActiveNdrOrder(order)) {
     return {
       tone: 'danger',
       title: 'Delivery failed: action needed',
-      text: `Delhivery reported "${shipment?.trackingStatus || 'delivery attempt failed'}"${shipment?.trackingLocation ? ` at ${shipment.trackingLocation}` : ''}. Ask for a re-attempt or send it back.`,
+      text: `${courierName} reported "${order.ndrReason || shipment?.trackingStatus || 'delivery attempt failed'}"${shipment?.trackingLocation ? ` at ${shipment.trackingLocation}` : ''}. Ask for a re-attempt or send it back.`,
       action: { label: 'Resolve NDR', icon: 'alert', onClick: p.onResolveNdr },
     }
   }
@@ -76,7 +80,7 @@ function nextStep(p: OrderNextStepProps): Step {
     return { tone: 'neutral', title: 'Back at the warehouse (RTO)', text: order.paymentMethod === 'COD' ? 'COD order: no payment was taken, so nothing to refund.' : 'Refunded.' }
   }
   if (order.status === 'RTO_INITIATED') {
-    return { tone: 'warn', title: 'Coming back to the warehouse (RTO)', text: 'Delhivery is returning the parcel. Nothing to do until it arrives.' }
+    return { tone: 'warn', title: 'Coming back to the warehouse (RTO)', text: `${courierName} is returning the parcel. Nothing to do until it arrives.` }
   }
   if (order.status.startsWith('RETURN')) {
     return { tone: 'info', title: 'Customer return in progress', text: 'Scan the parcel on the Returns page when it reaches the warehouse.' }

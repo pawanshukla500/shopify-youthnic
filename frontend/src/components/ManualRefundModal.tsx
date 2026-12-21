@@ -47,6 +47,11 @@ export function ManualRefundModal({
   const queryClient = useQueryClient()
   const fileInputId = useId()
 
+  const titleId = useId()
+  const cardRef = useRef<HTMLDivElement>(null)
+  const mutationIsPendingRef = useRef(false)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [amount, setAmount] = useState<string>(suggestedAmount > 0 ? String(suggestedAmount) : '')
   const [refundMode, setRefundMode] = useState<string>('UPI')
   const [accountUsed, setAccountUsed] = useState<string>('Current Account / UPI')
@@ -144,17 +149,62 @@ export function ManualRefundModal({
     },
   })
 
+  mutationIsPendingRef.current = mutation.isPending
+
+  useEffect(() => {
+    if (!isOpen) return
+    const opener = document.activeElement as HTMLElement | null
+    const card = cardRef.current
+    const focusables = () =>
+      Array.from(
+        card?.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      )
+    ;(focusables().find((el) => !el.classList.contains('modal-close-btn')) ?? card)?.focus()
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!mutationIsPendingRef.current) onCloseRef.current()
+        return
+      }
+      if (e.key !== 'Tab' || !card) return
+      const items = focusables()
+      if (!items.length) {
+        e.preventDefault()
+        return
+      }
+      const head = items[0]
+      const tail = items[items.length - 1]
+      const outside = !card.contains(document.activeElement)
+      if (e.shiftKey && (document.activeElement === head || outside)) {
+        e.preventDefault()
+        tail.focus()
+      } else if (!e.shiftKey && (document.activeElement === tail || outside)) {
+        e.preventDefault()
+        head.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      opener?.focus?.()
+    }
+  }, [isOpen])
+
   if (!isOpen) return null
 
   return (
-    <div className="modal-backdrop" onClick={() => !mutation.isPending && onClose()}>
+    <div className="modal-backdrop" role="presentation" onClick={() => !mutation.isPending && onClose()}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Record Manual COD Refund"
+        aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: '580px' }}
+        style={{ maxWidth: 'min(580px, calc(100vw - 32px))' }}
       >
         <div className="modal-header">
           <div className="modal-header-left">
@@ -162,7 +212,7 @@ export function ManualRefundModal({
               <Icon name="dollar" size={20} />
             </div>
             <div>
-              <h3 className="modal-title">Record Manual COD Refund</h3>
+              <h3 id={titleId} className="modal-title">Record Manual COD Refund</h3>
               <p className="modal-desc">
                 Log verified payment payout for order {shopifyOrderName}
               </p>
@@ -171,6 +221,7 @@ export function ManualRefundModal({
           <button
             type="button"
             className="modal-close-btn"
+            aria-label="Close dialog"
             disabled={mutation.isPending}
             onClick={onClose}
           >
@@ -207,7 +258,7 @@ export function ManualRefundModal({
             <strong>COD Payment Guard:</strong> Because COD orders do not have an online gateway transaction in Shopify, funds must be remitted manually (via IMPS / NEFT / UPI). At least one proof of payment (<strong>Bank UTR</strong> or <strong>Payment Screenshot</strong>) is mandatory. Only one refund is allowed per order.
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
             <FormField label="Refund Amount (₹)">
               <input
                 type="number"
@@ -321,7 +372,7 @@ export function ManualRefundModal({
           <Button
             type="button"
             className="button-primary"
-            style={{ background: '#b45309', borderColor: '#b45309', color: '#fff' }}
+            style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: '#ffffff' }}
             loading={mutation.isPending}
             onClick={() => mutation.mutate()}
           >

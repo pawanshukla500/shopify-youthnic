@@ -51,7 +51,15 @@ import {
   pickupActionState,
 } from '../src/modules/returns/return-tracking';
 import { alreadyRefundedMessage, pickBlockingShopifyRefund, withOrderRefundLock } from '../src/modules/returns/refund-guard';
-import { isCodRefundPending, returnSegment } from '../frontend/src/return-segments';
+import {
+  buildPageTokens,
+  filterAndSortReturns,
+  isAwaitingIssueDecision,
+  isCodRefundPending,
+  isPickupIssueReturn,
+  paginateItems,
+  returnSegment,
+} from '../frontend/src/return-segments';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3600_000);
@@ -463,5 +471,94 @@ describe('confirming the old AWB was really cancelled after a re-raise', () => {
     prismaStub.return.findMany.mockResolvedValue([reraised({ cancelledAt: hoursAgo(30).toISOString(), cancelAlertedAt: NOW.toISOString() })]);
     await returnService.verifyReraisedCancellations(NOW);
     expect(opsStub.notifyOpsPickupProblem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Returns queue filtering, sorting, and pagination helpers', () => {
+  const mkReturn = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    orderId: 1000 + id,
+    shopifyReturnId: null,
+    returnReason: `Reason ${id}`,
+    returnStatus: 'RECEIVED',
+    returnWaybillNumber: `VELR${1000 + id}`,
+    returnShipmentStatus: 'Delivered',
+    carrier: 'Velocity',
+    refundStatus: 'NONE',
+    refundAmount: 500 + id * 10,
+    qcStatus: 'APPROVED',
+    qcRemark: null,
+    qcCheckedAt: '2026-12-01T10:00:00Z',
+    customerNotified: false,
+    errorMessage: null,
+    createdAt: `2026-12-${String((id % 28) + 1).padStart(2, '0')}T10:00:00Z`,
+    updatedAt: '2026-12-01T10:00:00Z',
+    isExchange: false,
+    order: {
+      shopifyOrderName: `#26YOU${1000 + id}`,
+      customerName: `Customer ${id}`,
+      paymentMethod: 'PREPAID',
+      paymentGateway: 'Easebuzz',
+      financialStatus: 'paid',
+      status: 'DELIVERED',
+      totalAmount: 500 + id * 10,
+    },
+    ...over,
+  }) as any;
+
+  it('paginates slices and clamps out-of-range pages cleanly', () => {
+    const items = Array.from({ length: 47 }, (_, idx) => idx + 1);
+    const p1 = paginateItems(items, 1, 20);
+    expect(p1).toMatchObject({ total: 47, page: 1, totalPages: 3, start: 1, end: 20 });
+    expect(p1.items).toHaveLength(20);
+
+    const p3 = paginateItems(items, 99, 20);
+    expect(p3).toMatchObject({ total: 47, page: 3, totalPages: 3, start: 41, end: 47 });
+    expect(p3.items).toEqual([41, 42, 43, 44, 45, 46, 47]);
+
+    const all = paginateItems(items, 2, 0);
+    expect(all).toMatchObject({ total: 47, page: 1, totalPages: 1, start: 1, end: 47 });
+    expect(all.items).toHaveLength(47);
+
+    const empty = paginateItems([], 2, 20);
+    expect(empty).toMatchObject({ total: 0, page: 1, totalPages: 1, start: 0, end: 0, items: [] });
+  });
+
+  it('builds compact page tokens with ellipsis for large page counts', () => {
+    expect(buildPageTokens(1, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(buildPageTokens(1, 10)).toEqual([1, 2, 3, 4, 'ellipsis', 10]);
+    expect(buildPageTokens(5, 10)).toEqual([1, 'ellipsis', 4, 5, 6, 'ellipsis', 10]);
+    expect(buildPageTokens(10, 10)).toEqual([1, 'ellipsis', 7, 8, 9, 10]);
+  });
+
+  it('filters by segment, quick filter, search, and sorts accurately', () => {
+    const rows = [
+      mkReturn(1, { returnStatus: 'PICKUP_SCHEDULED', qcStatus: null, qcCheckedAt: null, pickupAction: { issue: null, reraise: { enabled: false, reason: '' }, reschedule: { enabled: false, reason: '' } } }),
+      mkReturn(2, { returnStatus: 'PICKUP_SCHEDULED', qcStatus: null, qcCheckedAt: null, pickupAction: { issue: 'Failed attempt', reraise: { enabled: true, reason: '' }, reschedule: { enabled: true, reason: '' } } }),
+      mkReturn(3, { refundAmount: 1999 }),
+      mkReturn(4, { refundAmount: 799, order: { shopifyOrderName: '#26YOU1004', customerName: 'Riya', paymentMethod: 'COD', paymentGateway: 'Cash on Delivery', financialStatus: 'pending', status: 'DELIVERED', totalAmount: 799 } }),
+      mkReturn(6, { refundAmount: 0, order: { shopifyOrderName: '#26YOU1006', customerName: 'Zero', paymentMethod: 'PREPAID', paymentGateway: 'Easebuzz', financialStatus: 'paid', status: 'DELIVERED', totalAmount: 9999 } }),
+      mkReturn(5, { qcStatus: 'PARTIAL', issueDecision: null }),
+    ];
+
+    expect(isPickupIssueReturn(rows[1])).toBe(true);
+    expect(isPickupIssueReturn(rows[0])).toBe(false);
+    expect(isAwaitingIssueDecision(rows[5])).toBe(true);
+
+    const transit = filterAndSortReturns(rows, { segment: 'IN_TRANSIT' });
+    expect(transit.map((r) => r.id)).toEqual([2, 1]);
+
+    const transitIssues = filterAndSortReturns(rows, { segment: 'IN_TRANSIT', quickFilter: 'PICKUP_ISSUE' });
+    expect(transitIssues.map((r) => r.id)).toEqual([2]);
+
+    const codPending = filterAndSortReturns(rows, { segment: 'RECEIVED', quickFilter: 'COD_PENDING' });
+    expect(codPending.map((r) => r.id)).toEqual([4]);
+
+    // Sorting by amount uses refundAmount directly rather than falling back to order.totalAmount.
+    const byAmountDesc = filterAndSortReturns(rows, { segment: 'RECEIVED', sort: 'AMOUNT_DESC' });
+    expect(byAmountDesc.map((r) => r.id)).toEqual([3, 4, 6]);
+
+    const bySearch = filterAndSortReturns(rows, { segment: 'RECEIVED', search: 'riya' });
+    expect(bySearch.map((r) => r.id)).toEqual([4]);
   });
 });

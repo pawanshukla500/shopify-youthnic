@@ -67,6 +67,7 @@ jobs:
           python tests/browser/payments_pickup.py
           python tests/browser/dashboard_workspace.py
           python tests/browser/analytics_account_team_report.py
+          python tests/browser/returns_workspace.py
 
       - name: Upload Order Workspace Screenshots
         if: always()

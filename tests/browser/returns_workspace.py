@@ -182,6 +182,40 @@ MOCK_RETURNS = [
 ]
 
 
+def build_paginated_returns():
+    """Add 42 extra RECEIVED returns (45 total in RECEIVED) so multi-page pagination is exercised."""
+    items = copy.deepcopy(MOCK_RETURNS)
+    for idx in range(1, 43):
+        rid = 200 + idx
+        items.append({
+            "id": rid,
+            "orderId": 3000 + idx,
+            "returnWaybillNumber": f"VELR9000{idx:04d}",
+            "returnReason": "Fit not good",
+            "returnStatus": "DELIVERED",
+            "qcStatus": "APPROVED",
+            "qcRemark": "Verified OK",
+            "refundStatus": "PROCESSED" if idx > 1 else "NONE",
+            "refundGatewayStatus": "SETTLED" if idx > 1 else None,
+            "refundRrn": f"RRN6000{idx:04d}" if idx > 1 else None,
+            "refundAmount": 1100 + idx * 10,
+            "isExchange": False,
+            "carrier": "Velocity",
+            "receivedAt": f"2026-12-{1 + (idx % 18):02d}T09:00:00Z",
+            "createdAt": f"2026-12-{1 + (idx % 18):02d}T08:00:00Z",
+            "order": {
+                "shopifyOrderName": f"#26YOU{3000 + idx}",
+                "customerName": f"Buyer {idx}",
+                "paymentMethod": "PREPAID",
+                "paymentGateway": "GoKwik",
+                "financialStatus": "paid" if idx == 1 else "refunded",
+                "status": "RETURN_RECEIVED" if idx == 1 else "REFUNDED",
+                "totalAmount": 1100 + idx * 10,
+            },
+        })
+    return items
+
+
 def run():
     artifacts = Path(os.environ.get("ORDER_UI_ARTIFACT_DIR") or tempfile.mkdtemp(prefix="returns-workspace-"))
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -241,8 +275,8 @@ def run():
                     window.open=(url)=>{window.__opened.push(url); return null;};
                 """)
 
-                # Route all API calls
                 calls = []
+                dataset_ref = {"returns": MOCK_RETURNS}
 
                 def handle_api(route):
                     url = route.request.url
@@ -258,7 +292,7 @@ def run():
                         route.fulfill(
                             status=200,
                             content_type="application/json",
-                            body=json.dumps({"returns": MOCK_RETURNS}),
+                            body=json.dumps({"returns": dataset_ref["returns"]}),
                         )
                     elif "/api/returns/scan" in url and method == "POST":
                         route.fulfill(
@@ -298,6 +332,12 @@ def run():
                                 },
                             }),
                         )
+                    elif "/refund" in url and method == "POST":
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"success": True, "moneyMoved": True, "refundAmount": 1110}),
+                        )
                     elif "/api/auth/me" in url:
                         route.fulfill(
                             status=200,
@@ -312,8 +352,10 @@ def run():
                 page = context.new_page()
                 page.goto(f"{BASE}/returns")
 
-                # Heading and the three segments
+                # Heading, initial barcode scan autofocus, and the three segments
                 expect(page.get_by_role("heading", name="Returns & Refunds")).to_be_visible()
+                waybill_input = page.get_by_placeholder("Scan or enter waybill (press Enter)")
+                expect(waybill_input).to_be_focused()
                 cards = page.locator(".returns-metric-card")
                 expect(cards).to_have_count(3)
                 expect(cards.nth(0)).to_contain_text("Return in Transit")
@@ -324,6 +366,31 @@ def run():
                 expect(cards.nth(2)).to_contain_text("Received with Issue")
                 expect(cards.nth(2)).to_contain_text("1")
                 checks.append("three segments rendered with counts")
+
+                # Typography & sentence-case audit
+                typo = page.evaluate("""() => {
+                    const h1 = document.querySelector('.returns-workspace h1');
+                    const th = document.querySelector('.returns-table thead th');
+                    const segLabel = document.querySelector('.returns-metric-label');
+                    const chip = document.querySelector('.returns-workspace .waybill-chip');
+                    const smallText = Array.from(document.querySelectorAll('.returns-workspace *'))
+                        .filter(el => el.offsetParent !== null && el.childNodes.length === 1 && el.childNodes[0].nodeType === 3 && el.textContent.trim().length > 0)
+                        .map(el => ({ text: el.textContent.trim().slice(0, 24), size: parseFloat(getComputedStyle(el).fontSize) }))
+                        .filter(x => x.size < 12);
+                    return {
+                        h1Font: getComputedStyle(h1).fontFamily,
+                        thTransform: getComputedStyle(th).textTransform,
+                        segTransform: getComputedStyle(segLabel).textTransform,
+                        chipFont: getComputedStyle(chip).fontFamily,
+                        smallText,
+                    };
+                }""")
+                assert "Plus Jakarta Sans" in typo["h1Font"], typo
+                assert "JetBrains Mono" in typo["chipFont"], typo
+                assert typo["thTransform"] == "none", typo
+                assert typo["segTransform"] == "none", typo
+                assert len(typo["smallText"]) == 0, typo
+                checks.append("typography & sentence-case audit passed")
 
                 # A: Return in Transit (default) with pickup issue actions
                 expect(page.get_by_text("#26YOU2001")).to_be_visible()
@@ -370,16 +437,17 @@ def run():
                 assert scan_calls[0][2]["qcStatus"] == "APPROVED"
                 checks.append("barcode gun Enter key automatically triggers scan intake mutation")
 
-                # Test Manual Refund Modal on COD Refund Due
+                # Test Manual Refund Modal Escape + validation + submit
                 page.get_by_role("button", name="Record COD Refund").click()
                 expect(page.get_by_role("heading", name="Record Manual COD Refund")).to_be_visible()
                 expect(page.get_by_text("Log verified payment payout for order #26YOU2003")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(page.get_by_role("heading", name="Record Manual COD Refund")).to_have_count(0)
+                page.get_by_role("button", name="Record COD Refund").click()
 
-                # Validation failure when neither UTR nor evidence provided
                 page.get_by_role("button", name="Confirm & Record Refund").click()
                 expect(page.get_by_text(re.compile("Payment proof is required"))).to_be_visible()
 
-                # Fill UTR and submit
                 page.get_by_label(re.compile("^Payment Reference")).fill("UTR-TEST-SURAT-999")
                 page.get_by_role("button", name="Confirm & Record Refund").click()
 
@@ -388,8 +456,7 @@ def run():
                 assert len(payout_calls) == 1
                 assert payout_calls[0][2]["externalReference"] == "UTR-TEST-SURAT-999"
                 assert payout_calls[0][2]["amount"] == 1850
-
-                checks.append("manual COD refund modal validates proof requirement and submits payout record")
+                checks.append("manual COD refund modal Escape close, proof validation, and payout submit")
 
                 # C: Received with Issue -> owner decision
                 cards.nth(2).click()
@@ -410,7 +477,107 @@ def run():
                 assert decision_calls[0][2]["reason"] == "Dupatta missing from the set"
                 checks.append("owner decision modal submits partial refund with reason")
 
+                # D: Multi-page Pagination, Sorting, Refund Modal & URL Page Persistence
+                dataset_ref["returns"] = build_paginated_returns()
+                page.goto(f"{BASE}/returns?tab=RECEIVED&page=2")
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 21–40 of 45 returns")
+                expect(page.get_by_role("button", name="Page 2")).to_have_attribute("aria-current", "page")
+
+                # Navigate Next -> Page 3 (41–45; Next becomes disabled), then Prev back to Page 1 (Prev becomes disabled)
+                # Focus must move deliberately to .returns-queue-region rather than dropping to document.body.
+                page.get_by_role("button", name="Next page").click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 41–45 of 45 returns")
+                expect(page.locator(".returns-queue-region")).to_be_focused()
+
+                # Client-side URL ?page= updates (or popstate) while mounted must sync page cleanly
+                page.evaluate("""() => {
+                    window.history.pushState({}, '', '/returns?tab=RECEIVED&page=2');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                }""")
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 21–40 of 45 returns")
+                page.get_by_role("button", name="Previous page").click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–20 of 45 returns")
+                expect(page.locator(".returns-queue-region")).to_be_focused()
+
+                # Sorting by Amount: high to low keeps ₹0.00 size-exchange row below positive-amount rows
+                page.get_by_label("Sort returns").select_option("AMOUNT_DESC")
+                first_row_amount = page.locator(".returns-table tbody tr .returns-amount-cell").first.inner_text()
+                assert first_row_amount != "₹0.00", f"Expected positive amount first, got {first_row_amount}"
+                page.get_by_label("Sort returns").select_option("DEFAULT")
+
+                # Shopify Auto-Refund modal confirmation + Escape check
+                page.get_by_role("button", name="Shopify Auto-Refund").first.click()
+                expect(page.get_by_role("heading", name="Issue Shopify refund?")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(page.get_by_role("heading", name="Issue Shopify refund?")).to_have_count(0)
+
+                # Switch page size to 50 -> shows all 45 on 1 page
+                page.get_by_role("button", name="50", exact=True).click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–45 of 45 returns")
+                expect(page.get_by_role("navigation", name="Returns pagination")).to_have_count(0)
+
+                # Back to 20 rows, test search resetting page
+                page.get_by_role("button", name="20", exact=True).click()
+                page.get_by_role("button", name="Page 3").click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 41–45 of 45 returns")
+                page.get_by_placeholder("Search order, waybill, customer…").fill("Buyer 12")
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–1 of 1 return")
+                page.get_by_role("button", name="Clear search").click()
+                expect(page.locator(".returns-pagination-info")).to_contain_text("Showing 1–20 of 45 returns")
+                checks.append("multi-page pagination, URL page load, page size switcher, search reset, and refund confirm modal")
+
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(150)
+                page.screenshot(path=str(artifacts / "returns_workspace_top.png"))
+                page.locator(".returns-pagination-bar").scroll_into_view_if_needed()
+                page.wait_for_timeout(150)
                 page.screenshot(path=str(artifacts / "returns_workspace_complete.png"))
+
+                # E: Dark mode desktop check + placeholder contrast token parity
+                page.evaluate("window.scrollTo(0, 0)")
+                page.locator(".theme-toggle-topbar").click()
+                expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+                page.wait_for_timeout(300)
+                dark_placeholder = page.evaluate("""() => {
+                    const input = document.querySelector('.returns-search-field input');
+                    return getComputedStyle(input, '::placeholder').color;
+                }""")
+                assert dark_placeholder == "rgb(148, 163, 184)", dark_placeholder
+                page.screenshot(path=str(artifacts / "returns_workspace_dark.png"))
+                checks.append("dark mode parity verified")
+
+                # F: Mobile 390px layout & 44px tap targets check (including .search-clear-btn)
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.locator(".theme-toggle-topbar").click()
+                expect(page.locator("html")).to_have_attribute("data-theme", "light")
+                page.get_by_placeholder("Search order, waybill, customer…").fill("Buyer 1")
+                page.wait_for_timeout(300)
+                mobile_metrics = page.evaluate("""() => {
+                    const overflow = document.documentElement.scrollWidth > window.innerWidth;
+                    const targets = Array.from(document.querySelectorAll('.returns-metric-card, .returns-tab-btn, .returns-page-btn, .scan-submit-btn, .search-clear-btn'))
+                        .filter(el => el.offsetParent !== null)
+                        .map(el => ({
+                            name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 20),
+                            w: Math.round(el.getBoundingClientRect().width),
+                            h: Math.round(el.getBoundingClientRect().height),
+                        }));
+                    const clearBtn = document.querySelector('.search-clear-btn');
+                    const clearRect = clearBtn ? clearBtn.getBoundingClientRect() : null;
+                    const under44 = targets.filter(t => t.h < 44);
+                    return {
+                        overflow,
+                        checkedCount: targets.length,
+                        clearRect: clearRect ? { w: Math.round(clearRect.width), h: Math.round(clearRect.height) } : null,
+                        under44,
+                    };
+                }""")
+                assert not mobile_metrics["overflow"], mobile_metrics
+                assert mobile_metrics["clearRect"] and mobile_metrics["clearRect"]["w"] >= 44 and mobile_metrics["clearRect"]["h"] >= 44, mobile_metrics
+                assert mobile_metrics["checkedCount"] > 0 and len(mobile_metrics["under44"]) == 0, mobile_metrics
+                page.get_by_role("button", name="Clear search").click()
+                page.wait_for_timeout(150)
+                page.screenshot(path=str(artifacts / "returns_workspace_mobile.png"))
+                checks.append("390px mobile responsive layout and >=44px tap targets verified")
 
                 browser.close()
 

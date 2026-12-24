@@ -24,7 +24,7 @@ import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
 import { isVelocityCourier } from '../utils/courier';
 import { mergePdfBuffers, create4x6FallbackPdf, create4x6InvoicePdf } from '../modules/shipping/pdf-merger';
 import { analyticsService } from '../modules/analytics/analytics.service';
-import { loadFreshLabelPdf, parsePositiveInt } from './api-helpers';
+import { extractOmsGuruCandidateIds, loadFreshLabelPdf, parsePositiveInt } from './api-helpers';
 import { invalidateDashboardStatsCache } from './api-dashboard';
 
 // Single Shipping Label (Thermal 4R / Official Delhivery)
@@ -83,7 +83,20 @@ const handle_get_orders_id_label = async (req: Request, res: Response): Promise<
     }
 
     if (isVelocity) {
-      const pdf = await loadFreshLabelPdf(waybillNumber, order.shipment?.labelUrl, order.shipment?.id, order.shipment?.courier);
+      const pdf = await loadFreshLabelPdf(
+        waybillNumber,
+        order.shipment?.labelUrl,
+        order.shipment?.id,
+        order.shipment?.courier,
+        {
+          orderId: order.id,
+          storagePath: order.shipment?.labelStoragePath,
+          orderName: order.shopifyOrderName,
+          externalShipmentId: order.shipment?.orderIdDelhivery,
+          candidateOrderIds: extractOmsGuruCandidateIds(order),
+          forceRefresh: req.query.refresh === 'true',
+        }
+      );
       if (pdf) {
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `inline; filename="velocity-label-${waybillNumber}.pdf"`);
@@ -134,7 +147,20 @@ const handle_get_orders_id_label_download = async (req: Request, res: Response):
     }
     const waybill = order.shipment?.waybillNumber || `PENDING-${order.shopifyOrderName.replace('#', '')}`;
     const isVelocity = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, waybill);
-    const pdf = await loadFreshLabelPdf(waybill, order.shipment?.labelUrl, order.shipment?.id, order.shipment?.courier);
+    const pdf = await loadFreshLabelPdf(
+      waybill,
+      order.shipment?.labelUrl,
+      order.shipment?.id,
+      order.shipment?.courier,
+      {
+        orderId: order.id,
+        storagePath: order.shipment?.labelStoragePath,
+        orderName: order.shopifyOrderName,
+        externalShipmentId: order.shipment?.orderIdDelhivery,
+        candidateOrderIds: extractOmsGuruCandidateIds(order),
+        forceRefresh: req.query.refresh === 'true',
+      }
+    );
     if (pdf) {
       const prefix = isVelocity ? 'velocity' : 'delhivery';
       res.setHeader('Content-Type', 'application/pdf');
@@ -215,7 +241,15 @@ const handle_post_orders_bulk_labels = async (req: Request, res: Response): Prom
               waybillNumber,
               order.shipment?.labelUrl,
               order.shipment?.id,
-              order.shipment?.courier
+              order.shipment?.courier,
+              {
+                orderId: order.id,
+                storagePath: order.shipment?.labelStoragePath,
+                orderName: order.shopifyOrderName,
+                externalShipmentId: order.shipment?.orderIdDelhivery,
+                candidateOrderIds: extractOmsGuruCandidateIds(order),
+                forceRefresh: req.body?.refresh === true,
+              }
             );
           } catch (err: any) {
             logger.warn('Could not load official Velocity PDF in bulk view', {
@@ -264,7 +298,15 @@ const handle_post_orders_bulk_labels_download = async (req: Request, res: Respon
               waybill,
               order.shipment?.labelUrl,
               order.shipment?.id,
-              order.shipment?.courier
+              order.shipment?.courier,
+              {
+                orderId: order.id,
+                storagePath: order.shipment?.labelStoragePath,
+                orderName: order.shopifyOrderName,
+                externalShipmentId: order.shipment?.orderIdDelhivery,
+                candidateOrderIds: extractOmsGuruCandidateIds(order),
+                forceRefresh: req.body?.refresh === true,
+              }
             );
           } catch (err: any) {
             logger.warn('Could not load label PDF for bulk download', { waybill, error: err.message });
@@ -326,7 +368,15 @@ const handle_get_orders_id_label_and_invoice = async (req: Request, res: Respons
           waybill,
           order.shipment?.labelUrl,
           order.shipment?.id,
-          order.shipment?.courier
+          order.shipment?.courier,
+          {
+            orderId: order.id,
+            storagePath: order.shipment?.labelStoragePath,
+            orderName: order.shopifyOrderName,
+            externalShipmentId: order.shipment?.orderIdDelhivery,
+            candidateOrderIds: extractOmsGuruCandidateIds(order),
+            forceRefresh: req.query.refresh === 'true',
+          }
         );
       } catch (err: any) {
         logger.warn('Could not load shipping label PDF for single label+invoice', { waybill, error: err.message });
@@ -364,7 +414,15 @@ const handle_get_orders_id_label_and_invoice_download = async (req: Request, res
           waybill,
           order.shipment?.labelUrl,
           order.shipment?.id,
-          order.shipment?.courier
+          order.shipment?.courier,
+          {
+            orderId: order.id,
+            storagePath: order.shipment?.labelStoragePath,
+            orderName: order.shopifyOrderName,
+            externalShipmentId: order.shipment?.orderIdDelhivery,
+            candidateOrderIds: extractOmsGuruCandidateIds(order),
+            forceRefresh: req.query.refresh === 'true',
+          }
         );
       } catch (err: any) {
         logger.warn('Could not load shipping label PDF for single label+invoice download', { waybill, error: err.message });
@@ -409,14 +467,21 @@ const handle_post_orders_bulk_labels_and_invoices = async (req: Request, res: Re
       orders.map(async (order) => {
         const waybillNumber = order.shipment?.waybillNumber || `PENDING-${order.shopifyOrderName.replace('#', '')}`;
         let pdfBuffer: Buffer | null = null;
-        const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, waybillNumber);
-        if (isVel && order.shipment?.waybillNumber) {
+        if (order.shipment?.waybillNumber) {
           try {
             pdfBuffer = await loadFreshLabelPdf(
               waybillNumber,
               order.shipment?.labelUrl,
               order.shipment?.id,
-              order.shipment?.courier
+              order.shipment?.courier,
+              {
+                orderId: order.id,
+                storagePath: order.shipment?.labelStoragePath,
+                orderName: order.shopifyOrderName,
+                externalShipmentId: order.shipment?.orderIdDelhivery,
+                candidateOrderIds: extractOmsGuruCandidateIds(order),
+                forceRefresh: req.body?.refresh === true,
+              }
             );
           } catch (err: any) {
             logger.warn('Could not load Velocity label PDF for bulk label+invoice', { waybillNumber, error: err.message });
@@ -460,14 +525,21 @@ const handle_post_orders_bulk_labels_and_invoices_download = async (req: Request
       orders.map(async (order) => {
         const waybillNumber = order.shipment?.waybillNumber || `PENDING-${order.shopifyOrderName.replace('#', '')}`;
         let pdfBuffer: Buffer | null = null;
-        const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, waybillNumber);
-        if (isVel && order.shipment?.waybillNumber) {
+        if (order.shipment?.waybillNumber) {
           try {
             pdfBuffer = await loadFreshLabelPdf(
               waybillNumber,
               order.shipment?.labelUrl,
               order.shipment?.id,
-              order.shipment?.courier
+              order.shipment?.courier,
+              {
+                orderId: order.id,
+                storagePath: order.shipment?.labelStoragePath,
+                orderName: order.shopifyOrderName,
+                externalShipmentId: order.shipment?.orderIdDelhivery,
+                candidateOrderIds: extractOmsGuruCandidateIds(order),
+                forceRefresh: req.body?.refresh === true,
+              }
             );
           } catch (err: any) {
             logger.warn('Could not load Velocity label PDF for bulk label+invoice download', { waybillNumber, error: err.message });
@@ -1186,7 +1258,23 @@ const handle_post_orders_id_ndr_action = async (req: Request, res: Response): Pr
 };
 
 export function registerOrdersFulfillmentRoutes(router: Router): void {
-  router.get('/orders/:id/label', handle_get_orders_id_label);
+  // Force-refetch / regenerate shipping label PDF and store against order in Firebase Storage
+const handle_post_orders_id_label_refresh = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid positive integer order ID is required' });
+      return;
+    }
+    const result = await orderService.refreshOrderLabel(orderId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+router.get('/orders/:id/label', handle_get_orders_id_label);
+router.post('/orders/:id/label/refresh', handle_post_orders_id_label_refresh);
   router.get('/orders/:id/label/download', handle_get_orders_id_label_download);
   router.post('/orders/bulk-labels', handle_post_orders_bulk_labels);
   router.post('/orders/bulk-labels/download', handle_post_orders_bulk_labels_download);

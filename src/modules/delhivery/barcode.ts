@@ -22,13 +22,9 @@ const CODE128_PATTERNS: string[] = [
   '2331112' // 106: Stop
 ];
 
-export function generateCode128Svg(
-  text: string,
-  options: { width?: number; height?: number; showText?: boolean; textBelow?: string } = {}
-): string {
-  const { width = 320, height = 75, showText = true, textBelow } = options;
+export function encodeCode128Modules(text: string): { clean: string; modules: string } | null {
   const clean = (text || '').replace(/[^0-9A-Za-z\-._]/g, '');
-  if (!clean) return '';
+  if (!clean) return null;
 
   const startCode = 104; // Start B
   const codes: number[] = [startCode];
@@ -60,6 +56,17 @@ export function generateCode128Svg(
       isBar = !isBar;
     }
   }
+  return { clean, modules };
+}
+
+export function generateCode128Svg(
+  text: string,
+  options: { width?: number; height?: number; showText?: boolean; textBelow?: string } = {}
+): string {
+  const { width = 320, height = 75, showText = true, textBelow } = options;
+  const encoded = encodeCode128Modules(text);
+  if (!encoded) return '';
+  const { clean, modules } = encoded;
 
   const barHeight = showText ? height - 16 : height;
   const moduleCount = modules.length;

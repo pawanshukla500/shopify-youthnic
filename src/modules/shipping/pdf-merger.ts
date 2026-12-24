@@ -1,8 +1,82 @@
 import invoiceService, { INVOICE_MAX_ROWS } from '../invoice/invoice.service';
 import { YOUTHNIC_LOGO_BASE64 } from '../delhivery/label-logos';
+import { encodeCode128Modules } from '../delhivery/barcode';
+import { normalizeCourierName } from '../../utils/courier';
 import { config } from '../../config';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import logger from '../../utils/logger';
+
+// Standard fonts only encode Latin-1; swap smart punctuation and replace anything else so drawText can't throw.
+function safePdfText(t: unknown): string {
+  return String(t ?? '')
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[–—]/g, '-')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+}
+
+function wrapPdfText(t: unknown, font: PDFFont, size: number, width: number, maxLines: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let cut = false;
+  for (const w of safePdfText(t).split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (font.widthOfTextAtSize(next, size) <= width || !cur) {
+      cur = next;
+      continue;
+    }
+    out.push(cur);
+    cur = w;
+    if (out.length === maxLines) {
+      cut = true;
+      break;
+    }
+  }
+  if (!cut && cur) out.push(cur);
+  if (out.length === 0) return [];
+  if (cut || out.length > maxLines) {
+    const lastIdx = Math.min(out.length, maxLines) - 1;
+    out[lastIdx] = `${out[lastIdx].replace(/\.{1,3}$/, '')}...`;
+  }
+  return out.slice(0, maxLines);
+}
+
+/** Draw a crisp vector Code 128 barcode centered inside [x, x + width]. */
+function drawPdfCode128(
+  page: PDFPage,
+  text: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color = rgb(0, 0, 0)
+): boolean {
+  const encoded = encodeCode128Modules(text);
+  if (!encoded) return false;
+  const { modules } = encoded;
+  const quiet = 6;
+  const moduleW = width / (modules.length + quiet * 2);
+  const startX = x + quiet * moduleW;
+
+  let i = 0;
+  while (i < modules.length) {
+    if (modules[i] === '1') {
+      let run = 0;
+      while (i + run < modules.length && modules[i + run] === '1') run++;
+      page.drawRectangle({
+        x: startX + i * moduleW,
+        y,
+        width: run * moduleW,
+        height,
+        color,
+      });
+      i += run;
+    } else {
+      i++;
+    }
+  }
+  return true;
+}
 
 /**
  * Merges multiple PDF buffers into a single combined PDF buffer.
@@ -35,7 +109,8 @@ export async function mergePdfBuffers(buffers: (Buffer | Uint8Array)[]): Promise
 /**
  * Creates a clean, authentic 4x6" (100mm x 150mm) thermal label PDF page
  * for an order when an upstream carrier PDF download fails or is unavailable.
- * Ensures that bulk PDF merges are 100% complete with every single order included.
+ * Includes scannable vector Code128 barcodes for AWB & Order ID, bounded column
+ * wrapping so text never overlaps payment boxes, and accurate SKU/item details.
  */
 export async function create4x6FallbackPdf(
   order: any,
@@ -49,92 +124,145 @@ export async function create4x6FallbackPdf(
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
   const black = rgb(0, 0, 0);
+  const muted = rgb(0.35, 0.35, 0.38);
+  const cleanAwb = String(waybillNumber || '').trim();
+  const cleanOrderName = String(order.shopifyOrderName || `#${order.id || ''}`).trim();
+  const rawCarrier = (courierName || order.shipment?.courier || '').trim();
+  const carrierLabel = rawCarrier
+    ? /amazon/i.test(rawCarrier)
+      ? 'Velocity (Amazon)'
+      : normalizeCourierName(rawCarrier, order.shipment?.labelUrl, cleanAwb)
+    : 'Velocity';
 
-  // Outer border
-  page.drawRectangle({
-    x: 8,
-    y: 8,
-    width: 272,
-    height: 416,
-    borderColor: black,
-    borderWidth: 1.5,
-  });
+  const drawText = (t: unknown, x: number, y: number, size: number, font: PDFFont = fontRegular, color = black) =>
+    page.drawText(safePdfText(t), { x, y, size, font, color });
+  const drawRight = (t: unknown, right: number, y: number, size: number, font: PDFFont = fontRegular, color = black) => {
+    const str = safePdfText(t);
+    page.drawText(str, { x: right - font.widthOfTextAtSize(str, size), y, size, font, color });
+  };
+  const drawCenter = (t: unknown, center: number, y: number, size: number, font: PDFFont = fontRegular, color = black) => {
+    const str = safePdfText(t);
+    page.drawText(str, { x: center - font.widthOfTextAtSize(str, size) / 2, y, size, font, color });
+  };
+  const hline = (y: number) => page.drawLine({ start: { x: 8, y }, end: { x: 280, y }, thickness: 1, color: black });
 
-  // Top header line: Seller & Carrier
-  page.drawText('V B EXPORT (Youthnic)', { x: 16, y: 405, size: 9, font: fontBold, color: black });
-  page.drawText(courierName || 'Youthnic Logistics', { x: 155, y: 405, size: 9, font: fontBold, color: black });
+  // Outer frame
+  page.drawRectangle({ x: 8, y: 8, width: 272, height: 416, borderColor: black, borderWidth: 1.5 });
 
-  page.drawLine({ start: { x: 8, y: 395 }, end: { x: 280, y: 395 }, thickness: 1, color: black });
+  // 1. Header: Brand & Carrier
+  drawText('V B EXPORT (Youthnic)', 16, 405, 9, fontBold);
+  drawRight(carrierLabel, 272, 405, 9, fontBold);
+  hline(396);
 
-  // AWB & Pin section
-  page.drawText(`AWB: ${waybillNumber}`, { x: 16, y: 380, size: 12, font: fontBold, color: black });
-  page.drawText(`PIN: ${order.customerPincode || '000000'}`, { x: 180, y: 380, size: 11, font: fontBold, color: black });
+  // 2. AWB & Pin + Code128 Vector Barcode
+  drawText(`AWB: ${cleanAwb}`, 16, 381, 10.5, fontBold);
+  drawRight(`PIN: ${order.customerPincode || '000000'}`, 272, 381, 10, fontBold);
+  const drewAwbBarcode = drawPdfCode128(page, cleanAwb, 22, 338, 244, 34, black);
+  if (drewAwbBarcode) {
+    drawCenter(cleanAwb, 144, 327, 8, fontBold);
+  }
+  hline(320);
 
-  page.drawLine({ start: { x: 8, y: 360 }, end: { x: 280, y: 360 }, thickness: 1, color: black });
-
-  // Consignee section
+  // 3. Consignee (bounded left col x=16..168, maxWidth=152) + Payment Box (x=176..272)
   const isCod = order.paymentMethod === 'COD' || order.shipment?.paymentMode === 'COD';
-  page.drawText('SHIP TO:', { x: 16, y: 345, size: 8, font: fontBold, color: black });
-  page.drawText((order.customerName || 'Customer').substring(0, 30), { x: 60, y: 345, size: 9, font: fontBold, color: black });
-
-  const addr = (order.customerAddress || order.customerAddress1 || '').substring(0, 90);
-  page.drawText(addr.substring(0, 45), { x: 16, y: 330, size: 8, font: fontRegular, color: black });
-  if (addr.length > 45) {
-    page.drawText(addr.substring(45, 90), { x: 16, y: 318, size: 8, font: fontRegular, color: black });
+  const leftWidth = 152;
+  let cy = 307;
+  drawText('SHIP TO:', 16, cy, 7.5, fontBold, muted);
+  cy -= 10;
+  for (const line of wrapPdfText(order.customerName || 'Customer', fontBold, 9, leftWidth, 2)) {
+    drawText(line, 16, cy, 9, fontBold);
+    cy -= 10.5;
   }
+  const fullAddr = [order.customerAddress || order.customerAddress1 || '', order.customerAddress2 || '']
+    .map((p) => String(p || '').trim())
+    .filter(Boolean)
+    .join(', ');
+  for (const line of wrapPdfText(fullAddr, fontRegular, 7.5, leftWidth, 3)) {
+    drawText(line, 16, cy, 7.5, fontRegular);
+    cy -= 9;
+  }
+  const city = String(order.customerCity || '').trim().toUpperCase();
+  const state = String(order.customerState || order.customerProvince || '').trim().toUpperCase();
+  const pin = String(order.customerPincode || '').trim();
+  const geoLine = `${city}${state ? ` (${state})` : ''}${pin ? ` - ${pin}` : ''}`;
+  for (const line of wrapPdfText(geoLine, fontBold, 7.5, leftWidth, 2)) {
+    drawText(line, 16, cy, 7.5, fontBold);
+    cy -= 9;
+  }
+  drawText(`Phone: ${order.customerPhone || 'N/A'}`, 16, cy, 7.5, fontRegular);
 
-  const city = order.customerCity || '';
-  const state = order.customerState || order.customerProvince || '';
-  page.drawText(`${city.toUpperCase()} (${state.toUpperCase()}) - ${order.customerPincode || ''}`, {
-    x: 16,
-    y: 304,
-    size: 8,
-    font: fontBold,
-    color: black,
-  });
-  page.drawText(`Phone: ${order.customerPhone || 'N/A'}`, { x: 16, y: 292, size: 8, font: fontRegular, color: black });
+  // Payment Box cleanly positioned at x=176..272
+  page.drawRectangle({ x: 176, y: 244, width: 96, height: 68, borderColor: black, borderWidth: 1 });
+  drawCenter(isCod ? 'COD' : 'PREPAID', 224, 294, 11.5, fontBold);
+  drawCenter(`INR ${(Number(order.totalAmount) || 0).toFixed(2)}`, 224, 276, 9, fontBold);
+  drawCenter(isCod ? 'COLLECT CASH' : 'DO NOT COLLECT', 224, 256, 7.2, fontBold);
 
-  // Payment Box
-  page.drawRectangle({
-    x: 180,
-    y: 290,
-    width: 92,
-    height: 60,
-    borderColor: black,
-    borderWidth: 1,
-  });
-  page.drawText(isCod ? 'COD' : 'PREPAID', { x: 190, y: 332, size: 11, font: fontBold, color: black });
-  page.drawText(`INR ${(order.totalAmount || 0).toFixed(2)}`, { x: 190, y: 315, size: 9, font: fontBold, color: black });
-  page.drawText(isCod ? 'COLLECT CASH' : 'DO NOT COLLECT', { x: 190, y: 298, size: 7, font: fontBold, color: black });
+  const midBottom = Math.min(cy - 8, 232);
+  hline(midBottom);
 
-  page.drawLine({ start: { x: 8, y: 280 }, end: { x: 280, y: 280 }, thickness: 1, color: black });
+  // 4. Order Info & Code128 Order Barcode
+  const ordTop = midBottom - 13;
+  drawText(`Order: ${cleanOrderName}`, 16, ordTop, 10, fontBold);
+  drawText('Seller: Youthnic (Surat - 395002)', 16, ordTop - 12, 7, fontRegular, muted);
+  const shipDate = order.shopifyCreatedAt ? new Date(order.shopifyCreatedAt) : new Date();
+  drawText(`Date: ${shipDate.toISOString().slice(0, 10)}`, 16, ordTop - 22, 7, fontRegular, muted);
 
-  // Seller info & Order
-  page.drawText(`Order: ${order.shopifyOrderName}`, { x: 16, y: 265, size: 10, font: fontBold, color: black });
-  page.drawText('Seller: Youthnic / Surat, Gujarat - 395002', { x: 16, y: 250, size: 7, font: fontRegular, color: black });
+  const ordBarcodeClean = cleanOrderName.replace('#', '');
+  drawPdfCode128(page, ordBarcodeClean, 174, ordTop - 17, 98, 24, black);
+  drawCenter(ordBarcodeClean, 223, ordTop - 25, 6.5, fontBold);
 
-  page.drawLine({ start: { x: 8, y: 240 }, end: { x: 280, y: 240 }, thickness: 1, color: black });
+  const ordBottom = ordTop - 32;
+  hline(ordBottom);
 
-  // Items
-  page.drawText('ITEMS / DESCRIPTION', { x: 16, y: 228, size: 8, font: fontBold, color: black });
-  let itemY = 214;
-  const items = order.items || [];
-  for (let i = 0; i < Math.min(items.length, 3); i++) {
+  // 5. Items List (shows ALL items that fit cleanly with Qty & SKU)
+  const items = Array.isArray(order.items) ? order.items : [];
+  const totalQty = items.reduce((s: number, it: any) => s + (Number(it.quantity) || 1), 0);
+  let itemY = ordBottom - 12;
+  drawText(`ITEMS (${totalQty} pcs / ${items.length} SKU${items.length === 1 ? '' : 's'})`, 16, itemY, 8, fontBold);
+  itemY -= 11;
+
+  const returnFloor = 46;
+  let renderedItems = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (itemY < returnFloor + 12) break;
     const it = items[i];
-    const title = `${it.title || 'Item'} (${it.variantTitle || ''}) x${it.quantity || 1}`.substring(0, 48);
-    page.drawText(title, { x: 16, y: itemY, size: 7.5, font: fontRegular, color: black });
-    itemY -= 12;
+    const qty = Number(it.quantity) || 1;
+    const skuPart = it.sku ? ` [SKU: ${it.sku}]` : '';
+    const variantPart =
+      it.variantTitle && it.variantTitle !== 'Default Title' ? ` (${it.variantTitle})` : '';
+    const lineText = `${qty}x ${it.title || 'Item'}${variantPart}${skuPart}`;
+    const wrappedItem = wrapPdfText(lineText, fontRegular, 7.2, 256, 2);
+    if (itemY - wrappedItem.length * 8.5 < returnFloor) break;
+    for (const wl of wrappedItem) {
+      drawText(wl, 16, itemY, 7.2, fontRegular);
+      itemY -= 8.5;
+    }
+    itemY -= 2;
+    renderedItems++;
+  }
+  if (renderedItems < items.length) {
+    drawText(
+      `+ ${items.length - renderedItems} more item(s) - see attached GST Tax Invoice`,
+      16,
+      Math.max(itemY, returnFloor + 2),
+      7,
+      fontBold,
+      muted
+    );
   }
 
-  page.drawLine({ start: { x: 8, y: 175 }, end: { x: 280, y: 175 }, thickness: 1, color: black });
+  hline(40);
 
-  // Return address
-  page.drawText('Return Address: 7004, HTC Market - 1, Anjana Farm, Surat - 395002', {
-    x: 16,
-    y: 160,
-    size: 7,
-    font: fontRegular,
-    color: black,
+  // 6. Return address footer
+  const retLines = wrapPdfText(
+    'Return Address: 7004, HTC Market - 1, Anjana Farm, Near Raghukul Market, Surat, Gujarat - 395002',
+    fontRegular,
+    6.8,
+    256,
+    2
+  );
+  retLines.forEach((line, idx) => {
+    drawText(line, 16, 29 - idx * 9, 6.8, fontRegular, muted);
   });
 
   const pdfBytes = await pdfDoc.save();
@@ -170,14 +298,8 @@ export async function create4x6InvoicePdf(
 
   // shortcut: Helvetica has no ₹ glyph, so the PDF prints "Rs."; embedding a TTF needs @pdf-lib/fontkit.
   const money = (n: number) => `Rs.${n.toFixed(2)}`;
-  // Standard fonts only encode Latin-1; swap smart punctuation and replace anything else so drawText can't throw.
-  // shortcut: non-Latin text (e.g. Devanagari) prints as "?" in the PDF (the HTML invoice shows it); embed a Unicode font via @pdf-lib/fontkit if such orders become common.
-  const safe = (t: unknown) =>
-    String(t ?? '')
-      .replace(/[‘’]/g, "'")
-      .replace(/[“”]/g, '"')
-      .replace(/[–—]/g, '-')
-      .replace(/[^\x20-\x7E -ÿ]/g, '?');
+  // Standard fonts only encode Latin-1; shared safePdfText/wrapPdfText handle sanitization & wrapping.
+  const safe = safePdfText;
   const text = (t: unknown, x: number, y: number, size: number, font: Font = reg, color = navy) =>
     page.drawText(safe(t), { x, y, size, font, color });
   const textR = (t: unknown, right: number, y: number, size: number, font: Font = reg, color = navy) => {
@@ -188,27 +310,7 @@ export async function create4x6InvoicePdf(
     const str = safe(t);
     page.drawText(str, { x: center - font.widthOfTextAtSize(str, size) / 2, y, size, font, color });
   };
-  const wrap = (t: unknown, font: Font, size: number, width: number, maxLines: number): string[] => {
-    const out: string[] = [];
-    let cur = '';
-    let cut = false;
-    for (const w of safe(t).split(/\s+/).filter(Boolean)) {
-      const next = cur ? `${cur} ${w}` : w;
-      if (font.widthOfTextAtSize(next, size) <= width || !cur) {
-        cur = next;
-        continue;
-      }
-      out.push(cur);
-      cur = w;
-      if (out.length === maxLines) {
-        cut = true;
-        break;
-      }
-    }
-    if (!cut && cur) out.push(cur);
-    if (cut || out.length > maxLines) out[maxLines - 1] = `${out[maxLines - 1]}...`;
-    return out.slice(0, maxLines);
-  };
+  const wrap = wrapPdfText;
   // pdf-lib draws SVG paths from (x, y) with y growing downwards
   const roundRect = (x: number, top: number, w: number, h: number, r: number, color = cardBg) =>
     page.drawSvgPath(

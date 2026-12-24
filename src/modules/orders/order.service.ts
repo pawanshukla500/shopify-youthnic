@@ -475,6 +475,9 @@ await shopifyService.syncOrderToDb(order);
         ? delhiveryService.mapTrackingToShipmentStatus(statusType, statusDesc)
         : 'CREATED';
 
+      const awbChangedDelhivery = Boolean(
+        (order as any).shipment?.waybillNumber && (order as any).shipment.waybillNumber !== awb
+      );
       await prisma.shipment.upsert({
         where: { orderId: order.id },
         create: {
@@ -496,6 +499,7 @@ await shopifyService.syncOrderToDb(order);
           trackingStatus: isSellerCancelled ? 'Not Picked (Seller cancelled)' : statusDesc,
           trackingLocation: shipment.Status?.StatusLocation || null,
           trackingUpdatedAt: new Date(),
+          ...(awbChangedDelhivery ? { labelUrl: null, labelStoragePath: null } : {}),
         },
       });
 
@@ -596,28 +600,36 @@ await shopifyService.syncOrderToDb(order);
 
           const carrierName = 'Velocity';
           const mapped = velocityService.mapTrackingToShipmentStatus(velStatusRaw);
+          const cleanVelAwb = String(awb).trim();
+          const velLabelCandidate = typeof velocityService.extractLabelUrl === 'function'
+            ? velocityService.extractLabelUrl(attr)
+            : attr.label_url;
+          const velAwbChanged = Boolean(
+            (order as any).shipment?.waybillNumber && (order as any).shipment.waybillNumber !== cleanVelAwb
+          );
 
           await prisma.shipment.upsert({
             where: { orderId: order.id },
             create: {
               orderId: order.id,
-              waybillNumber: String(awb).trim(),
+              waybillNumber: cleanVelAwb,
               courier: carrierName,
               paymentMode: order.paymentMethod === 'COD' ? 'COD' : 'Pre-paid',
               codAmount: order.paymentMethod === 'COD' ? order.totalAmount : 0,
               declaredValue: order.totalAmount,
               status: mapped.shipmentStatus,
               trackingStatus: mapped.description,
-              labelUrl: attr.label_url || undefined,
+              labelUrl: velLabelCandidate || undefined,
               trackingUpdatedAt: new Date(),
             },
             update: {
-              waybillNumber: String(awb).trim(),
+              waybillNumber: cleanVelAwb,
               courier: carrierName,
               status: mapped.shipmentStatus,
               trackingStatus: mapped.description,
-              labelUrl: attr.label_url || undefined,
+              labelUrl: velLabelCandidate || undefined,
               trackingUpdatedAt: new Date(),
+              ...(velAwbChanged ? { labelStoragePath: null } : {}),
             },
           });
 
@@ -760,6 +772,18 @@ await shopifyService.syncOrderToDb(order);
           });
         }
       }
+      import('../../routes/api-helpers')
+        .then(({ cacheOrderLabelPdf }) =>
+          cacheOrderLabelPdf({
+            orderId: params.orderId,
+            waybill: wb,
+            labelUrl: velocityLabelUrl,
+            courier: 'Velocity',
+            orderName: params.shopifyOrderName,
+            candidateOrderIds: params.candidateIds,
+          })
+        )
+        .catch(() => undefined);
       return { courier: 'Velocity' };
     }
 
@@ -774,6 +798,17 @@ await shopifyService.syncOrderToDb(order);
           error: err.message,
         });
       }
+      import('../../routes/api-helpers')
+        .then(({ cacheOrderLabelPdf }) =>
+          cacheOrderLabelPdf({
+            orderId: params.orderId,
+            waybill: wb,
+            courier: 'Delhivery',
+            orderName: params.shopifyOrderName,
+            candidateOrderIds: params.candidateIds,
+          })
+        )
+        .catch(() => undefined);
       return { courier: normalizeCourierName(params.courierHint, params.trackingUrlHint, wb) };
     }
 
@@ -939,6 +974,9 @@ await shopifyService.syncOrderToDb(order);
             ? delhiveryService.mapTrackingToShipmentStatus(statusType, statusDesc)
             : 'CREATED';
 
+          const reconcileDelhiveryAwbChanged = Boolean(
+            order.shipment?.waybillNumber && order.shipment.waybillNumber !== awb
+          );
           const dbShipment = await prisma.shipment.upsert({
             where: { orderId: order.id },
             create: {
@@ -960,6 +998,7 @@ await shopifyService.syncOrderToDb(order);
               trackingStatus: isSellerCancelled ? 'Not Picked (Seller cancelled)' : statusDesc,
               trackingLocation: shipment.Status?.StatusLocation || null,
               trackingUpdatedAt: new Date(),
+              ...(reconcileDelhiveryAwbChanged ? { labelUrl: null, labelStoragePath: null } : {}),
             },
           });
 
@@ -1050,6 +1089,9 @@ await shopifyService.syncOrderToDb(order);
           const awb = String(velMatch.awbCode).trim();
           const carrierName = 'Velocity';
           const mapped = velocityService.mapTrackingToShipmentStatus(velMatch.status || 'ready_for_pickup');
+          const reconcileVelAwbChanged = Boolean(
+            order.shipment?.waybillNumber && order.shipment.waybillNumber !== awb
+          );
 
           const dbShipment = await prisma.shipment.upsert({
             where: { orderId: order.id },
@@ -1061,6 +1103,7 @@ await shopifyService.syncOrderToDb(order);
               labelUrl: velMatch.labelUrl || undefined,
               errorMessage: null,
               trackingUpdatedAt: new Date(),
+              ...(reconcileVelAwbChanged ? { labelStoragePath: null } : {}),
             },
             create: {
               orderId: order.id,
@@ -1171,6 +1214,9 @@ await shopifyService.syncOrderToDb(order);
           ? 'IN_TRANSIT'
           : 'DISPATCHED';
 
+      const omsAwbChanged = Boolean(
+        order.shipment?.waybillNumber && order.shipment.waybillNumber !== omsGuruAwb
+      );
       const dbShipment = await prisma.shipment.upsert({
         where: { orderId: order.id },
         update: {
@@ -1180,6 +1226,7 @@ await shopifyService.syncOrderToDb(order);
           trackingStatus: omsGuruState?.observedStatus || 'Manifested in OMS Guru',
           errorMessage: null,
           trackingUpdatedAt: new Date(),
+          ...(omsAwbChanged ? { labelUrl: null, labelStoragePath: null } : {}),
         },
         create: {
           orderId: order.id,
@@ -1902,12 +1949,16 @@ await shopifyService.syncOrderToDb(order);
     const isAdvancedShipment = ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(currentOrder?.shipment?.status || '');
     const isAdvancedOrder = ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(currentOrder?.status || '');
     const isManifestReview = currentOrder?.supportFlag === 'MANIFEST_REVIEW';
+    const dispatchAwbChanged = Boolean(
+      currentOrder?.shipment?.waybillNumber && currentOrder.shipment.waybillNumber !== waybillNumber
+    );
 
     const [, promoted] = await prisma.$transaction([
       prisma.shipment.upsert({
         where: { orderId: order.id },
         update: {
           ...shipmentData,
+          ...(dispatchAwbChanged ? { labelStoragePath: null } : {}),
           ...(isAdvancedShipment
             ? { status: currentOrder!.shipment!.status, trackingStatus: currentOrder!.shipment!.trackingStatus }
             : {}),
@@ -1986,6 +2037,19 @@ await prisma.syncLog.create({
       awb: waybillNumber,
       courier: courierToSave,
     });
+
+    // Store official carrier PDF label against the order in Firebase Storage immediately.
+    import('../../routes/api-helpers')
+      .then(({ cacheOrderLabelPdf }) =>
+        cacheOrderLabelPdf({
+          orderId: order.id,
+          waybill: waybillNumber,
+          labelUrl,
+          courier: courierToSave,
+          orderName: verifiedOrder.shopifyOrderName,
+        })
+      )
+      .catch(() => undefined);
 
     return {
       waybillNumber,
@@ -3593,7 +3657,7 @@ await prisma.syncLog.create({
           courier: normCourier,
           ...(finalAwb ? { waybillNumber: finalAwb } : {}),
           // The stored label belongs to the old courier/AWB; label routes fetch a fresh one, tracking links come from getTrackingUrl
-          ...(finalAwb ? { labelUrl: null } : {}),
+          ...(finalAwb ? { labelUrl: null, labelStoragePath: null } : {}),
           ...(isVel
             ? {
                 weightMismatch: false,
@@ -3649,10 +3713,209 @@ await prisma.syncLog.create({
         import('../tracking/tracking.service')
           .then(({ default: trackingService }) => trackingService.syncShipmentTracking(finalAwb))
           .catch((err) => logger.warn('Background Delhivery sync after courier switch failed', { err: err?.message }));
+        import('../../routes/api-helpers')
+          .then(({ cacheOrderLabelPdf }) =>
+            cacheOrderLabelPdf({
+              orderId: order.id,
+              waybill: finalAwb,
+              courier: normCourier,
+              orderName: order.shopifyOrderName,
+            })
+          )
+          .catch(() => undefined);
       }
     }
 
     return { success: true, courier: normCourier, waybillNumber: finalAwb || undefined };
+  }
+
+  /**
+   * Refetch and durably store an order's shipping label PDF in Firebase Storage.
+   * Also checks Velocity & OMS Guru for any newly regenerated AWB or label URL,
+   * updates Shipment + Shopify tracking if regenerated, and refreshes `labelStoragePath`.
+   */
+  async refreshOrderLabel(orderId: number): Promise<{
+    success: boolean;
+    orderId: number;
+    waybillNumber: string | null;
+    regeneratedAwb: boolean;
+    courier: string | null;
+    pdfReady: boolean;
+    stored: boolean;
+    labelStoragePath: string | null;
+    labelUrl: string | null;
+    message: string;
+  }> {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, shipment: true },
+    });
+    if (!order) throw new Error(`Order #${orderId} not found`);
+
+    const strippedName = order.shopifyOrderName.replace('#', '').trim();
+    const { extractOmsGuruCandidateIds, loadFreshLabelPdf, isValidPdfBuffer } = await import('../../routes/api-helpers');
+    const candidateIds = extractOmsGuruCandidateIds(order);
+
+    const currentAwb = order.shipment?.waybillNumber?.trim() || null;
+    let latestAwb = currentAwb;
+    let latestCourier = order.shipment?.courier || null;
+    let latestLabelUrl = order.shipment?.labelUrl || null;
+    let externalShipmentId = order.shipment?.orderIdDelhivery || null;
+
+    // 1. Check OMS Guru for a newly assigned/regenerated AWB and capture `last_id`
+    try {
+      const { default: omsGuruClient } = await import('../omsguru/omsguru.client');
+      if (omsGuruClient.isConfigured() && strippedName) {
+        const guru = await omsGuruClient.orderDetails({ orderId: strippedName });
+        if (guru?.last_id) candidateIds.push(String(guru.last_id).trim());
+        const guruAwb = String(guru?.shipment_tracker || '').trim();
+        const guruCarrier = String(guru?.shipping_company || '').trim();
+        if (guruAwb && !currentAwb) {
+          latestAwb = guruAwb;
+          if (guruCarrier) latestCourier = guruCarrier;
+        }
+      }
+    } catch {
+      // Non-fatal OMS Guru probe
+    }
+
+    const dedupedCandidateIds = Array.from(new Set(candidateIds.filter(Boolean)));
+
+    // 2. Check Velocity live API by AWB + order IDs so regenerated AWBs or fresh S3 URLs are discovered
+    const checkVelocity =
+      Boolean(config.velocity.apiToken) &&
+      (!latestAwb || isVelocityCourier(latestCourier, latestLabelUrl, latestAwb));
+    if (checkVelocity && typeof velocityService.findShipmentForReconciliation === 'function') {
+      try {
+        const velMatch = await velocityService.findShipmentForReconciliation({
+          candidateOrderIds: dedupedCandidateIds,
+          shopifyOrderName: order.shopifyOrderName,
+          knownAwb: latestAwb || undefined,
+        });
+        if (velMatch && velMatch.awbCode && !['CANCELLED', 'CANCELED'].includes((velMatch.status || '').toUpperCase())) {
+          if (!latestAwb || velMatch.awbCode.toLowerCase() !== latestAwb.toLowerCase()) {
+            latestAwb = velMatch.awbCode.trim();
+            latestCourier = 'Velocity';
+          }
+          if (velMatch.labelUrl) latestLabelUrl = velMatch.labelUrl;
+          if (velMatch.shipmentId) externalShipmentId = String(velMatch.shipmentId);
+        }
+      } catch {
+        // Non-fatal Velocity API probe (continues to direct PDF lookup / fallback)
+      }
+    }
+
+    // 3. If still unfulfilled locally, fall back to full external reconciliation
+    if (!latestAwb) {
+      try {
+        const reconciled = await this.fetchAndReconcileOrderFulfillment(order.id);
+        if (reconciled?.found && reconciled.waybillNumber) {
+          latestAwb = reconciled.waybillNumber;
+          latestCourier = reconciled.courier || latestCourier;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    if (!latestAwb) {
+      return {
+        success: false,
+        orderId: order.id,
+        waybillNumber: null,
+        regeneratedAwb: false,
+        courier: latestCourier,
+        pdfReady: false,
+        stored: false,
+        labelStoragePath: null,
+        labelUrl: null,
+        message: 'No AWB assigned to this order yet.',
+      };
+    }
+
+    const isVel = isVelocityCourier(latestCourier, latestLabelUrl, latestAwb);
+    const normCourier = isVel ? 'Velocity' : normalizeCourierName(latestCourier, latestLabelUrl, latestAwb);
+    const awbChanged = !currentAwb || currentAwb.toLowerCase() !== latestAwb.toLowerCase();
+
+    if (awbChanged || !order.shipment) {
+      await prisma.shipment.upsert({
+        where: { orderId: order.id },
+        create: {
+          orderId: order.id,
+          waybillNumber: latestAwb,
+          courier: normCourier,
+          ...(externalShipmentId ? { orderIdDelhivery: externalShipmentId } : {}),
+          labelUrl: latestLabelUrl || null,
+          paymentMode: order.paymentMethod === 'COD' ? 'COD' : 'Pre-paid',
+          codAmount: order.paymentMethod === 'COD' ? order.totalAmount || 0 : 0,
+          declaredValue: order.totalAmount || undefined,
+          status: 'CREATED',
+          trackingStatus: 'Label generated',
+        },
+        update: {
+          waybillNumber: latestAwb,
+          courier: normCourier,
+          ...(externalShipmentId ? { orderIdDelhivery: externalShipmentId } : {}),
+          labelUrl: latestLabelUrl || null,
+          labelStoragePath: null,
+        },
+      });
+
+      if (awbChanged && currentAwb) {
+        try {
+          await shopifyService.fulfillOrderOnShopify(
+            order.shopifyOrderId,
+            latestAwb,
+            normCourier,
+            getTrackingUrl(normCourier, latestAwb)
+          );
+        } catch {
+          // Non-fatal Shopify push
+        }
+      }
+    } else if (latestLabelUrl && latestLabelUrl !== order.shipment.labelUrl) {
+      await prisma.shipment.update({
+        where: { id: order.shipment.id },
+        data: { labelUrl: latestLabelUrl },
+      }).catch(() => undefined);
+    }
+
+    const activeShipment = await prisma.shipment.findUnique({ where: { orderId: order.id } });
+    const pdf = await loadFreshLabelPdf(
+      latestAwb,
+      latestLabelUrl || activeShipment?.labelUrl,
+      activeShipment?.id,
+      normCourier,
+      {
+        orderId: order.id,
+        storagePath: awbChanged ? null : activeShipment?.labelStoragePath,
+        orderName: order.shopifyOrderName,
+        externalShipmentId: externalShipmentId || activeShipment?.orderIdDelhivery,
+        candidateOrderIds: dedupedCandidateIds,
+        forceRefresh: true,
+      }
+    );
+
+    const finalShipment = await prisma.shipment.findUnique({ where: { orderId: order.id } });
+    const pdfReady = isValidPdfBuffer(pdf);
+    const stored = Boolean(finalShipment?.labelStoragePath);
+
+    return {
+      success: true,
+      orderId: order.id,
+      waybillNumber: latestAwb,
+      regeneratedAwb: awbChanged && Boolean(currentAwb),
+      courier: normCourier,
+      pdfReady,
+      stored,
+      labelStoragePath: finalShipment?.labelStoragePath || null,
+      labelUrl: finalShipment?.labelUrl || latestLabelUrl || null,
+      message: pdfReady
+        ? stored
+          ? `Fetched fresh ${normCourier} label (${latestAwb}) and stored against order.`
+          : `Fetched fresh ${normCourier} label (${latestAwb}).`
+        : `Carrier label PDF for ${latestAwb} is currently unavailable upstream; archived fallback remains ready.`,
+    };
   }
 
   /**

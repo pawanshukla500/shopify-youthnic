@@ -581,8 +581,9 @@ export async function downloadSingleLabelPdf(waybillNumber: string): Promise<voi
   window.URL.revokeObjectURL(url)
 }
 
-export function openPrintableOrderLabel(orderId: number): void {
-  window.open(getAuthenticatedUrl(`/api/orders/${orderId}/label`), '_blank')
+export function openPrintableOrderLabel(orderId: number, refresh = false): void {
+  const qs = refresh ? '?refresh=true' : ''
+  window.open(getAuthenticatedUrl(`/api/orders/${orderId}/label${qs}`), '_blank')
 }
 
 export function openPrintableOrderInvoice(orderId: number): void {
@@ -590,11 +591,36 @@ export function openPrintableOrderInvoice(orderId: number): void {
 }
 
 /**
+ * Force-refetch the official shipping label (including regenerated Velocity AWBs)
+ * and archive the PDF against the order in Firebase Storage.
+ */
+export async function refreshOrderLabel(orderId: number): Promise<{
+  success: boolean
+  orderId: number
+  waybillNumber: string | null
+  regeneratedAwb: boolean
+  courier: string | null
+  pdfReady: boolean
+  stored: boolean
+  labelStoragePath: string | null
+  labelUrl: string | null
+  message: string
+}> {
+  const response = await api.post(`/api/orders/${orderId}/label/refresh`)
+  return response.data
+}
+
+/**
  * Directly download an order's shipping label as a file (PDF or HTML)
  * WITHOUT opening in a new tab.
  */
-export async function downloadOrderLabelFile(orderId: number, waybillNumber?: string): Promise<void> {
+export async function downloadOrderLabelFile(
+  orderId: number,
+  waybillNumber?: string,
+  refresh = false
+): Promise<void> {
   const response = await api.get(`/api/orders/${orderId}/label/download`, {
+    params: refresh ? { refresh: 'true' } : undefined,
     responseType: 'blob',
   })
   const rawContentType = response.headers?.['content-type']

@@ -296,6 +296,28 @@ class Scheduler {
       gatewaySettlementSync: `${config.cron.gatewaySettlementSync} (IST)`,
       velocityFinancialSync: `${config.cron.velocityFinancialSync || '15 */2 * * *'} (IST)`,
     });
+
+    // Run a one-time non-blocking reconciliation shortly after boot so any orders in NEW that
+    // are paid Prepaid, Confirmed, or COD_CONFIRMED move to Ready to Dispatch without waiting.
+    const startupTimer = setTimeout(async () => {
+      try {
+        const reconciled = await orderService.reconcileOpenNewOrdersFromShopify();
+        const tagged = await orderService.backfillDispatchThisTags(250);
+        if (reconciled.updated > 0 || tagged.updated > 0) {
+          logger.info('[STARTUP] Reconciled open orders and New -> Dispatch promotions', {
+            reconciled,
+            tagged,
+          });
+        }
+      } catch (error: any) {
+        logger.warn('[STARTUP] Initial open-order Dispatch reconciliation error', {
+          error: error?.message,
+        });
+      }
+    }, 10_000);
+    if (typeof startupTimer.unref === 'function') {
+      startupTimer.unref();
+    }
   }
 
   /**

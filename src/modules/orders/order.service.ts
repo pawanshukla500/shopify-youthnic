@@ -178,12 +178,13 @@ class OrderService {
 
     let sinceDate: Date;
     if (backfillCompleted) {
-      // Incremental sync: find the most recent order update to use as the "since" timestamp
+      // Incremental sync with a 15-minute overlap so tag/payment updates on older
+      // orders are not skipped behind a newer order's shopifyUpdatedAt timestamp.
       const lastOrder = await prisma.order.findFirst({
         orderBy: { shopifyUpdatedAt: 'desc' },
       });
       const incrementalSince = lastOrder?.shopifyUpdatedAt
-        ? new Date(lastOrder.shopifyUpdatedAt.getTime() + 1000) // +1s to avoid re-sync
+        ? new Date(lastOrder.shopifyUpdatedAt.getTime() - 15 * 60 * 1000)
         : null;
       sinceDate = incrementalSince && incrementalSince > syncStartDate ? incrementalSince : syncStartDate;
     } else {
@@ -239,8 +240,25 @@ class OrderService {
         }
 
         if (existing) {
-          // Update order data but don't change our internal status
+          const wasApproved = isApprovedForDispatch(existing as any);
           await shopifyService.syncOrderToDb(order);
+          if (!wasApproved && existing.status === 'NEW') {
+            const refreshed = await prisma.order.findUnique({
+              where: { id: existing.id },
+              select: {
+                id: true,
+                status: true,
+                paymentMethod: true,
+                paymentGateway: true,
+                financialStatus: true,
+                paymentVerified: true,
+                tags: true,
+              },
+            });
+            if (refreshed && isApprovedForDispatch(refreshed as any)) {
+              omsGuruSyncService.enqueue(refreshed.id, 'ready_to_dispatch');
+            }
+          }
         } else {
           // New order — sync to DB and send confirmation notification
           await shopifyService.syncOrderToDb(order);
@@ -326,7 +344,21 @@ if (newOrder) {
       });
     }
 
-    // Ensure every open order sitting under Ready to Dispatch carries #DISPATCH_THIS onward.
+    // Reconcile open unfulfilled Shopify orders against local NEW rows so missed webhooks
+    // or out-of-order confirmations (COD_CONFIRMED, Confirmed, paid Prepaid) move to Dispatch promptly.
+    try {
+      const reconciledOpen = await this.reconcileOpenNewOrdersFromShopify();
+      if (reconciledOpen.updated > 0) {
+        logger.info('Reconciled open unfulfilled Shopify orders', reconciledOpen);
+      }
+    } catch (openErr: any) {
+      logger.warn('Open Shopify order reconciliation encountered non-fatal error', {
+        error: openErr.message,
+      });
+    }
+
+    // Ensure every open order sitting under Ready to Dispatch carries #DISPATCH_THIS onward
+    // and promote any eligible DB NEW rows (paid Prepaid, Confirmed, COD_CONFIRMED) to DISPATCH_PENDING.
     try {
       const tagged = await this.backfillDispatchThisTags(100);
       if (tagged.updated > 0) {
@@ -338,6 +370,7 @@ if (newOrder) {
       });
     }
 
+    this.clearTabCountsCache();
     return syncedCount;
   }
 
@@ -369,6 +402,7 @@ await shopifyService.syncOrderToDb(order);
         tags: true,
         financialStatus: true,
         paymentGateway: true,
+        paymentVerified: true,
         shipment: { select: { waybillNumber: true } },
       },
     });
@@ -382,6 +416,7 @@ await shopifyService.syncOrderToDb(order);
         awb: local.shipment?.waybillNumber || undefined,
       });
     }
+    this.clearTabCountsCache();
     return true;
   }
 
@@ -1341,12 +1376,111 @@ await shopifyService.syncOrderToDb(order);
     };
   }
 
+  /**
+   * Reconcile Shopify open unfulfilled orders against local rows (especially `NEW`),
+   * healing missed webhooks or tag/payment updates that should move orders to `DISPATCH_PENDING`.
+   */
+  async reconcileOpenNewOrdersFromShopify(): Promise<{ checked: number; updated: number }> {
+    if (typeof shopifyService.fetchOpenUnfulfilledOrders !== 'function') {
+      return { checked: 0, updated: 0 };
+    }
+    const openOrders = await shopifyService.fetchOpenUnfulfilledOrders();
+    if (!openOrders.length) return { checked: 0, updated: 0 };
+
+    const cutoff = config.shopify.syncStartDate;
+    const recentOpen = openOrders.filter((o) => new Date(o.created_at) >= cutoff);
+    if (!recentOpen.length) return { checked: 0, updated: 0 };
+
+    const shopifyIds = recentOpen.map((o) => o.id.toString());
+    const localOrders = await prisma.order.findMany({
+      where: { shopifyOrderId: { in: shopifyIds } },
+      select: {
+        id: true,
+        shopifyOrderId: true,
+        status: true,
+        tags: true,
+        financialStatus: true,
+        fulfillmentStatus: true,
+        paymentMethod: true,
+        paymentVerified: true,
+        shopifyUpdatedAt: true,
+      },
+    });
+    const byShopifyId = new Map(localOrders.map((row) => [row.shopifyOrderId, row]));
+
+    const tagKey = (raw?: string | null) =>
+      Array.from(
+        new Set(
+          (raw || '')
+            .split(',')
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      )
+        .sort()
+        .join(',');
+
+    let updated = 0;
+    for (const shopifyOrder of recentOpen) {
+      const sid = shopifyOrder.id.toString();
+      const local = byShopifyId.get(sid);
+      const shopifySnapshot = {
+        tags: shopifyOrder.tags,
+        financialStatus: shopifyOrder.financial_status,
+        paymentMethod:
+          typeof (shopifyService as any).detectPaymentMethod === 'function'
+            ? (shopifyService as any).detectPaymentMethod(shopifyOrder)
+            : local?.paymentMethod,
+        paymentVerified: local?.paymentVerified,
+      };
+      const approvedInShopify = isApprovedForDispatch(shopifySnapshot as any);
+      const cancelledInShopify =
+        Boolean((shopifyOrder as any).cancelled_at) ||
+        ['voided', 'refunded'].includes((shopifyOrder.financial_status || '').toLowerCase()) ||
+        isHighRtoCancel({ tags: shopifyOrder.tags });
+      const localNeedsPromotion =
+        Boolean(local) && local!.status === 'NEW' && (approvedInShopify || cancelledInShopify);
+      const tagsChanged = tagKey(local?.tags) !== tagKey(shopifyOrder.tags);
+      const statusChanged =
+        (local?.financialStatus || '') !== (shopifyOrder.financial_status || '') ||
+        (local?.fulfillmentStatus || '') !== (shopifyOrder.fulfillment_status || '');
+      const updatedOnShopify = Boolean(
+        shopifyOrder.updated_at &&
+          (!local?.shopifyUpdatedAt || new Date(shopifyOrder.updated_at) > new Date(local.shopifyUpdatedAt))
+      );
+
+      if (local && !localNeedsPromotion && !tagsChanged && !statusChanged && !updatedOnShopify) {
+        continue;
+      }
+
+      try {
+        await shopifyService.syncOrderToDb(shopifyOrder);
+        if (local?.status === 'NEW' && approvedInShopify) {
+          omsGuruSyncService.enqueue(local.id, 'ready_to_dispatch');
+        }
+        updated++;
+      } catch (err: any) {
+        logger.warn('Failed to reconcile open Shopify order', {
+          shopifyOrderId: sid,
+          orderName: shopifyOrder.name,
+          error: err?.message,
+        });
+      }
+    }
+
+    if (updated > 0) {
+      this.clearTabCountsCache();
+    }
+    return { checked: recentOpen.length, updated };
+  }
+
   private isEligibleForDispatchThis(order: {
     tags?: string | null;
     status?: string | null;
     paymentMethod?: string | null;
     paymentGateway?: string | null;
     financialStatus?: string | null;
+    paymentVerified?: boolean | null;
     fulfillmentStatus?: string | null;
     shipment?: { waybillNumber?: string | null; status?: string | null } | null;
     returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
@@ -1356,7 +1490,7 @@ await shopifyService.syncOrderToDb(order);
       !['ERROR', 'CANCELLED'].includes(order.shipment?.status || '');
 
     return (
-      order.status === 'DISPATCH_PENDING' &&
+      (order.status === 'DISPATCH_PENDING' || order.status === 'NEW') &&
       !hasLiveAwb &&
       order.fulfillmentStatus !== 'fulfilled' &&
       !isHighRtoCancel(order) &&
@@ -1434,20 +1568,32 @@ await shopifyService.syncOrderToDb(order);
       return { updated: false, shopifySynced, tags: order.tags ?? null };
     }
     const freshOrder = latestRow !== undefined ? { ...order, ...latestRow } : order;
-    if (!this.isEligibleForDispatchThis(freshOrder) || hasDispatchThisTag(freshOrder.tags)) {
+    const needsDispatchTag = !hasDispatchThisTag(freshOrder.tags);
+    const needsStatusPromote = freshOrder.status === 'NEW';
+    if (!this.isEligibleForDispatchThis(freshOrder) || (!needsDispatchTag && !needsStatusPromote)) {
       return { updated: false, shopifySynced, tags: freshOrder.tags ?? null };
     }
-    const updatedTags = appendOrderTagString(freshOrder.tags, DISPATCH_THIS_TAG);
+    const updatedTags = needsDispatchTag
+      ? appendOrderTagString(freshOrder.tags, DISPATCH_THIS_TAG)
+      : (freshOrder.tags ?? null);
 
     await prisma.order.update({
       where: { id: order.id },
-      data: { tags: updatedTags },
+      data: {
+        ...(needsDispatchTag ? { tags: updatedTags } : {}),
+        ...(needsStatusPromote ? { status: 'DISPATCH_PENDING' } : {}),
+      },
     });
+
+    if (needsStatusPromote) {
+      omsGuruSyncService.enqueue(order.id, 'ready_to_dispatch');
+    }
 
     logger.info('Added #DISPATCH_THIS tag to Ready to Dispatch order', {
       orderId: order.id,
       orderName: order.shopifyOrderName,
       shopifySynced,
+      promotedFromNew: needsStatusPromote,
     });
     return { updated: true, shopifySynced, tags: updatedTags };
   }
@@ -1491,7 +1637,7 @@ await shopifyService.syncOrderToDb(order);
     while (attempted < limit) {
       const batch = await prisma.order.findMany({
         where: {
-          status: 'DISPATCH_PENDING',
+          status: { in: ['DISPATCH_PENDING', 'NEW'] },
           OR: [{ fulfillmentStatus: null }, { fulfillmentStatus: { not: 'fulfilled' } }],
           AND: [
             {
@@ -1516,7 +1662,7 @@ await shopifyService.syncOrderToDb(order);
       for (const order of batch) {
         if (attempted >= limit) break;
         if (classifyOrderTab(order as any) !== 'dispatch') continue;
-        if (hasDispatchThisTag(order.tags)) {
+        if (hasDispatchThisTag(order.tags) && order.status !== 'NEW') {
           if (reconcileShopify && taggedToReconcile.length < limit) {
             taggedToReconcile.push(order);
           }
@@ -2480,6 +2626,7 @@ await prisma.syncLog.create({
         paymentMethod: true,
         paymentGateway: true,
         financialStatus: true,
+        paymentVerified: true,
         tags: true,
         shipment: {
           select: {

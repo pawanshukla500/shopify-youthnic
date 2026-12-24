@@ -308,7 +308,9 @@ def run():
                 assert len(called(calls, "orders/1883/cancel")) == 1
                 checks.append("COD approval, payment verification, COD refund messaging, external AWB, WhatsApp, cancel/escape")
 
-                page, calls, _, _ = scenario(status="NEW", shipment=None, tags="")
+                page, _, _, _ = scenario(status="NEW", shipment=None, tags="", financialStatus="paid", paymentVerified=True)
+                expect(page.get_by_role("button", name="Dispatch with Delhivery", exact=True)).to_be_visible()
+                page, calls, _, _ = scenario(status="NEW", shipment=None, tags="", financialStatus="pending", paymentVerified=False)
                 page.get_by_role("button", name="Confirm order", exact=True).click()
                 expect(page.get_by_text("Mock action completed.", exact=True)).to_be_visible()
                 assert len(called(calls, "orders/1883/confirm")) == 1

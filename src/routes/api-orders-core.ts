@@ -146,6 +146,11 @@ const handle_get_orders_lookup = async (req: Request, res: Response): Promise<vo
 const handle_post_orders_sync_dispatch_tags = async (req: Request, res: Response): Promise<void> => {
   try {
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || 250), 10) || 250, 1), 1000);
+    if (typeof orderService.reconcileOpenNewOrdersFromShopify === 'function') {
+      await orderService.reconcileOpenNewOrdersFromShopify().catch((err: any) => {
+        logger.warn('Open order reconciliation skipped before dispatch-tag sync', { error: err?.message });
+      });
+    }
     const result = await orderService.backfillDispatchThisTags(limit, { reconcileShopify: true });
     res.json({
       success: true,

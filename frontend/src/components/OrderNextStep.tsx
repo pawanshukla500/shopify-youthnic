@@ -120,8 +120,8 @@ function nextStep(p: OrderNextStepProps): Step {
   if (tab === 'new' && p.isPrepaid && !isPrepaidConfirmed(order)) {
     return {
       tone: 'warn',
-      title: 'Prepaid awaiting confirmation',
-      text: 'Confirm this prepaid order manually to add the #CONFIRMED tag on Shopify and move it to Ready to Dispatch.',
+      title: 'Prepaid awaiting payment verification',
+      text: 'Paid online orders move to Ready to Dispatch automatically. Confirm manually to add #CONFIRMED and move this order to Dispatch.',
       action: p.canDispatch ? { label: 'Confirm order', icon: 'check', onClick: p.onConfirmCod, loading: p.confirmingCod } : undefined,
     }
   }

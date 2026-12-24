@@ -4,13 +4,13 @@
  * The eight queues follow warehouse reality, not the raw order.status column.
  * Delhivery's live tracking text (written by the tracking poll / scan webhook)
  * decides whether a labelled parcel is still at the seller or already moving.
- * Shopify tags decide whether an order is approved for dispatch (#CONFIRMED for
- * prepaid, Low RTO / COD_CONFIRMED / #CONFIRMED for COD) or cancelled
- * (COD_CANCELLED / High RTO) before it ever reaches the courier.
+ * Shopify tags decide whether an order is approved for dispatch (paid online or
+ * #CONFIRMED / Confirmed for prepaid; COD_CONFIRMED / Low RTO / #CONFIRMED for COD)
+ * or cancelled (COD_CANCELLED / High RTO) before it ever reaches the courier.
  *
  *   all        every received order
- *   new        received, not approved (#CONFIRMED / COD_CONFIRMED), not shipped
- *   dispatch   confirmed prepaid (#CONFIRMED) or COD_CONFIRMED, no label, no courier update
+ *   new        received, not approved (unpaid/unconfirmed), not shipped
+ *   dispatch   paid/confirmed prepaid or COD_CONFIRMED, no label, no courier update
  *   ready      label generated, still under pickup (not picked from the seller)
  *   transit    picked up and moving until the customer receives it
  *   delivered  delivered to the customer
@@ -171,18 +171,36 @@ const TRANSIT_ORDER_STATUSES = new Set([
 const COD_CONFIRMED_TAGS = new Set([
   'cod_confirmed',
   'codconfirmed',
+  'confirmed_cod',
+  'cod_verified',
+  'verified_cod',
   'low_rto',
   'low_rto_risk',
+  'rto_low',
   'c2p_converted',
   'c2p_prepaid_order',
   'confirmed',
+  'order_confirmed',
+  'auto_confirmed',
+  'whatsapp_confirmed',
+  'wa_confirmed',
+  'kwik_confirmed',
+  'gokwik_confirmed',
   'dispatch_this',
 ]);
 
 const PREPAID_CONFIRMED_TAGS = new Set([
   'confirmed',
+  'order_confirmed',
+  'auto_confirmed',
   'prepaid_confirmed',
   'prepaidconfirmed',
+  'whatsapp_confirmed',
+  'wa_confirmed',
+  'kwik_confirmed',
+  'gokwik_confirmed',
+  'c2p_converted',
+  'c2p_prepaid_order',
   'dispatch_this',
 ]);
 
@@ -219,10 +237,21 @@ export const DISPATCH_THIS_TAG = '#DISPATCH_THIS';
 
 const PRESERVED_CONFIRMATION_TOKENS = new Set([
   'confirmed',
+  'order_confirmed',
+  'auto_confirmed',
   'cod_confirmed',
   'codconfirmed',
+  'confirmed_cod',
+  'cod_verified',
+  'verified_cod',
   'prepaid_confirmed',
   'prepaidconfirmed',
+  'whatsapp_confirmed',
+  'wa_confirmed',
+  'kwik_confirmed',
+  'gokwik_confirmed',
+  'c2p_converted',
+  'c2p_prepaid_order',
   'dispatch_this',
 ]);
 
@@ -287,41 +316,70 @@ export function isCodRiskHold(order: OrderTabSnapshot): boolean {
 
 export function isPrepaidOrder(order: OrderTabSnapshot): boolean {
   const method = (order.paymentMethod || '').toLowerCase();
+  const tokens = orderTagTokens(order.tags);
+  const fin = (order.financialStatus || '').toLowerCase();
+  const gateway = (order.paymentGateway || '').toLowerCase();
+
+  if (method === 'exchange' || tokens.includes('exchange_forward')) {
+    return true;
+  }
+
+  // C2P conversions and paid online-tagged orders override stale COD labels left at checkout creation.
+  const hasExplicitPrepaidTag =
+    tokens.includes('c2p_converted') ||
+    tokens.includes('c2p_prepaid_order') ||
+    tokens.includes('prepaid') ||
+    tokens.includes('prepaid_discount') ||
+    tokens.includes('upi') ||
+    tokens.includes('phonepe') ||
+    tokens.includes('cards') ||
+    tokens.includes('card');
+  if (tokens.includes('c2p_converted') || tokens.includes('c2p_prepaid_order')) {
+    return true;
+  }
+  if (fin === 'paid' && hasExplicitPrepaidTag) {
+    return true;
+  }
+
   if (method === 'cod' || method.includes('cash')) return false;
   if (
-    method === 'exchange' ||
     method.includes('pre-paid') ||
     method.includes('prepaid') ||
     method === 'upi' ||
-    method.includes('phonepe')
+    method.includes('phonepe') ||
+    method.includes('card')
   ) {
     return true;
   }
 
-  const tokens = orderTagTokens(order.tags);
-  if (tokens.includes('exchange_forward')) return true;
-  const gateway = (order.paymentGateway || '').toLowerCase();
-  if ((order.financialStatus || '').toLowerCase() === 'paid') return true;
+  if (fin === 'paid') return true;
   if (gateway.includes('phonepe') || gateway.includes('razorpay') || gateway.includes('easebuzz')) {
     return true;
   }
   if (
     (gateway.includes('gokwik') || gateway.includes('kwik')) &&
-    (tokens.includes('prepaid') || tokens.includes('upi') || (order.financialStatus || '').toLowerCase() === 'paid')
+    (hasExplicitPrepaidTag || fin === 'authorized')
   ) {
     return true;
   }
-  if (tokens.includes('cod') && !tokens.includes('prepaid') && !tokens.includes('upi')) return false;
-  return tokens.includes('prepaid') || tokens.includes('upi') || tokens.includes('phonepe');
+  if (tokens.includes('cod') && !hasExplicitPrepaidTag) return false;
+  return hasExplicitPrepaidTag;
 }
 
-/** Prepaid order manually confirmed for dispatch (#CONFIRMED / Confirmed / PREPAID_CONFIRMED). */
+/** Prepaid approved for dispatch: paid online, verified, exchange, or carrying a confirmation tag. */
 export function isPrepaidConfirmed(order: OrderTabSnapshot): boolean {
   if (!isPrepaidOrder(order) || isHighRtoCancel(order)) return false;
-  return orderTagTokens(order.tags).some((tag) => PREPAID_CONFIRMED_TAGS.has(tag));
+  const method = (order.paymentMethod || '').toLowerCase();
+  const tokens = orderTagTokens(order.tags);
+  const fin = (order.financialStatus || '').toLowerCase();
+  if (method === 'exchange' || tokens.includes('exchange_forward')) return true;
+  if (order.paymentVerified) return true;
+  if (fin === 'paid' || fin === 'authorized' || fin === 'partially_refunded') return true;
+  if (fin === 'partially_paid' && !tokens.includes('cod')) return true;
+  return tokens.some((tag) => PREPAID_CONFIRMED_TAGS.has(tag));
 }
 
-/** COD approved for dispatch: Low RTO / COD_CONFIRMED / #CONFIRMED, not a High RTO cancel. */
+/** COD approved for dispatch: Low RTO / COD_CONFIRMED / #CONFIRMED / Confirmed, not a High RTO cancel. */
 export function isCodConfirmed(order: OrderTabSnapshot): boolean {
   if (isPrepaidOrder(order) || isHighRtoCancel(order)) return false;
   const method = (order.paymentMethod || '').toLowerCase();
@@ -329,12 +387,12 @@ export function isCodConfirmed(order: OrderTabSnapshot): boolean {
   return orderTagTokens(order.tags).some((tag) => COD_CONFIRMED_TAGS.has(tag));
 }
 
-/** True when either a Prepaid order or a COD order has been confirmed for dispatch. */
+/** True when either a Prepaid order or a COD order has been confirmed/approved for dispatch. */
 export function isOrderConfirmed(order: OrderTabSnapshot): boolean {
   return isPrepaidOrder(order) ? isPrepaidConfirmed(order) : isCodConfirmed(order);
 }
 
-/** Confirmed Prepaid (#CONFIRMED), or COD approved. These wait in Ready to Dispatch until a label exists. */
+/** Paid/confirmed Prepaid or confirmed COD. These wait in Ready to Dispatch until a label exists. */
 export function isApprovedForDispatch(order: OrderTabSnapshot): boolean {
   if (isHighRtoCancel(order)) return false;
   return isPrepaidConfirmed(order) || isCodConfirmed(order);

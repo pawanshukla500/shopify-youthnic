@@ -87,31 +87,41 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     expect(hasConfirmedTag('COD_CONFIRMED')).toBe(false);
   });
 
-  it('holds unconfirmed Prepaid orders in New Order until manually tagged #CONFIRMED', () => {
-    const unconfirmedPrepaid = {
+  it('automatically moves paid Prepaid orders to Dispatch while holding unpaid pending Prepaid until confirmed', () => {
+    const paidPrepaid = {
       status: 'NEW',
       paymentMethod: 'Pre-paid',
       financialStatus: 'paid',
-      paymentGateway: 'GoKwik via Easebuzz',
-      tags: 'GoKwik, Prepaid',
+      paymentGateway: 'Gokwik UPI',
+      tags: 'GoKwik, PREPAID-DISCOUNT, UPI',
       shipment: null,
     };
 
-    expect(isPrepaidConfirmed(unconfirmedPrepaid)).toBe(false);
-    expect(isOrderConfirmed(unconfirmedPrepaid)).toBe(false);
-    expect(isApprovedForDispatch(unconfirmedPrepaid)).toBe(false);
-    expect(classifyOrderTab(unconfirmedPrepaid)).toBe('new');
+    expect(isPrepaidConfirmed(paidPrepaid)).toBe(true);
+    expect(isOrderConfirmed(paidPrepaid)).toBe(true);
+    expect(isApprovedForDispatch(paidPrepaid)).toBe(true);
+    expect(classifyOrderTab(paidPrepaid)).toBe('dispatch');
 
-    const confirmedPrepaid = {
-      ...unconfirmedPrepaid,
+    const pendingPrepaid = {
+      ...paidPrepaid,
+      financialStatus: 'pending',
+    };
+
+    expect(isPrepaidConfirmed(pendingPrepaid)).toBe(false);
+    expect(isOrderConfirmed(pendingPrepaid)).toBe(false);
+    expect(isApprovedForDispatch(pendingPrepaid)).toBe(false);
+    expect(classifyOrderTab(pendingPrepaid)).toBe('new');
+
+    const confirmedPendingPrepaid = {
+      ...pendingPrepaid,
       status: 'DISPATCH_PENDING',
       tags: 'GoKwik, Prepaid, #CONFIRMED',
     };
 
-    expect(isPrepaidConfirmed(confirmedPrepaid)).toBe(true);
-    expect(isOrderConfirmed(confirmedPrepaid)).toBe(true);
-    expect(isApprovedForDispatch(confirmedPrepaid)).toBe(true);
-    expect(classifyOrderTab(confirmedPrepaid)).toBe('dispatch');
+    expect(isPrepaidConfirmed(confirmedPendingPrepaid)).toBe(true);
+    expect(isOrderConfirmed(confirmedPendingPrepaid)).toBe(true);
+    expect(isApprovedForDispatch(confirmedPendingPrepaid)).toBe(true);
+    expect(classifyOrderTab(confirmedPendingPrepaid)).toBe('dispatch');
   });
 
   it('POST /api/orders/:id/confirm confirms a Prepaid order, writes #CONFIRMED on Shopify & DB, and logs trail event', async () => {
@@ -226,9 +236,35 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
     );
   });
 
-  it('shopifyService.syncOrderToDb syncs unconfirmed Prepaid to NEW and preserves #CONFIRMED across webhook refreshes', async () => {
+  it('shopifyService.syncOrderToDb auto-moves paid Prepaid to DISPATCH_PENDING, holds unpaid pending Prepaid in NEW, and preserves #CONFIRMED across webhook refreshes', async () => {
     const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
     const after = new Date(config.shopify.syncStartDate.getTime() + 48 * 3600 * 1000).toISOString();
+
+    prismaStub.order.findUnique.mockResolvedValueOnce(null);
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 500, shipment: null });
+
+    await shopifyService.syncOrderToDb({
+      id: 7100,
+      name: '#26YOU7100',
+      number: 7100,
+      email: 'paid@example.com',
+      created_at: after,
+      updated_at: after,
+      currency: 'INR',
+      total_price: '1299.00',
+      financial_status: 'paid',
+      fulfillment_status: null,
+      tags: 'GoKwik, PREPAID-DISCOUNT, UPI',
+      source_name: 'web',
+      payment_gateway_names: ['Gokwik UPI'],
+      customer: { first_name: 'Asha', last_name: 'Patel', email: 'paid@example.com' },
+      shipping_address: { address1: '10 Ring Rd', city: 'Surat', province: 'Gujarat', zip: '395002', country: 'India', phone: '9999999999' },
+      line_items: [{ title: 'Linen Kurta', quantity: 1, price: '1299.00' }],
+      fulfillments: [],
+    } as any);
+
+    expect(prismaStub.order.upsert.mock.calls[0][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[0][0].create.tags).toBe('GoKwik, PREPAID-DISCOUNT, UPI, #DISPATCH_THIS');
 
     prismaStub.order.findUnique.mockResolvedValueOnce(null);
     prismaStub.order.upsert.mockResolvedValueOnce({ id: 501, shipment: null });
@@ -242,7 +278,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       updated_at: after,
       currency: 'INR',
       total_price: '1299.00',
-      financial_status: 'paid',
+      financial_status: 'pending',
       fulfillment_status: null,
       tags: 'GoKwik, Prepaid',
       source_name: 'web',
@@ -252,7 +288,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       fulfillments: [],
     } as any);
 
-    expect(prismaStub.order.upsert.mock.calls[0][0].create.status).toBe('NEW');
+    expect(prismaStub.order.upsert.mock.calls[1][0].create.status).toBe('NEW');
 
     // Out-of-order Shopify webhook without #CONFIRMED arrives after manual confirmation in OMS
     prismaStub.order.findUnique.mockResolvedValueOnce({
@@ -273,7 +309,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       updated_at: after,
       currency: 'INR',
       total_price: '1299.00',
-      financial_status: 'paid',
+      financial_status: 'pending',
       fulfillment_status: null,
       tags: 'GoKwik, Prepaid',
       source_name: 'web',
@@ -283,7 +319,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       fulfillments: [],
     } as any);
 
-    const preservedWrite = prismaStub.order.upsert.mock.calls[1][0].update;
+    const preservedWrite = prismaStub.order.upsert.mock.calls[2][0].update;
     expect(preservedWrite.tags).toContain('#CONFIRMED');
     expect(preservedWrite.status).toBe('DISPATCH_PENDING');
 
@@ -308,7 +344,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       updated_at: muchLater,
       currency: 'INR',
       total_price: '1299.00',
-      financial_status: 'paid',
+      financial_status: 'pending',
       fulfillment_status: null,
       tags: 'GoKwik, Prepaid',
       source_name: 'web',
@@ -318,7 +354,7 @@ describe('Manual PREPAID Order Confirmation & #CONFIRMED Tag', () => {
       fulfillments: [],
     } as any);
 
-    const removedWrite = prismaStub.order.upsert.mock.calls[2][0].update;
+    const removedWrite = prismaStub.order.upsert.mock.calls[3][0].update;
     expect(removedWrite.tags).not.toContain('#CONFIRMED');
     expect(removedWrite.status).toBe('NEW');
   });

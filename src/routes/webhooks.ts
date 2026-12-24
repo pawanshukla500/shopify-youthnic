@@ -136,6 +136,9 @@ router.post('/shopify', async (req: Request, res: Response): Promise<void> => {
           (parentOrder as any).fulfillments = [payload];
         }
         await shopifyService.syncOrderToDb(parentOrder);
+        if (typeof orderService.clearTabCountsCache === 'function') {
+          orderService.clearTabCountsCache();
+        }
         break;
       }
 
@@ -154,6 +157,9 @@ router.post('/shopify', async (req: Request, res: Response): Promise<void> => {
             }
           }
           await shopifyService.syncOrderToDb(parentOrder);
+          if (typeof orderService.clearTabCountsCache === 'function') {
+            orderService.clearTabCountsCache();
+          }
         }
         break;
       }

@@ -141,7 +141,7 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({ success: true, tags: ['#DISPATCH_THIS'] });
     const after = new Date(config.shopify.syncStartDate.getTime() + 48 * 3600 * 1000).toISOString();
 
-    // 1. Unconfirmed Prepaid stays NEW and must NOT receive #DISPATCH_THIS
+    // 1. Unpaid pending Prepaid stays NEW and must NOT receive #DISPATCH_THIS
     prismaStub.order.findUnique.mockResolvedValueOnce(null);
     prismaStub.order.upsert.mockResolvedValueOnce({ id: 501, shipment: null });
     await shopifyService.syncOrderToDb({
@@ -152,7 +152,7 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       updated_at: after,
       currency: 'INR',
       total_price: '999.00',
-      financial_status: 'paid',
+      financial_status: 'pending',
       fulfillment_status: null,
       tags: 'Prepaid',
       source_name: 'web',
@@ -162,8 +162,35 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       fulfillments: [],
     } as any);
 
+    expect(prismaStub.order.upsert.mock.calls[0][0].create.status).toBe('NEW');
     expect(prismaStub.order.upsert.mock.calls[0][0].create.tags).toBe('Prepaid');
     expect(addTagSpy).not.toHaveBeenCalled();
+
+    // 1b. Paid Prepaid (e.g. GoKwik UPI without manual #CONFIRMED) automatically moves to DISPATCH_PENDING with #DISPATCH_THIS
+    prismaStub.order.findUnique.mockResolvedValueOnce(null);
+    prismaStub.order.upsert.mockResolvedValueOnce({ id: 504, shipment: null });
+    await shopifyService.syncOrderToDb({
+      id: 7204,
+      name: '#26YOU7204',
+      number: 7204,
+      created_at: after,
+      updated_at: after,
+      currency: 'INR',
+      total_price: '1099.00',
+      financial_status: 'paid',
+      fulfillment_status: null,
+      tags: 'GoKwik, PREPAID-DISCOUNT, UPI',
+      source_name: 'web',
+      payment_gateway_names: ['Gokwik UPI'],
+      customer: { first_name: 'Riya', last_name: 'Sen', email: 'riya@example.com' },
+      shipping_address: { address1: '1 Main', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Top', quantity: 1, price: '1099.00' }],
+      fulfillments: [],
+    } as any);
+
+    expect(prismaStub.order.upsert.mock.calls[1][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[1][0].create.tags).toBe('GoKwik, PREPAID-DISCOUNT, UPI, #DISPATCH_THIS');
+    expect(addTagSpy).toHaveBeenCalledWith('7204', ['#DISPATCH_THIS']);
 
     // 2. Approved COD (COD_CONFIRMED -> DISPATCH_PENDING) gets #DISPATCH_THIS in DB + Shopify
     prismaStub.order.findUnique.mockResolvedValueOnce(null);
@@ -186,8 +213,8 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       fulfillments: [],
     } as any);
 
-    expect(prismaStub.order.upsert.mock.calls[1][0].create.status).toBe('DISPATCH_PENDING');
-    expect(prismaStub.order.upsert.mock.calls[1][0].create.tags).toBe('COD, COD_CONFIRMED, #DISPATCH_THIS');
+    expect(prismaStub.order.upsert.mock.calls[2][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[2][0].create.tags).toBe('COD, COD_CONFIRMED, #DISPATCH_THIS');
     expect(addTagSpy).toHaveBeenCalledWith('7202', ['#DISPATCH_THIS']);
 
     // 3. Failed Shopify tag push leaves DB untagged so later sync / backfill can retry
@@ -212,8 +239,8 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
       fulfillments: [],
     } as any);
 
-    expect(prismaStub.order.upsert.mock.calls[2][0].create.status).toBe('DISPATCH_PENDING');
-    expect(prismaStub.order.upsert.mock.calls[2][0].create.tags).toBe('COD, COD_CONFIRMED');
+    expect(prismaStub.order.upsert.mock.calls[3][0].create.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[3][0].create.tags).toBe('COD, COD_CONFIRMED');
   });
 
   it('orderService.backfillDispatchThisTags tags existing Dispatch queue orders, skips ineligible/EX pushes, and avoids duplicates', async () => {
@@ -572,5 +599,170 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
     prismaStub.order.findUnique.mockResolvedValueOnce(dbTaggedOrder);
     const reconciledBatch = await orderService.backfillDispatchThisTags(10, { reconcileShopify: true });
     expect(reconciledBatch).toEqual({ scanned: 1, updated: 0, shopifySynced: 1 });
+  });
+
+  it('backfillDispatchThisTags promotes eligible NEW rows (paid Prepaid, Confirmed, COD_CONFIRMED) to DISPATCH_PENDING and enqueues OMS Guru', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({ success: true, tags: ['#DISPATCH_THIS'] });
+
+    const newPaidPrepaid = {
+      id: 801,
+      shopifyOrderId: '6200000000801',
+      shopifyOrderName: '#26YOU7801',
+      status: 'NEW',
+      paymentMethod: 'Pre-paid',
+      financialStatus: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'GoKwik, PREPAID-DISCOUNT, UPI',
+      shipment: null,
+      returns: [],
+    };
+    const newTaggedDispatchCod = {
+      id: 802,
+      shopifyOrderId: '6200000000802',
+      shopifyOrderName: '#26YOU7802',
+      status: 'NEW',
+      paymentMethod: 'COD',
+      financialStatus: 'pending',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'COD, COD_CONFIRMED, #DISPATCH_THIS',
+      shipment: null,
+      returns: [],
+    };
+    const unconfirmedCod = {
+      id: 803,
+      shopifyOrderId: '6200000000803',
+      shopifyOrderName: '#26YOU7803',
+      status: 'NEW',
+      paymentMethod: 'COD',
+      financialStatus: 'pending',
+      fulfillmentStatus: 'unfulfilled',
+      tags: 'COD, GoKwik',
+      shipment: null,
+      returns: [],
+    };
+
+    prismaStub.order.findMany.mockResolvedValueOnce([newPaidPrepaid, newTaggedDispatchCod, unconfirmedCod]);
+    prismaStub.order.findUnique
+      .mockResolvedValueOnce(newPaidPrepaid)
+      .mockResolvedValueOnce(newTaggedDispatchCod);
+
+    const promoResult = await orderService.backfillDispatchThisTags(250);
+    expect(promoResult).toEqual({ scanned: 3, updated: 2, shopifySynced: 2 });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 801 },
+      data: { tags: 'GoKwik, PREPAID-DISCOUNT, UPI, #DISPATCH_THIS', status: 'DISPATCH_PENDING' },
+    });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 802 },
+      data: { status: 'DISPATCH_PENDING' },
+    });
+    expect(prismaStub.order.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: 803 } }));
+    expect(omsguruStub.enqueue).toHaveBeenCalledWith(801, 'ready_to_dispatch');
+    expect(omsguruStub.enqueue).toHaveBeenCalledWith(802, 'ready_to_dispatch');
+    expect(addTagSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('reconcileOpenNewOrdersFromShopify catches missed COD_CONFIRMED / Confirmed / C2P / paid Prepaid updates and detects C2P/Cards as Pre-paid', async () => {
+    const orderService = (await import('../src/modules/orders/order.service')).default;
+    const shopifyService = (await import('../src/modules/shopify/shopify.service')).default;
+    const after = new Date(config.shopify.syncStartDate.getTime() + 48 * 3600 * 1000).toISOString();
+
+    const missedConfirmedCod: any = {
+      id: 7901,
+      name: '#26YOU7901',
+      number: 7901,
+      created_at: after,
+      updated_at: after,
+      financial_status: 'pending',
+      fulfillment_status: null,
+      tags: 'COD, GoKwik, WhatsApp Confirmed',
+      payment_gateway_names: ['Cash on Delivery (COD)'],
+      customer: { first_name: 'Mira', last_name: 'Jain', email: 'mira@example.com' },
+      shipping_address: { address1: '5 Ring Rd', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Kurti', quantity: 1, price: '999.00' }],
+    };
+    const c2pConvertedOrder: any = {
+      id: 7902,
+      name: '#26YOU7902',
+      number: 7902,
+      created_at: after,
+      updated_at: after,
+      financial_status: 'paid',
+      fulfillment_status: null,
+      tags: 'COD, GoKwik, C2P-Converted',
+      payment_gateway_names: ['Cash on Delivery (COD)', 'Gokwik UPI'],
+      customer: { first_name: 'Anu', last_name: 'Rao', email: 'anu@example.com' },
+      shipping_address: { address1: '6 Ring Rd', city: 'Surat', province: 'Gujarat', zip: '395002', phone: '9999999999' },
+      line_items: [{ title: 'Kurti', quantity: 1, price: '1199.00' }],
+    };
+    const unchangedUnconfirmedCod: any = {
+      id: 7903,
+      name: '#26YOU7903',
+      number: 7903,
+      created_at: after,
+      updated_at: after,
+      financial_status: 'pending',
+      fulfillment_status: null,
+      tags: 'COD, GoKwik',
+      payment_gateway_names: ['Cash on Delivery (COD)'],
+    };
+
+    vi.spyOn(shopifyService, 'fetchOpenUnfulfilledOrders').mockResolvedValueOnce([
+      missedConfirmedCod,
+      c2pConvertedOrder,
+      unchangedUnconfirmedCod,
+    ]);
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      {
+        id: 901,
+        shopifyOrderId: '7901',
+        status: 'NEW',
+        tags: 'COD, GoKwik',
+        financialStatus: 'pending',
+        fulfillmentStatus: null,
+        paymentMethod: 'COD',
+        paymentVerified: false,
+        shopifyUpdatedAt: new Date(after),
+      },
+      {
+        id: 902,
+        shopifyOrderId: '7902',
+        status: 'NEW',
+        tags: 'COD, GoKwik, C2P-Converted',
+        financialStatus: 'paid',
+        fulfillmentStatus: null,
+        paymentMethod: 'COD',
+        paymentVerified: false,
+        shopifyUpdatedAt: new Date(after),
+      },
+      {
+        id: 903,
+        shopifyOrderId: '7903',
+        status: 'NEW',
+        tags: 'COD, GoKwik',
+        financialStatus: 'pending',
+        fulfillmentStatus: null,
+        paymentMethod: 'COD',
+        paymentVerified: false,
+        shopifyUpdatedAt: new Date(after),
+      },
+    ]);
+
+    const addTagSpy = vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValue({ success: true, tags: ['#DISPATCH_THIS'] });
+    prismaStub.order.findUnique.mockResolvedValue(null);
+    prismaStub.order.upsert.mockResolvedValue({ id: 901, shipment: null });
+
+    const reconciled = await orderService.reconcileOpenNewOrdersFromShopify();
+    expect(reconciled).toEqual({ checked: 3, updated: 2 });
+    expect(omsguruStub.enqueue).toHaveBeenCalledWith(901, 'ready_to_dispatch');
+    expect(omsguruStub.enqueue).toHaveBeenCalledWith(902, 'ready_to_dispatch');
+    expect(prismaStub.order.upsert).toHaveBeenCalledTimes(2);
+    expect(prismaStub.order.upsert.mock.calls[0][0].update.status).toBe('DISPATCH_PENDING');
+    expect(prismaStub.order.upsert.mock.calls[1][0].update.paymentMethod).toBe('Pre-paid');
+    expect(prismaStub.order.upsert.mock.calls[1][0].update.status).toBe('DISPATCH_PENDING');
+    expect(addTagSpy).toHaveBeenCalledWith('7901', ['#DISPATCH_THIS']);
+    expect(addTagSpy).toHaveBeenCalledWith('7902', ['#DISPATCH_THIS']);
   });
 });

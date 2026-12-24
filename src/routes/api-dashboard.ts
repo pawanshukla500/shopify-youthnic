@@ -291,9 +291,9 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         id: 'unconfirmed_prepaid_intake',
         priority: 'high',
         category: 'Order Confirmation',
-        title: `${unconfirmedPrepaidIntake.length} prepaid order${unconfirmedPrepaidIntake.length > 1 ? 's' : ''} awaiting manual #CONFIRMED tag`,
-        description: 'Confirm prepaid orders manually to add #CONFIRMED on Shopify and move them to Ready to Dispatch.',
-        actionText: 'Confirm Prepaid Orders',
+        title: `${unconfirmedPrepaidIntake.length} prepaid order${unconfirmedPrepaidIntake.length > 1 ? 's' : ''} awaiting payment verification`,
+        description: 'Paid online orders move to Ready to Dispatch automatically; verify or manually confirm pending checkouts to move them to Dispatch.',
+        actionText: 'Review Pending Prepaid',
         filterParam: 'tab=new',
       });
     }

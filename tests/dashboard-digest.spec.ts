@@ -22,7 +22,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
     expect(dashboardPeriodRange('all', utcEveningIstNextMorning)).toEqual({});
   });
 
-  it('counts only unshipped #CONFIRMED prepaid and confirmed COD orders in the dispatch queue', () => {
+  it('counts unshipped paid/confirmed prepaid and confirmed COD orders in dispatch while holding unpaid prepaid in new', () => {
     const orders = [
       {
         status: 'DELIVERED',
@@ -37,7 +37,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
         status: 'NEW',
         paymentMethod: 'PREPAID',
         paymentGateway: 'gokwik',
-        financialStatus: 'paid',
+        financialStatus: 'pending',
         tags: 'prepaid',
         shipment: null,
         returns: [],
@@ -47,7 +47,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
         paymentMethod: 'PREPAID',
         paymentGateway: 'gokwik',
         financialStatus: 'paid',
-        tags: '#CONFIRMED',
+        tags: 'GoKwik, PREPAID-DISCOUNT, UPI',
         shipment: null,
         returns: [],
       },
@@ -68,6 +68,7 @@ describe('Dashboard Digest IST Period Ranges & Queue Accuracy', () => {
     ).length;
 
     expect(classifyOrderTab(orders[1])).toBe('new');
+    expect(classifyOrderTab(orders[2])).toBe('dispatch');
     expect(readyToDispatch).toBe(2);
     expect(prepaidPendingDispatchCount).toBe(1);
   });

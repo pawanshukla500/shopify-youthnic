@@ -19,6 +19,7 @@ import {
   isHighRtoCancel,
   mapShopifyShipmentStatus,
   orderStatusFromLiveTracking,
+  orderTagTokens,
   trackingLabelFromShopify,
 } from '../orders/order-tabs';
 import { OMS_OWNED_ORDER_STATUSES } from '../orders/order-lifecycle';
@@ -2579,7 +2580,7 @@ class ShopifyService {
   /**
    * Determine exact internal OrderStatus from Shopify webhook payload.
    */
-  calculateOrderStatus(order: ShopifyOrderWebhook): OrderStatus {
+  calculateOrderStatus(order: ShopifyOrderWebhook, options?: { paymentVerified?: boolean }): OrderStatus {
     const fulfillments = ((order as any).fulfillments || []).filter((f: any) => f.status !== 'cancelled');
     const withShipmentStatus = (wanted: string[]) =>
       fulfillments.find((f: any) => wanted.includes((f.shipment_status || '').toLowerCase()));
@@ -2597,6 +2598,7 @@ class ShopifyService {
       tags: order.tags,
       paymentMethod,
       financialStatus: order.financial_status,
+      paymentVerified: options?.paymentVerified,
     };
     const labelOnly =
       order.fulfillment_status === 'fulfilled' ||
@@ -2899,8 +2901,13 @@ class ShopifyService {
     }
 
     // Derive status, RTO risk, and dispatch SLA from mergedTags so they stay in sync.
-    const tagInput = { tags: mergedTags, paymentMethod, financialStatus: order.financial_status };
-    let status = this.calculateOrderStatus({ ...order, tags: mergedTags ?? order.tags });
+    const tagInput = {
+      tags: mergedTags,
+      paymentMethod,
+      financialStatus: order.financial_status,
+      paymentVerified,
+    };
+    let status = this.calculateOrderStatus({ ...order, tags: mergedTags ?? order.tags }, { paymentVerified });
     const isCodBlocked = isHighRtoCancel(tagInput);
     const codConfirmed = isCodConfirmed(tagInput);
 
@@ -3483,20 +3490,41 @@ class ShopifyService {
     ) {
       return 'EXCHANGE';
     }
-    const tags = (order.tags || '').toLowerCase();
-    const isPrepaidTag = tags.includes('prepaid') || tags.includes('upi') || tags.includes('phonepe') || tags.includes('gokwik');
-    const isCodTag = tags.includes('cod') && !tags.includes('prepaid');
+    const tokens = orderTagTokens(order.tags);
+    const fin = (order.financial_status || '').toLowerCase();
+    const hasC2P = tokens.includes('c2p_converted') || tokens.includes('c2p_prepaid_order');
+    const hasExplicitPrepaidTag =
+      hasC2P ||
+      tokens.includes('prepaid') ||
+      tokens.includes('prepaid_discount') ||
+      tokens.includes('upi') ||
+      tokens.includes('phonepe') ||
+      tokens.includes('cards') ||
+      tokens.includes('card');
+    const isCodTag = tokens.includes('cod') && !hasExplicitPrepaidTag;
 
     const gateways = ((order as any).payment_gateway_names || []).map((g: string) => g.toLowerCase());
     const isCodGateway = gateways.some((g: string) => g.includes('cod') || g.includes('cash'));
+    const isOnlineGateway = gateways.some(
+      (g: string) =>
+        g.includes('upi') ||
+        g.includes('phonepe') ||
+        g.includes('razorpay') ||
+        g.includes('easebuzz') ||
+        g.includes('card') ||
+        ((g.includes('gokwik') || g.includes('kwik')) && !g.includes('cod'))
+    );
 
+    if (hasC2P || (fin === 'paid' && (hasExplicitPrepaidTag || isOnlineGateway || !isCodGateway))) {
+      return 'Pre-paid';
+    }
     if (isCodGateway || isCodTag) {
       return 'COD';
     }
-    if (isPrepaidTag || order.financial_status === 'paid') {
+    if (hasExplicitPrepaidTag || isOnlineGateway || tokens.includes('gokwik') || fin === 'paid') {
       return 'Pre-paid';
     }
-    if (order.financial_status === 'pending') {
+    if (fin === 'pending') {
       return 'COD';
     }
     return 'COD'; // default for Indian market

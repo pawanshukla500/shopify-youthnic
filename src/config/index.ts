@@ -327,7 +327,7 @@ export const config = {
 
   // Cron schedules
   cron: {
-    orderSync: optional('CRON_ORDER_SYNC', '0 * * * *'),
+    orderSync: optional('CRON_ORDER_SYNC', '*/5 * * * *'),
     trackingSync: optional('CRON_TRACKING_SYNC', '*/30 * * * *'),
     retryFailed: optional('CRON_RETRY_FAILED', '0 * * * *'),
     // Backfill POD / signature / QC / sorter images into Firebase Storage.

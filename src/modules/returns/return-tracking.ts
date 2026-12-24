@@ -2,6 +2,7 @@ import prisma from '../../database/prisma';
 import notificationEngine from '../notifications/notification.service';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
+import { isExchangeReplacement, parseParentOrderRefFromExchange } from '../accounts/accounts-helpers';
 
 /**
  * Reverse AWBs are tracked with the same Delhivery scans as forward shipments.
@@ -30,25 +31,29 @@ const RANK: Record<string, number> = {
 
 /** Keeps the parent exchange return's exchangeForwardAwb in sync when a -EX-FWD replacement order gets a new AWB. */
 export async function syncExchangeForwardAwbForReplacement(
-  order: { shopifyOrderId?: string | null; paymentMethod?: string | null },
+  order: { shopifyOrderId?: string | null; shopifyOrderName?: string | null; paymentMethod?: string | null; tags?: string | null },
   waybillNumber?: string | null
 ): Promise<void> {
   const awb = (waybillNumber || '').trim();
   if (!awb || typeof prisma.return?.findFirst !== 'function' || typeof prisma.return?.update !== 'function') return;
-  const isReplacement = order.paymentMethod === 'EXCHANGE' || /^EX-FWD-/.test(order.shopifyOrderId || '');
-  if (!isReplacement || !order.shopifyOrderId?.startsWith('EX-FWD-')) return;
-  const parentShopifyOrderId = order.shopifyOrderId.slice('EX-FWD-'.length);
-  if (!parentShopifyOrderId) return;
+  if (!isExchangeReplacement(order)) return;
+
+  const { parentShopifyOrderId, parentOrderNames } = parseParentOrderRefFromExchange(order);
+  const orderFilters: any[] = [];
+  if (parentShopifyOrderId) orderFilters.push({ shopifyOrderId: parentShopifyOrderId });
+  if (parentOrderNames.length > 0) orderFilters.push({ shopifyOrderName: { in: parentOrderNames } });
+  if (orderFilters.length === 0) return;
+
   const ret = await prisma.return.findFirst({
     where: {
       isExchange: true,
       returnStatus: { not: 'CANCELLED' },
-      order: { shopifyOrderId: parentShopifyOrderId },
+      order: orderFilters.length === 1 ? orderFilters[0] : { OR: orderFilters },
     },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, exchangeForwardAwb: true },
+    select: { id: true, exchangeForwardAwb: true, exchangeForwardStatus: true },
   });
-  if (ret && ret.exchangeForwardAwb !== awb) {
+  if (ret && (ret.exchangeForwardAwb !== awb || ret.exchangeForwardStatus !== 'DISPATCHED')) {
     await prisma.return.update({
       where: { id: ret.id },
       data: { exchangeForwardAwb: awb, exchangeForwardStatus: 'DISPATCHED' },
@@ -363,6 +368,25 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
       await notificationEngine.notifyReturnReceived(record.order);
     } catch (err: any) {
       logger.warn('Return-received notification failed', { waybill, error: err.message });
+    }
+  }
+
+  // Once the reverse pickup is done, provision the ₹0 <OrderID>-EX-FWD order
+  // in Shopify & OMS Dispatch tab if it is still awaiting pickup.
+  const effectiveReturnStatus = (advance && next ? next : record.returnStatus || '').toUpperCase();
+  const pickupDone =
+    Boolean(record.pickedUpAt) ||
+    ['PICKED_UP', 'IN_TRANSIT', 'RECEIVED', 'QC_PENDING', 'QC_APPROVED'].includes(effectiveReturnStatus);
+  if (record.isExchange && record.exchangeForwardStatus === 'PENDING' && pickupDone) {
+    try {
+      const { default: returnService } = await import('./return.service');
+      await returnService.provisionExchangeForwardOrder(record.id, { requirePickupDone: true });
+    } catch (err: any) {
+      logger.warn('Failed to provision exchange forward order after reverse carrier scan', {
+        returnId: record.id,
+        waybill,
+        error: err?.message,
+      });
     }
   }
 

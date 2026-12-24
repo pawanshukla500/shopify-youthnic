@@ -289,6 +289,7 @@ export function isPrepaidOrder(order: OrderTabSnapshot): boolean {
   const method = (order.paymentMethod || '').toLowerCase();
   if (method === 'cod' || method.includes('cash')) return false;
   if (
+    method === 'exchange' ||
     method.includes('pre-paid') ||
     method.includes('prepaid') ||
     method === 'upi' ||
@@ -298,6 +299,7 @@ export function isPrepaidOrder(order: OrderTabSnapshot): boolean {
   }
 
   const tokens = orderTagTokens(order.tags);
+  if (tokens.includes('exchange_forward')) return true;
   const gateway = (order.paymentGateway || '').toLowerCase();
   if ((order.financialStatus || '').toLowerCase() === 'paid') return true;
   if (gateway.includes('phonepe') || gateway.includes('razorpay') || gateway.includes('easebuzz')) {

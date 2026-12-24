@@ -426,6 +426,16 @@ class ReturnScanService {
                   where: { returnId: ret.id },
                   data: { qcStatus: 'APPROVED' },
                 });
+
+                if (isExchange && ret.exchangeForwardStatus === 'PENDING') {
+                  const { default: returnService } = await import('./return.service');
+                  await returnService.provisionExchangeForwardOrder(ret.id, { requirePickupDone: true }).catch((err) =>
+                    logger.warn('Failed to provision exchange forward order on warehouse return scan sync', {
+                      returnId: ret.id,
+                      error: err?.message,
+                    })
+                  );
+                }
               }
             }
           } else if (scan.return_type === 'Customer Return') {

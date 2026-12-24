@@ -234,68 +234,31 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
             },
           });
 
-          // If ON_PICKUP exchange dispatch is pending, trigger forward replacement with atomic claim lock
+          // Once reverse pickup is done (PICKED_UP / IN_TRANSIT / DELIVERED), provision the
+          // ₹0 <OrderID>-EX-FWD order in Shopify and put it in the Ready to Dispatch tab.
           if (
             returnRecord.isExchange &&
-            returnRecord.exchangeDispatchMode === 'ON_PICKUP' &&
             returnRecord.exchangeForwardStatus === 'PENDING' &&
-            (mapped.shipmentStatus === 'PICKED_UP' || mapped.shipmentStatus === 'IN_TRANSIT')
+            ['PICKED_UP', 'IN_TRANSIT', 'DELIVERED'].includes(mapped.shipmentStatus)
           ) {
-            const claimDispatch = await prisma.return.updateMany({
-              where: {
-                id: returnRecord.id,
-                exchangeForwardStatus: 'PENDING',
-              },
-              data: {
-                exchangeForwardStatus: 'DISPATCHING',
-              },
-            });
-
-            if (claimDispatch.count > 0) {
-              try {
-                const order = returnRecord.order;
-                const fwdRes = await velocityService.createExchangeForwardShipment({
-                  order,
-                  exchangeItem: {
-                    name: returnRecord.exchangeTitle || 'Replacement Size',
-                    sku: returnRecord.exchangeSku || 'EXCH-SKU',
-                    units: 1,
-                    selling_price: Math.max(1, Math.round(order.totalAmount || 0)),
-                  },
-                  customOrderId: `${order.shopifyOrderName.replace('#', '')}-EX-FWD`,
-                });
-
-                await prisma.return.update({
-                  where: { id: returnRecord.id },
-                  data: {
-                    exchangeForwardAwb: fwdRes.awbCode,
-                    exchangeForwardShipmentId: fwdRes.shipmentId,
-                    exchangeForwardStatus: 'DISPATCHED',
-                    exchangeLabelUrl: fwdRes.labelUrl,
-                  },
-                });
-
-                await shopifyService.fulfillOrderOnShopify(
-                  order.shopifyOrderId,
-                  fwdRes.awbCode,
-                  'Velocity'
-                );
-
-                logger.info('Auto-dispatched exchange forward replacement on reverse pickup', {
-                  orderId: order.id,
+            try {
+              const { default: returnService } = await import('../modules/returns/return.service');
+              const provisioned = await returnService.provisionExchangeForwardOrder(returnRecord.id, {
+                requirePickupDone: true,
+              });
+              if (provisioned.created) {
+                logger.info('Provisioned ₹0 Shopify exchange forward order into Dispatch tab after reverse pickup', {
+                  orderId: returnRecord.orderId,
                   returnId: returnRecord.id,
-                  forwardAwb: fwdRes.awbCode,
+                  exchangeOrderName: provisioned.exchangeOrderName,
+                  shopifyOrderId: provisioned.shopifyOrderId,
                 });
-              } catch (autoErr: any) {
-                logger.error('Failed to auto-dispatch forward exchange on reverse pickup', {
-                  returnId: returnRecord.id,
-                  error: autoErr.message,
-                });
-                await prisma.return.update({
-                  where: { id: returnRecord.id },
-                  data: { exchangeForwardStatus: 'PENDING' },
-                }).catch(() => {});
               }
+            } catch (autoErr: any) {
+              logger.error('Failed to provision exchange forward order after reverse pickup webhook', {
+                returnId: returnRecord.id,
+                error: autoErr.message,
+              });
             }
           }
         }

@@ -8,6 +8,7 @@ export const ORDER_SECTIONS = [
   { key: 'payments', label: 'Payments' },
   { key: 'returns', label: 'Returns' },
   { key: 'details', label: 'Details' },
+  { key: 'packing-video', label: 'Packing Video' },
 ] as const
 export type OrderSection = typeof ORDER_SECTIONS[number]['key']
 

@@ -345,6 +345,15 @@ export const config = {
     codRefundDigest: optional('CRON_COD_REFUND_DIGEST', '0 10 * * *'),
     // Velocity direct financial & remittance sync (COD remittances, bank UTRs, and freight charges)
     velocityFinancialSync: optional('CRON_VELOCITY_FINANCIAL_SYNC', '15 */2 * * *'),
+    // Packing Video (VMS) recent recording sync
+    vmsVideoSync: optional('CRON_VMS_VIDEO_SYNC', '*/15 * * * *'),
+  },
+
+  // Video Management System (VMS) Packing Video API
+  vms: {
+    apiKey: optional('VMS_API_KEY', ''),
+    endpointUrl: optional('VMS_API_ENDPOINT_URL', 'https://vms.youthnic.shop/api/v1').replace(/\/+$/, ''),
+    enabled: optional('VMS_ENABLED', 'true') === 'true',
   },
 
   // Customer return portal (/r/:token). Without RETURN_PORTAL_SECRET no links

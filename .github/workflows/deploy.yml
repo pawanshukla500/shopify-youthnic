@@ -144,6 +144,8 @@ jobs:
           GMAIL_SETTLEMENT_QUERY: ${{ vars.GMAIL_SETTLEMENT_QUERY || 'from:info@easebuzz.com "Settlement Report" has:attachment' }}
           CRON_GMAIL_SETTLEMENT_SYNC: ${{ vars.CRON_GMAIL_SETTLEMENT_SYNC || '30 12,16,23 * * *' }}
           GMAIL_SETTLEMENT_ENABLED: ${{ vars.GMAIL_SETTLEMENT_ENABLED || 'true' }}
+          VMS_API_KEY: ${{ secrets.VMS_API_KEY }}
+          VMS_API_ENDPOINT_URL: ${{ secrets.VMS_API_ENDPOINT_URL || vars.VMS_API_ENDPOINT_URL || 'https://vms.youthnic.shop/api/v1' }}
         run: |
           cat <<EOF > /tmp/hostinger.env
           NODE_ENV=production
@@ -209,6 +211,8 @@ jobs:
           GMAIL_SETTLEMENT_QUERY=${GMAIL_SETTLEMENT_QUERY}
           CRON_GMAIL_SETTLEMENT_SYNC=${CRON_GMAIL_SETTLEMENT_SYNC}
           GMAIL_SETTLEMENT_ENABLED=${GMAIL_SETTLEMENT_ENABLED}
+          VMS_API_KEY=${VMS_API_KEY}
+          VMS_API_ENDPOINT_URL=${VMS_API_ENDPOINT_URL}
           EOF
 
           if [ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then

@@ -199,7 +199,7 @@ class ReturnService {
     const carrierName = (params.carrier || (order.shipment && isVelocityCourier(order.shipment.courier, order.shipment.labelUrl, order.shipment.waybillNumber) ? 'Velocity' : 'Delhivery')).trim();
     let isVel = isVelocityCourier(carrierName, null, undefined) || /velocity/i.test(carrierName);
     const forwardWaybill = order.shipment?.waybillNumber || null;
-    const dispatchMode = params.dispatchMode || 'IMMEDIATE';
+    const dispatchMode = params.dispatchMode || 'ON_PICKUP';
 
     // 1. Manifest Reverse Pickup (Leg 1)
     let finalReturnWaybill: string = '';
@@ -324,7 +324,9 @@ class ReturnService {
       }
     }
 
-    // 3. Register Return & Exchange on Shopify
+    // 3. Register Return & Exchange on Shopify (parent order gets return + tags/note;
+    // replacement item itself lives on companion <OrderID>-EX-FWD Shopify order).
+    const exchangeOrderName = `${order.shopifyOrderName.replace(/^#+/, '')}-EX-FWD`;
     let shopifyTriggered = false;
     let shopifyReturnId: string | null = null;
     try {
@@ -336,6 +338,8 @@ class ReturnService {
         exchangeItems: [{ variantId: params.exchangeVariantId, quantity: returnQty }],
         exchangeTitle: params.exchangeTitle,
         forwardTrackingNumber: exchangeForwardAwb,
+        forwardOrderName: dispatchMode === 'IMMEDIATE' ? exchangeOrderName : undefined,
+        useCompanionOrder: true,
       });
       shopifyTriggered = shopifyRes.success;
       shopifyReturnId = shopifyRes.shopifyReturnId || null;
@@ -389,97 +393,33 @@ class ReturnService {
       data: { status: 'EXCHANGE_REQUESTED' },
     });
 
-    // 5. Create companion forward replacement order in OMS so it appears under "Ready to Ship"
+    // 5. Companion <OrderID>-EX-FWD order in Shopify + Ready to Dispatch tab:
+    // ONLY created immediately in IMMEDIATE mode. Default ON_PICKUP mode waits
+    // until original return pickup is actually completed before creating the order
+    // in Shopify and putting it in the Dispatch tab.
     let exchangeOrder: any = null;
-    try {
-      const exchangeOrderName = `${order.shopifyOrderName.replace('#', '')}-EX-FWD`;
-      const existingFwd = await prisma.order.findFirst({
-        where: {
-          OR: [
-            { shopifyOrderName: exchangeOrderName },
-            { shopifyOrderName: `#${exchangeOrderName}` },
-            { shopifyOrderId: `EX-FWD-${order.shopifyOrderId}` },
-          ],
-        },
-      });
-
-      if (!existingFwd) {
-        const now = new Date();
-        const existingShipment = exchangeForwardAwb
-          ? await prisma.shipment.findUnique({ where: { waybillNumber: exchangeForwardAwb } })
-          : null;
-
-        exchangeOrder = await prisma.order.create({
-          data: {
-            shopifyOrderId: `EX-FWD-${order.shopifyOrderId}`,
-            shopifyOrderName: exchangeOrderName,
-            shopifyOrderNumber: order.shopifyOrderNumber * 100 + 1,
-            customerName: order.customerName,
-            customerPhone: order.customerPhone,
-            customerEmail: order.customerEmail,
-            customerAddress: order.customerAddress,
-            customerCity: order.customerCity,
-            customerState: order.customerState,
-            customerPincode: order.customerPincode,
-            customerCountry: order.customerCountry,
-            totalAmount: 0,
-            totalShipping: 0,
-            totalDiscounts: 0,
-            totalTax: 0,
-            currency: order.currency || 'INR',
-            paymentMethod: 'EXCHANGE',
-            financialStatus: 'paid',
-            fulfillmentStatus: exchangeForwardAwb ? 'fulfilled' : 'unfulfilled',
-            status: exchangeForwardAwb ? 'DISPATCHED' : 'DISPATCH_PENDING',
-            tags: `EXCHANGE_FORWARD,REPLACEMENT,Parent:${order.shopifyOrderName},Size:${params.exchangeTitle || 'Replacement'},${exchangeForwardAwb ? `${isVel ? 'Velocity' : carrierName}-AWB:${exchangeForwardAwb},ReadyToShip` : 'NeedsDispatch,#DISPATCH_THIS'}`,
-            shopifyNote: `Replacement size exchange forward order for parent ${order.shopifyOrderName}. Replacement: ${params.exchangeTitle || 'New Size'} (${params.exchangeSku || returnItem.sku}). Forward AWB: ${exchangeForwardAwb || 'Pending'}.`,
-            salesChannel: 'Exchange Desk',
-            sourceName: 'oms_exchange',
-            shopifyCreatedAt: now,
-            shopifyUpdatedAt: now,
-            items: {
-              create: [
-                {
-                  title: returnItem ? returnItem.title : 'Replacement Item',
-                  variantTitle: params.exchangeTitle || returnItem?.variantTitle || 'Replacement Size',
-                  sku: params.exchangeSku || returnItem?.sku || `SKU-${returnItem.id}`,
-                  quantity: returnQty,
-                  price: 0,
-                  returnable: true,
-                },
-              ],
-            },
-            ...(exchangeForwardAwb && !existingShipment ? {
-              shipment: {
-                create: {
-                  courier: isVel ? 'Velocity' : carrierName,
-                  waybillNumber: exchangeForwardAwb,
-                  labelUrl: exchangeLabelUrl || null,
-                  status: 'CREATED',
-                  paymentMode: 'Pre-paid',
-                  declaredValue: Math.round(returnItem?.price || 0),
-                  manifestedByOms: true,
-                  omsManifestedAt: now,
-                },
-              },
-            } : {}),
-          },
+    if (dispatchMode === 'IMMEDIATE') {
+      try {
+        const provisioned = await this.provisionExchangeForwardOrder(returnRecord.id, {
+          requirePickupDone: false,
+          fulfillmentTrackingNumber: exchangeForwardAwb || null,
+          fulfillmentShipmentId: exchangeForwardShipmentId || null,
+          fulfillmentLabelUrl: exchangeLabelUrl || null,
+          fulfillmentCarrier: isVel ? 'Velocity' : carrierName,
         });
-
-        if (existingShipment && exchangeOrder) {
-          await prisma.shipment.update({
-            where: { id: existingShipment.id },
-            data: { orderId: exchangeOrder.id },
-          });
+        if (provisioned.created) {
+          exchangeOrder = {
+            id: provisioned.exchangeOrderId || null,
+            shopifyOrderName: provisioned.exchangeOrderName || exchangeOrderName,
+          };
         }
-      } else {
-        exchangeOrder = existingFwd;
+      } catch (orderCreateErr: any) {
+        logger.warn('Failed to create exchange forward order in Shopify/OMS on immediate dispatch', {
+          orderId: order.id,
+          returnId: returnRecord.id,
+          error: orderCreateErr.message,
+        });
       }
-    } catch (orderCreateErr: any) {
-      logger.warn('Failed to create exchange forward order row', {
-        orderId: order.id,
-        error: orderCreateErr.message,
-      });
     }
 
     // Notify customer
@@ -515,6 +455,320 @@ class ReturnService {
       carrier: returnRecord.carrier || 'Velocity',
       dispatchMode,
     };
+  }
+
+  /**
+   * Provision the zero-value `<OrderID>-EX-FWD` replacement order in BOTH Shopify
+   * and the OMS Ready to Dispatch (`DISPATCH_PENDING`) queue once original return pickup is done.
+   */
+  async provisionExchangeForwardOrder(
+    returnId: number,
+    options?: {
+      requirePickupDone?: boolean;
+      fulfillmentTrackingNumber?: string | null;
+      fulfillmentShipmentId?: string | null;
+      fulfillmentLabelUrl?: string | null;
+      fulfillmentCarrier?: string | null;
+    }
+  ): Promise<{
+    created: boolean;
+    reason?: string;
+    exchangeOrderId?: number | null;
+    exchangeOrderName?: string | null;
+    shopifyOrderId?: string | null;
+    alreadyExisted?: boolean;
+  }> {
+    const ret = await prisma.return.findUnique({
+      where: { id: returnId },
+      include: {
+        order: { include: { items: true, shipment: true } },
+        items: { include: { orderItem: true } },
+      },
+    });
+    if (!ret || !ret.isExchange || !ret.order) {
+      return { created: false, reason: 'Return is not a valid exchange record' };
+    }
+    if (ret.returnStatus === 'CANCELLED' || ret.returnStatus === 'QC_REJECTED') {
+      return { created: false, reason: `Return status is ${ret.returnStatus}` };
+    }
+
+    const pickupDone =
+      Boolean(ret.pickedUpAt) ||
+      ['PICKED_UP', 'IN_TRANSIT', 'RECEIVED', 'QC_PENDING', 'QC_APPROVED'].includes((ret.returnStatus || '').toUpperCase());
+    if (options?.requirePickupDone !== false && !pickupDone) {
+      return { created: false, reason: 'Awaiting original return pickup before creating -EX-FWD order' };
+    }
+
+    let claimedLock = false;
+    if (!options?.fulfillmentTrackingNumber && ret.exchangeForwardStatus === 'PENDING') {
+      const claim = await prisma.return.updateMany({
+        where: { id: returnId, exchangeForwardStatus: 'PENDING' },
+        data: { exchangeForwardStatus: 'PROVISIONING' },
+      });
+      if (!claim.count) {
+        return { created: false, reason: 'Provisioning already claimed or completed' };
+      }
+      claimedLock = true;
+    }
+
+    try {
+      const order = ret.order;
+      const parentBare = order.shopifyOrderName.replace(/^#+/, '').trim();
+      const exchangeOrderName = `${parentBare}-EX-FWD`;
+      const returnItem = ret.items?.[0]?.orderItem || order.items?.[0];
+      const returnQty = Math.max(1, ret.items?.[0]?.quantity || 1);
+      const carrierName = options?.fulfillmentCarrier || ret.carrier || 'Velocity';
+      const fwdAwb = options?.fulfillmentTrackingNumber || ret.exchangeForwardAwb || null;
+      const fwdShipmentId = options?.fulfillmentShipmentId || ret.exchangeForwardShipmentId || null;
+      const fwdLabelUrl = options?.fulfillmentLabelUrl || ret.exchangeLabelUrl || null;
+      const sizeOrVariant = ret.exchangeTitle || returnItem?.variantTitle || 'Replacement Size';
+      const itemTitle =
+        ret.exchangeType === 'SKU'
+          ? (ret.exchangeTitle || ret.exchangeSku || returnItem?.title || 'Replacement Item')
+          : (returnItem?.title || 'Replacement Item');
+      const itemSku = ret.exchangeSku || returnItem?.sku || (returnItem?.id ? `SKU-${returnItem.id}` : 'EXCH-SKU');
+
+      const baseTags = [
+        'EXCHANGE_FORWARD',
+        'REPLACEMENT',
+        `Parent:${parentBare}`,
+        `Size:${sizeOrVariant}`,
+        '#CONFIRMED',
+        ...(fwdAwb ? [`${carrierName}-AWB:${fwdAwb}`, 'ReadyToShip'] : ['#DISPATCH_THIS']),
+      ];
+      const noteText = `Zero-value replacement exchange forward order for parent ${order.shopifyOrderName}. Replacement: ${sizeOrVariant} (${itemSku}). Reverse AWB: ${ret.returnWaybillNumber || 'N/A'}. Forward AWB: ${fwdAwb || 'Ready in Dispatch tab'}.`;
+
+      const shopifyFwd = await shopifyService.createExchangeForwardOrderOnShopify({
+        parentShopifyOrderId: order.shopifyOrderId,
+        parentOrderName: order.shopifyOrderName,
+        exchangeOrderName,
+        exchangeItem: {
+          variantId: ret.exchangeVariantId,
+          sku: itemSku,
+          title: itemTitle,
+          variantTitle: sizeOrVariant,
+          quantity: returnQty,
+        },
+        tags: baseTags,
+        note: noteText,
+        forwardTrackingNumber: fwdAwb,
+        carrier: carrierName,
+        customerFallback: {
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          customerEmail: order.customerEmail,
+          customerAddress: order.customerAddress,
+          customerCity: order.customerCity,
+          customerState: order.customerState,
+          customerPincode: order.customerPincode,
+          customerCountry: order.customerCountry,
+          currency: order.currency,
+        },
+      });
+
+      const resolvedShopifyId = shopifyFwd.shopifyOrderId;
+      const resolvedOrderName = shopifyFwd.shopifyOrderName || exchangeOrderName;
+      const now = new Date();
+      const rawVar = (ret.exchangeVariantId || '').replace(/^gid:\/\/shopify\/ProductVariant\//, '').trim();
+      const numericVariantId = /^\d+$/.test(rawVar) ? rawVar : null;
+
+      const existingFwd = await prisma.order.findFirst({
+        where: {
+          OR: [
+            { shopifyOrderId: resolvedShopifyId },
+            { shopifyOrderName: resolvedOrderName },
+            { shopifyOrderName: exchangeOrderName },
+            { shopifyOrderName: `#${exchangeOrderName}` },
+            { shopifyOrderId: `EX-FWD-${order.shopifyOrderId}` },
+          ],
+        },
+      });
+
+      const existingShipment = fwdAwb
+        ? await prisma.shipment.findUnique({ where: { waybillNumber: fwdAwb } })
+        : null;
+
+      let exchangeOrder: any;
+      if (existingFwd) {
+        exchangeOrder = await prisma.order.update({
+          where: { id: existingFwd.id },
+          data: {
+            shopifyOrderId: resolvedShopifyId,
+            shopifyOrderName: resolvedOrderName,
+            totalAmount: 0,
+            totalShipping: 0,
+            totalDiscounts: 0,
+            totalTax: 0,
+            paymentMethod: 'EXCHANGE',
+            paymentGateway: 'exchange_replacement',
+            paymentVerified: true,
+            paymentVerifiedAt: existingFwd.paymentVerifiedAt || now,
+            paymentVerificationSource: existingFwd.paymentVerificationSource || 'exchange_zero_order',
+            financialStatus: 'paid',
+            fulfillmentStatus: fwdAwb ? 'fulfilled' : 'unfulfilled',
+            status: fwdAwb ? 'DISPATCHED' : 'DISPATCH_PENDING',
+            tags: baseTags.join(', '),
+            shopifyNote: noteText,
+          },
+        });
+      } else {
+        exchangeOrder = await prisma.order.create({
+          data: {
+            shopifyOrderId: resolvedShopifyId,
+            shopifyOrderName: resolvedOrderName,
+            shopifyOrderNumber: order.shopifyOrderNumber * 100 + 1,
+            customerName: order.customerName,
+            customerPhone: order.customerPhone,
+            customerEmail: order.customerEmail,
+            customerAddress: order.customerAddress,
+            customerCity: order.customerCity,
+            customerState: order.customerState,
+            customerPincode: order.customerPincode,
+            customerCountry: order.customerCountry,
+            totalAmount: 0,
+            totalShipping: 0,
+            totalDiscounts: 0,
+            totalTax: 0,
+            currency: order.currency || 'INR',
+            paymentMethod: 'EXCHANGE',
+            paymentGateway: 'exchange_replacement',
+            paymentVerified: true,
+            paymentVerifiedAt: now,
+            paymentVerificationSource: 'exchange_zero_order',
+            financialStatus: 'paid',
+            fulfillmentStatus: fwdAwb ? 'fulfilled' : 'unfulfilled',
+            status: fwdAwb ? 'DISPATCHED' : 'DISPATCH_PENDING',
+            dispatchedAt: fwdAwb ? now : null,
+            tags: baseTags.join(', '),
+            shopifyNote: noteText,
+            salesChannel: 'Shopify Exchange',
+            sourceName: 'shopify_exchange',
+            shopifyCreatedAt: shopifyFwd.shopifyCreatedAt ? new Date(shopifyFwd.shopifyCreatedAt) : now,
+            shopifyUpdatedAt: now,
+            items: {
+              create: [
+                {
+                  shopifyVariantId: numericVariantId,
+                  title: itemTitle,
+                  variantTitle: sizeOrVariant,
+                  sku: itemSku,
+                  quantity: returnQty,
+                  price: 0,
+                  returnable: true,
+                },
+              ],
+            },
+            ...(fwdAwb && !existingShipment
+              ? {
+                  shipment: {
+                    create: {
+                      courier: carrierName,
+                      waybillNumber: fwdAwb,
+                      labelUrl: fwdLabelUrl,
+                      status: 'CREATED',
+                      paymentMode: 'Pre-paid',
+                      declaredValue: Math.round(returnItem?.price || 0),
+                      manifestedByOms: true,
+                      omsManifestedAt: now,
+                    },
+                  },
+                }
+              : {}),
+          },
+        });
+      }
+
+      if (existingShipment && exchangeOrder && existingShipment.orderId !== exchangeOrder.id) {
+        await prisma.shipment.update({
+          where: { id: existingShipment.id },
+          data: { orderId: exchangeOrder.id },
+        });
+      }
+
+      await prisma.return.update({
+        where: { id: ret.id },
+        data: {
+          exchangeForwardStatus: fwdAwb ? 'DISPATCHED' : 'READY_FOR_DISPATCH',
+          ...(fwdAwb ? { exchangeForwardAwb: fwdAwb } : {}),
+          ...(fwdShipmentId ? { exchangeForwardShipmentId: fwdShipmentId } : {}),
+          ...(fwdLabelUrl ? { exchangeLabelUrl: fwdLabelUrl } : {}),
+        },
+      });
+
+      if (typeof shopifyService.addOrderTags === 'function') {
+        await shopifyService
+          .addOrderTags(order.shopifyOrderId, [`Exchange-Forward-Order:${resolvedOrderName}`])
+          .catch(() => {});
+      }
+
+      const orderServiceModule = await import('../orders/order.service').catch(() => null);
+      if (typeof orderServiceModule?.default?.clearTabCountsCache === 'function') {
+        orderServiceModule.default.clearTabCountsCache();
+      }
+
+      await prisma.syncLog.create({
+        data: {
+          orderId: order.id,
+          syncType: 'RETURN_CREATE',
+          status: 'SUCCESS',
+          message: `Exchange forward order ${resolvedOrderName} (Shopify #${resolvedShopifyId}, ₹0) ${fwdAwb ? `dispatched (${fwdAwb})` : 'placed in Dispatch tab'}.`,
+        },
+      }).catch(() => {});
+
+      return {
+        created: true,
+        exchangeOrderId: exchangeOrder.id,
+        exchangeOrderName: resolvedOrderName,
+        shopifyOrderId: resolvedShopifyId,
+        alreadyExisted: Boolean(shopifyFwd.alreadyExisted || existingFwd),
+      };
+    } catch (err: any) {
+      if (claimedLock) {
+        await prisma.return.update({
+          where: { id: returnId },
+          data: { exchangeForwardStatus: 'PENDING' },
+        }).catch(() => {});
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Catch up any picked-up exchange returns from #26YOU6924 onward whose ₹0
+   * `-EX-FWD` Shopify + Dispatch tab order is still `PENDING`.
+   */
+  async syncPendingExchangeForwardOrders(): Promise<number> {
+    const candidates = await prisma.return.findMany({
+      where: {
+        isExchange: true,
+        exchangeForwardStatus: 'PENDING',
+        exchangeForwardAwb: null,
+        returnStatus: { in: ['PICKED_UP', 'IN_TRANSIT', 'RECEIVED', 'QC_PENDING', 'QC_APPROVED'] },
+        order: {
+          status: { not: 'CANCELLED' },
+          OR: [
+            { shopifyOrderNumber: { gte: 6924 } },
+            { shopifyOrderName: { contains: '26YOU6924' } },
+          ],
+        },
+      },
+      select: { id: true },
+      take: 50,
+    });
+
+    let provisioned = 0;
+    for (const c of candidates) {
+      try {
+        const res = await this.provisionExchangeForwardOrder(c.id, { requirePickupDone: true });
+        if (res.created) provisioned += 1;
+      } catch (err: any) {
+        logger.warn('Pending exchange forward order catch-up failed', {
+          returnId: c.id,
+          error: err?.message,
+        });
+      }
+    }
+    return provisioned;
   }
 
   async createReturn(
@@ -936,6 +1190,7 @@ class ReturnService {
         });
       }
     }
+    await this.syncPendingExchangeForwardOrders().catch((err) => logger.warn('Exchange forward catch-up failed', { error: err.message }));
     await this.flagPickupSlaBreaches().catch((err) => logger.warn('Pickup SLA check failed', { error: err.message }));
     await this.verifyReraisedCancellations().catch((err) => logger.warn('Re-raise cancellation check failed', { error: err.message }));
     return updated;
@@ -1711,6 +1966,14 @@ class ReturnService {
           receivedAt: returnRecord.receivedAt || new Date(),
         },
       });
+      if (qcStatus !== 'REJECTED' && returnRecord.exchangeForwardStatus === 'PENDING') {
+        await this.provisionExchangeForwardOrder(returnRecord.id, { requirePickupDone: true }).catch((err) =>
+          logger.warn('Failed to provision exchange forward order on warehouse scan', {
+            returnId: returnRecord.id,
+            error: err?.message,
+          })
+        );
+      }
       return {
         returnId: returnRecord.id,
         refundProcessed: false,

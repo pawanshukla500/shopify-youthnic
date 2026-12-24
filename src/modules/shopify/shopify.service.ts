@@ -22,6 +22,7 @@ import {
   trackingLabelFromShopify,
 } from '../orders/order-tabs';
 import { OMS_OWNED_ORDER_STATUSES } from '../orders/order-lifecycle';
+import { isExchangeReplacement } from '../accounts/accounts-helpers';
 import {
   extractRefundDetailsFromShopify,
   pickHigherRefundStage,
@@ -613,10 +614,356 @@ class ShopifyService {
    * Requires the app token to include write_returns. A missing scope still
    * writes the note so the reverse pickup is not lost.
    */
+  /**
+   * Create a ₹0 replacement forward order (`<OrderID>-EX-FWD`) directly in Shopify
+   * via GraphQL `orderCreate`, copying customer & shipping details from the parent order.
+   * Idempotent: returns any existing non-cancelled Shopify order matching `<OrderID>-EX-FWD`.
+   */
+  private extractNumericId(raw?: string | number | null): string | null {
+    if (raw === null || raw === undefined) return null;
+    const stripped = String(raw).trim().replace(/^gid:\/\/shopify\/\w+\//, '');
+    return /^\d+$/.test(stripped) ? stripped : null;
+  }
+
+  private resolveIndianProvinceCode(state?: string | null, existingCode?: string | null): string | undefined {
+    const code = (existingCode || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(code)) return code;
+    const key = (state || '').trim().toLowerCase();
+    const MAP: Record<string, string> = {
+      'andhra pradesh': 'AP', 'arunachal pradesh': 'AR', 'assam': 'AS', 'bihar': 'BR',
+      'chhattisgarh': 'CT', 'goa': 'GA', 'gujarat': 'GJ', 'haryana': 'HR',
+      'himachal pradesh': 'HP', 'jharkhand': 'JH', 'karnataka': 'KA', 'kerala': 'KL',
+      'madhya pradesh': 'MP', 'maharashtra': 'MH', 'manipur': 'MN', 'meghalaya': 'ML',
+      'mizoram': 'MZ', 'nagaland': 'NL', 'odisha': 'OR', 'orissa': 'OR', 'punjab': 'PB',
+      'rajasthan': 'RJ', 'sikkim': 'SK', 'tamil nadu': 'TN', 'telangana': 'TS',
+      'tripura': 'TR', 'uttar pradesh': 'UP', 'uttarakhand': 'UT', 'west bengal': 'WB',
+      'delhi': 'DL', 'new delhi': 'DL', 'nct of delhi': 'DL', 'chandigarh': 'CH',
+      'jammu and kashmir': 'JK', 'jammu & kashmir': 'JK', 'ladakh': 'LA',
+      'puducherry': 'PY', 'pondicherry': 'PY', 'andaman and nicobar islands': 'AN',
+      'lakshadweep': 'LD',
+    };
+    return MAP[key];
+  }
+
+  private buildMailingAddressInput(
+    addr: any,
+    fallback: {
+      customerName?: string;
+      customerPhone?: string;
+      customerAddress?: string;
+      customerCity?: string;
+      customerState?: string;
+      customerPincode?: string;
+      customerCountry?: string;
+    }
+  ): Record<string, any> | undefined {
+    const fullName = (addr?.name || `${addr?.first_name || ''} ${addr?.last_name || ''}`.trim() || fallback.customerName || 'Customer').trim();
+    const nameParts = fullName.split(/\s+/);
+    const firstName = (addr?.first_name || nameParts[0] || 'Customer').trim();
+    const lastName = (addr?.last_name || nameParts.slice(1).join(' ') || '-').trim();
+    const address1 = (addr?.address1 || fallback.customerAddress || '').trim();
+    const city = (addr?.city || fallback.customerCity || '').trim();
+    const zip = (addr?.zip || fallback.customerPincode || '').trim();
+    const rawState = (addr?.province || fallback.customerState || '').trim();
+    const provinceCode = this.resolveIndianProvinceCode(rawState, addr?.province_code);
+    const countryCode = ((addr?.country_code || '') as string).trim().toUpperCase() || 'IN';
+    const phone = (addr?.phone || fallback.customerPhone || '').trim();
+
+    if (!address1 && !city && !zip) return undefined;
+    return {
+      firstName,
+      lastName,
+      ...(address1 ? { address1 } : {}),
+      ...(addr?.address2 ? { address2: String(addr.address2).trim() } : {}),
+      ...(city ? { city } : {}),
+      ...(provinceCode ? { provinceCode } : {}),
+      ...(zip ? { zip } : {}),
+      countryCode,
+      ...(phone ? { phone } : {}),
+    };
+  }
+
+  async createExchangeForwardOrderOnShopify(params: {
+    parentShopifyOrderId: string;
+    parentOrderName: string;
+    exchangeOrderName?: string;
+    exchangeItem: {
+      variantId?: string | null;
+      sku?: string | null;
+      title: string;
+      variantTitle?: string | null;
+      quantity: number;
+    };
+    tags?: string[];
+    note?: string;
+    forwardTrackingNumber?: string | null;
+    carrier?: string | null;
+    customerFallback?: {
+      customerName?: string;
+      customerPhone?: string;
+      customerEmail?: string | null;
+      customerAddress?: string;
+      customerCity?: string;
+      customerState?: string;
+      customerPincode?: string;
+      customerCountry?: string;
+      currency?: string | null;
+    };
+  }): Promise<{
+    shopifyOrderId: string;
+    shopifyOrderName: string;
+    shopifyOrderNumber?: number;
+    shopifyCreatedAt?: string;
+    fulfillmentId?: string;
+    alreadyExisted?: boolean;
+  }> {
+    const parentBare = params.parentOrderName.replace(/^#+/, '').trim();
+    const cleanOrderName = (params.exchangeOrderName || `${parentBare}-EX-FWD`).replace(/^#+/, '').trim();
+    const desiredName = `#${cleanOrderName}`;
+
+    // 1. Idempotency check against Shopify by name
+    const existingRes = await this.graphql<{
+      orders: {
+        nodes: Array<{
+          id: string;
+          legacyResourceId?: string | null;
+          name: string;
+          createdAt?: string | null;
+          cancelledAt?: string | null;
+          displayFulfillmentStatus?: string | null;
+          tags?: string[];
+        }>;
+      };
+    }>(
+      `query FindExchangeOrder($q: String!) {
+        orders(first: 5, query: $q) {
+          nodes {
+            id
+            legacyResourceId
+            name
+            createdAt
+            cancelledAt
+            displayFulfillmentStatus
+            tags
+          }
+        }
+      }`,
+      { q: `name:${cleanOrderName} OR name:#${cleanOrderName}` }
+    );
+
+    const existing = (existingRes.orders?.nodes || []).find(
+      (n) => !n.cancelledAt && n.name.replace(/^#+/, '').toUpperCase() === cleanOrderName.toUpperCase()
+    );
+    if (existing) {
+      const existingNumericId = this.extractNumericId(existing.legacyResourceId) || this.extractNumericId(existing.id) || existing.id;
+      if (params.tags?.length && typeof this.addOrderTags === 'function') {
+        const currentTags = new Set((existing.tags || []).map((t) => t.trim().toLowerCase()));
+        const missingTags = params.tags.filter((t) => t && !currentTags.has(t.trim().toLowerCase()));
+        if (missingTags.length) {
+          await this.addOrderTags(existingNumericId, missingTags).catch(() => {});
+        }
+      }
+      let fulfillmentId: string | undefined;
+      if (params.forwardTrackingNumber && existing.displayFulfillmentStatus !== 'FULFILLED') {
+        try {
+          const f = await this.fulfillOrderOnShopify(existingNumericId, params.forwardTrackingNumber, params.carrier || 'Velocity');
+          fulfillmentId = f.fulfillmentId;
+        } catch (err: any) {
+          logger.warn('Failed to fulfill existing Shopify exchange order', {
+            shopifyOrderId: existingNumericId,
+            error: err?.message,
+          });
+        }
+      }
+      return {
+        shopifyOrderId: existingNumericId,
+        shopifyOrderName: existing.name,
+        shopifyCreatedAt: existing.createdAt || undefined,
+        fulfillmentId,
+        alreadyExisted: true,
+      };
+    }
+
+    // 2. Fetch parent order from Shopify for authoritative customer, addresses, and currency
+    let parentOrder: any = null;
+    try {
+      const numericParent = this.extractNumericId(params.parentShopifyOrderId);
+      if (numericParent) {
+        parentOrder = await this.fetchOrder(numericParent);
+      }
+    } catch (err: any) {
+      logger.warn('Could not fetch parent Shopify order before exchange orderCreate; using DB customer fallback', {
+        parentShopifyOrderId: params.parentShopifyOrderId,
+        error: err?.message,
+      });
+    }
+
+    const fb = params.customerFallback || {};
+    const currencyCode = (parentOrder?.currency || fb.currency || 'INR').toUpperCase();
+    const email = (parentOrder?.email || parentOrder?.customer?.email || fb.customerEmail || '').trim();
+    const shippingAddress = this.buildMailingAddressInput(parentOrder?.shipping_address, fb);
+    const billingAddress = this.buildMailingAddressInput(parentOrder?.billing_address || parentOrder?.shipping_address, fb);
+
+    const customerId = this.extractNumericId(parentOrder?.customer?.id);
+    const fallbackName = (fb.customerName || 'Customer').trim().split(/\s+/);
+    const rawPhone = (parentOrder?.phone || parentOrder?.customer?.phone || fb.customerPhone || '').trim();
+    const cleanPhone = rawPhone && /^\+?[\d\s()-]{7,20}$/.test(rawPhone) ? rawPhone : undefined;
+
+    const customerInput = customerId
+      ? { toAssociate: { id: `gid://shopify/Customer/${customerId}` } }
+      : (email || cleanPhone)
+      ? {
+          toUpsert: {
+            ...(email ? { email } : {}),
+            ...(cleanPhone ? { phone: cleanPhone } : {}),
+            firstName: (parentOrder?.customer?.first_name || fallbackName[0] || 'Customer').trim(),
+            lastName: (parentOrder?.customer?.last_name || fallbackName.slice(1).join(' ') || '-').trim(),
+          },
+        }
+      : undefined;
+
+    const qty = Math.max(1, params.exchangeItem.quantity || 1);
+    const numericVariantId = this.extractNumericId(params.exchangeItem.variantId);
+    const zeroPriceSet = { shopMoney: { amount: '0.00', currencyCode } };
+    const customLineItem = {
+      title: params.exchangeItem.title || 'Exchange Replacement Item',
+      ...(params.exchangeItem.variantTitle ? { variantTitle: params.exchangeItem.variantTitle } : {}),
+      ...(params.exchangeItem.sku ? { sku: params.exchangeItem.sku } : {}),
+      quantity: qty,
+      requiresShipping: true,
+      taxable: true,
+      priceSet: zeroPriceSet,
+    };
+    const primaryLineItem = numericVariantId
+      ? {
+          variantId: `gid://shopify/ProductVariant/${numericVariantId}`,
+          quantity: qty,
+          requiresShipping: true,
+          taxable: true,
+          priceSet: zeroPriceSet,
+        }
+      : customLineItem;
+
+    const orderTags = Array.from(
+      new Set([
+        'EXCHANGE_FORWARD',
+        'REPLACEMENT',
+        `Parent:${parentBare}`,
+        ...(params.exchangeItem.variantTitle ? [`Size:${params.exchangeItem.variantTitle}`] : []),
+        ...(params.tags || []),
+      ])
+    );
+
+    const buildOrderPayload = (lineItem: Record<string, any>) => ({
+      name: desiredName,
+      currency: currencyCode,
+      financialStatus: 'PAID',
+      tags: orderTags,
+      note:
+        params.note ||
+        `Zero-value replacement exchange order for parent ${params.parentOrderName}. Replacement: ${params.exchangeItem.title}${params.exchangeItem.variantTitle ? ` (${params.exchangeItem.variantTitle})` : ''}${params.exchangeItem.sku ? ` [${params.exchangeItem.sku}]` : ''}.`,
+      customAttributes: [
+        { key: 'exchange_parent_order', value: params.parentOrderName },
+        { key: 'exchange_type', value: 'REPLACEMENT' },
+        ...(params.exchangeItem.variantTitle ? [{ key: 'exchange_size', value: params.exchangeItem.variantTitle }] : []),
+      ],
+      ...(email ? { email } : {}),
+      ...(customerInput ? { customer: customerInput } : {}),
+      ...(shippingAddress ? { shippingAddress } : {}),
+      ...(billingAddress ? { billingAddress } : {}),
+      lineItems: [lineItem],
+    });
+
+    const createMutation = `mutation CreateExchangeForwardOrder($order: OrderCreateOrderInput!, $options: OrderCreateOptionsInput) {
+      orderCreate(order: $order, options: $options) {
+        userErrors { field message }
+        order {
+          id
+          legacyResourceId
+          name
+          createdAt
+          totalPriceSet { shopMoney { amount currencyCode } }
+        }
+      }
+    }`;
+    const createOptions = {
+      inventoryBehaviour: 'DECREMENT_IGNORING_POLICY',
+      sendReceipt: false,
+      sendFulfillmentReceipt: false,
+    };
+
+    let created = await this.graphql<{
+      orderCreate: {
+        userErrors: Array<{ field?: string[]; message: string }>;
+        order: { id: string; legacyResourceId?: string | null; name: string; createdAt?: string | null } | null;
+      };
+    }>(createMutation, { order: buildOrderPayload(primaryLineItem), options: createOptions });
+
+    let userErrors = created.orderCreate?.userErrors || [];
+    if ((!created.orderCreate?.order || userErrors.length) && numericVariantId) {
+      // Variant might be archived/synthetic; retry cleanly as a custom line item at ₹0
+      const hasVariantIssue = userErrors.some((e) => /variant|line_items|product/i.test(`${(e.field || []).join('.')} ${e.message}`));
+      if (hasVariantIssue) {
+        logger.warn('Retrying Shopify exchange orderCreate with custom line item fallback', {
+          exchangeOrderName: desiredName,
+          variantId: numericVariantId,
+          errors: userErrors.map((e) => e.message),
+        });
+        created = await this.graphql(createMutation, { order: buildOrderPayload(customLineItem), options: createOptions });
+        userErrors = created.orderCreate?.userErrors || [];
+      }
+    }
+
+    if (userErrors.length || !created.orderCreate?.order?.id) {
+      throw new Error(
+        userErrors.map((e) => e.message).join('; ') || `Shopify failed to create ${desiredName}`
+      );
+    }
+
+    const shopifyCreated = created.orderCreate.order;
+    const createdNumericId =
+      this.extractNumericId(shopifyCreated.legacyResourceId) ||
+      this.extractNumericId(shopifyCreated.id) ||
+      shopifyCreated.id;
+
+    let fulfillmentId: string | undefined;
+    if (params.forwardTrackingNumber) {
+      try {
+        const fulfillRes = await this.fulfillOrderOnShopify(
+          createdNumericId,
+          params.forwardTrackingNumber,
+          params.carrier || 'Velocity'
+        );
+        fulfillmentId = fulfillRes.fulfillmentId;
+      } catch (fErr: any) {
+        logger.warn('Fulfillment of newly created exchange Shopify order failed', {
+          shopifyOrderId: createdNumericId,
+          forwardAwb: params.forwardTrackingNumber,
+          error: fErr?.message,
+        });
+      }
+    }
+
+    logger.info('Created ₹0 exchange forward order on Shopify', {
+      parentOrderName: params.parentOrderName,
+      shopifyOrderId: createdNumericId,
+      shopifyOrderName: shopifyCreated.name,
+      fulfillmentId,
+    });
+
+    return {
+      shopifyOrderId: createdNumericId,
+      shopifyOrderName: shopifyCreated.name,
+      shopifyCreatedAt: shopifyCreated.createdAt || undefined,
+      fulfillmentId,
+      alreadyExisted: false,
+    };
+  }
+
 /**
-   * Register an exchange on Shopify (calls returnCreate with exchangeLineItems,
-   * adds exchange tags, appends timeline note, and optionally fulfills the newly spawned
-   * fulfillment order if replacement forward AWB is already manifested).
+   * Register an exchange on Shopify (calls returnCreate, adds exchange tags,
+   * appends timeline note, and optionally fulfills parent order only when no
+   * companion `<OrderID>-EX-FWD` Shopify order is used).
    */
   async registerExchangeOnShopify(
     shopifyOrderId: string,
@@ -628,6 +975,8 @@ class ShopifyService {
       exchangeItems: Array<{ variantId: string; quantity: number }>;
       exchangeTitle?: string;
       forwardTrackingNumber?: string;
+      forwardOrderName?: string;
+      useCompanionOrder?: boolean;
     }
   ): Promise<{
     success: boolean;
@@ -638,6 +987,7 @@ class ShopifyService {
     fulfillmentId?: string;
   }> {
     const mapped = mapReturnReason(exchangeData.returnReason);
+    const useCompanion = exchangeData.useCompanionOrder !== false;
     let shopifyReturnId: string | null = null;
     let returnError: string | undefined;
 
@@ -648,7 +998,9 @@ class ShopifyService {
         items: exchangeData.items || [],
         trackingNumber: exchangeData.returnTrackingNumber,
         carrier: exchangeData.carrier || 'Velocity',
-        exchangeItems: exchangeData.exchangeItems,
+        // When the replacement ships via companion `<OrderID>-EX-FWD` Shopify order,
+        // omit duplicate exchangeLineItems on the parent order return.
+        ...(useCompanion ? {} : { exchangeItems: exchangeData.exchangeItems }),
       });
     } catch (error: any) {
       returnError = error.message || 'Shopify returnCreate with exchange failed';
@@ -659,7 +1011,7 @@ class ShopifyService {
     }
 
     let fulfillmentId: string | undefined;
-    if (exchangeData.forwardTrackingNumber) {
+    if (!useCompanion && exchangeData.forwardTrackingNumber) {
       try {
         const fulfillRes = await this.fulfillOrderOnShopify(
           shopifyOrderId,
@@ -686,6 +1038,7 @@ class ShopifyService {
           ...(exchangeData.exchangeTitle ? [`Exchange-Size:${exchangeData.exchangeTitle}`] : []),
           ...(exchangeData.returnTrackingNumber ? [`Exchange-Reverse-AWB:${exchangeData.returnTrackingNumber}`] : []),
           ...(exchangeData.forwardTrackingNumber ? [`Exchange-Forward-AWB:${exchangeData.forwardTrackingNumber}`] : []),
+          ...(exchangeData.forwardOrderName ? [`Exchange-Forward-Order:${exchangeData.forwardOrderName}`] : []),
           `Exchange-Courier:${exchangeData.carrier || 'Velocity'}`,
         ])
       );
@@ -2308,7 +2661,7 @@ class ShopifyService {
 
     const { sourceName, salesChannel } = await this.resolveSalesChannel(order);
     const paymentMethod = this.detectPaymentMethod(order);
-    const paymentGateway =
+    let paymentGateway =
       (order as any).payment_gateway_names?.[0] ||
       ((order as any).payment_gateway_names || []).join(', ') ||
       null;
@@ -2414,7 +2767,12 @@ class ShopifyService {
     let paymentVerifiedAt: Date | null = null;
     let paymentVerificationSource: string | null = null;
 
-    if (paymentMethod === 'Pre-paid') {
+    if (paymentMethod === 'EXCHANGE') {
+      paymentVerified = true;
+      paymentVerifiedAt = new Date(order.created_at);
+      paymentVerificationSource = 'exchange_zero_order';
+      paymentGateway = paymentGateway || 'exchange_replacement';
+    } else if (paymentMethod === 'Pre-paid') {
       if (order.financial_status === 'paid' || paymentProviderPaymentId || gokwikPaymentId || paymentAuthorizationKey) {
         paymentVerified = true;
         paymentVerifiedAt = new Date(order.created_at);
@@ -2428,39 +2786,61 @@ class ShopifyService {
     const deliverOrderCountStr = findAttr(['deliver_order_count', 'delivery_order_count', 'gk_deliver_order_count']);
     const deliverOrderCount = deliverOrderCountStr ? parseInt(deliverOrderCountStr, 10) : null;
 
-    // Live Delhivery tracking, once polled, owns the lifecycle so a Shopify
-    // fulfillment webhook cannot push a not-picked parcel back to In Transit.
-    const existingDispatch = await prisma.order.findUnique({
-      where: { shopifyOrderId: order.id.toString() },
-      select: {
-        dispatchedAt: true,
-        status: true,
-        updatedAt: true,
-        shopifyUpdatedAt: true,
-        tags: true,
-        additionalDetails: true,
-        paymentProvider: true,
-        paymentProviderPaymentId: true,
-        gatewayTransactionId: true,
-        paymentAuthorizationKey: true,
-        paymentReference: true,
-        paymentInstrument: true,
-        refundRrn: true,
-        refundArn: true,
-        refundSource: true,
-        refundGatewayStatus: true,
-        refundReferenceUpdatedAt: true,
-        shipment: {
-          select: {
-            status: true,
-            trackingStatus: true,
-            trackingUpdatedAt: true,
-            waybillNumber: true,
-            courier: true,
-          },
+    // If a companion `<OrderID>-EX-FWD` order was earlier stored with a synthetic
+    // `EX-FWD-*` shopifyOrderId, migrate it to Shopify's real ID on first sync.
+    const selectExistingFields = {
+      dispatchedAt: true,
+      status: true,
+      updatedAt: true,
+      shopifyUpdatedAt: true,
+      tags: true,
+      additionalDetails: true,
+      paymentProvider: true,
+      paymentProviderPaymentId: true,
+      gatewayTransactionId: true,
+      paymentAuthorizationKey: true,
+      paymentReference: true,
+      paymentInstrument: true,
+      refundRrn: true,
+      refundArn: true,
+      refundSource: true,
+      refundGatewayStatus: true,
+      refundReferenceUpdatedAt: true,
+      shipment: {
+        select: {
+          status: true,
+          trackingStatus: true,
+          trackingUpdatedAt: true,
+          waybillNumber: true,
+          courier: true,
         },
       },
+    } as const;
+
+    let existingDispatch = await prisma.order.findUnique({
+      where: { shopifyOrderId: order.id.toString() },
+      select: selectExistingFields,
     });
+    if (!existingDispatch && paymentMethod === 'EXCHANGE' && order.name) {
+      const bareName = order.name.replace(/^#+/, '').trim();
+      const legacyRow = await prisma.order.findFirst({
+        where: {
+          shopifyOrderId: { startsWith: 'EX-FWD-' },
+          shopifyOrderName: { in: [bareName, `#${bareName}`] },
+        },
+        select: { id: true },
+      });
+      if (legacyRow) {
+        await prisma.order.update({
+          where: { id: legacyRow.id },
+          data: { shopifyOrderId: order.id.toString(), shopifyOrderName: order.name },
+        }).catch(() => {});
+        existingDispatch = await prisma.order.findUnique({
+          where: { id: legacyRow.id },
+          select: selectExistingFields,
+        });
+      }
+    }
     // Webhooks and the hourly poll can deliver an older copy of an order after
     // a newer one was stored (a 10:04 poll result landing after a 10:05
     // cancel). The older copy must never overwrite the newer state.
@@ -3094,6 +3474,15 @@ class ShopifyService {
    * Detect payment method from order data.
    */
   private detectPaymentMethod(order: ShopifyOrderWebhook): string {
+    if (
+      isExchangeReplacement({
+        shopifyOrderId: order.id?.toString(),
+        shopifyOrderName: order.name,
+        tags: order.tags,
+      })
+    ) {
+      return 'EXCHANGE';
+    }
     const tags = (order.tags || '').toLowerCase();
     const isPrepaidTag = tags.includes('prepaid') || tags.includes('upi') || tags.includes('phonepe') || tags.includes('gokwik');
     const isCodTag = tags.includes('cod') && !tags.includes('prepaid');

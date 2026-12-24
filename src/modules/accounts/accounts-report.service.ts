@@ -119,15 +119,24 @@ export async function attachExchangeForwardFreight(returns: any[]): Promise<void
     },
   });
   const byAwb = new Map(shipments.map((s) => [s.waybillNumber, s]));
-  const missingParentIds = [...new Set(
-    exchanges
-      .filter((r) => !byAwb.has(r.exchangeForwardAwb) && r.order?.shopifyOrderId)
-      .map((r) => `EX-FWD-${r.order.shopifyOrderId}`)
+  const missingExchanges = exchanges.filter((r) => !byAwb.has(r.exchangeForwardAwb) && r.order?.shopifyOrderId);
+  const missingParentIds = [...new Set(missingExchanges.map((r) => `EX-FWD-${r.order.shopifyOrderId}`))];
+  const missingOrderNames = [...new Set(
+    missingExchanges
+      .map((r) => String(r.order?.shopifyOrderName || '').replace(/^#+/, '').trim())
+      .filter(Boolean)
+      .flatMap((base) => [`${base}-EX-FWD`, `#${base}-EX-FWD`])
   )];
   const byParentOrderId = new Map<string, any>();
-  if (missingParentIds.length && typeof prisma.order?.findMany === 'function') {
+  const byParentOrderName = new Map<string, any>();
+  if ((missingParentIds.length || missingOrderNames.length) && typeof prisma.order?.findMany === 'function') {
     const repOrders = await prisma.order.findMany({
-      where: { shopifyOrderId: { in: missingParentIds } },
+      where: {
+        OR: [
+          ...(missingParentIds.length ? [{ shopifyOrderId: { in: missingParentIds } }] : []),
+          ...(missingOrderNames.length ? [{ shopifyOrderName: { in: missingOrderNames } }] : []),
+        ],
+      },
       select: {
         shopifyOrderId: true,
         shopifyOrderName: true,
@@ -138,15 +147,21 @@ export async function attachExchangeForwardFreight(returns: any[]): Promise<void
     });
     for (const ro of repOrders) {
       if (ro.shipment) {
-        byParentOrderId.set(ro.shopifyOrderId.slice('EX-FWD-'.length), {
-          ...ro.shipment,
-          order: { shopifyOrderName: ro.shopifyOrderName },
-        });
+        const entry = { ...ro.shipment, order: { shopifyOrderName: ro.shopifyOrderName } };
+        if (ro.shopifyOrderId.startsWith('EX-FWD-')) {
+          byParentOrderId.set(ro.shopifyOrderId.slice('EX-FWD-'.length), entry);
+        }
+        const bareParent = String(ro.shopifyOrderName || '').replace(/^#+/, '').replace(/-EX-FWD$/i, '').trim().toUpperCase();
+        if (bareParent) byParentOrderName.set(bareParent, entry);
       }
     }
   }
   for (const r of exchanges) {
-    const s = byAwb.get(r.exchangeForwardAwb) || (r.order?.shopifyOrderId ? byParentOrderId.get(r.order.shopifyOrderId) : null);
+    const bareParent = String(r.order?.shopifyOrderName || '').replace(/^#+/, '').trim().toUpperCase();
+    const s =
+      byAwb.get(r.exchangeForwardAwb) ||
+      (r.order?.shopifyOrderId ? byParentOrderId.get(r.order.shopifyOrderId) : null) ||
+      (bareParent ? byParentOrderName.get(bareParent) : null);
     if (!s) continue;
     r.exchangeOrderName = s.order?.shopifyOrderName || '';
     if (s.forwardCharge !== null || s.rtoCharge !== null) {

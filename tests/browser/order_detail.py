@@ -156,11 +156,53 @@ def run():
                 refunded = json.loads(json.dumps(REFUNDED_ORDER))
 
                 def api(route):
-                    path = route.request.url.split("/api/")[-1]
+                    path = route.request.url.split("/api/")[-1].split("?")[0]
                     if route.request.method == "POST":
                         mutations.append(path)
                         if path.endswith("/refresh-shopify"):
                             current.update(ORDER)
+                        elif path == "orders/1883/packing-videos/sync":
+                            route.fulfill(content_type="application/json", body=json.dumps({
+                                "success": True,
+                                "configured": True,
+                                "syncedCount": 1,
+                                "videos": [{
+                                    "id": 91, "orderId": 1883,
+                                    "vmsVideoId": "fdec1b8a-4ec6-4ab2-a3b4-d0ff7ae1cd20",
+                                    "vmsOrderId": "26YOU6061", "trackingId": "VELP1645734349",
+                                    "marketplace": "Shopify", "stationId": "PC-5",
+                                    "recordedAt": "2026-12-23T11:41:07Z",
+                                    "durationMs": 19000, "sizeBytes": 11657871,
+                                    "mimeType": "video/mp4", "width": 2560, "height": 1440, "fps": 30,
+                                    "uploadStatus": "completed",
+                                    "playbackUrl": "/mock-packing-video.mp4",
+                                    "playbackExpiresAt": "2099-01-01T00:00:00Z",
+                                    "syncedAt": "2026-12-23T11:42:00Z",
+                                    "createdAt": "2026-12-23T11:42:00Z",
+                                    "updatedAt": "2026-12-23T11:42:00Z",
+                                }],
+                            }))
+                            return
+                        elif path == "orders/1883/packing-videos/91/playback":
+                            route.fulfill(content_type="application/json", body=json.dumps({
+                                "success": True,
+                                "video": {
+                                    "id": 91, "orderId": 1883,
+                                    "vmsVideoId": "fdec1b8a-4ec6-4ab2-a3b4-d0ff7ae1cd20",
+                                    "vmsOrderId": "26YOU6061", "trackingId": "VELP1645734349",
+                                    "marketplace": "Shopify", "stationId": "PC-5",
+                                    "recordedAt": "2026-12-23T11:41:07Z",
+                                    "durationMs": 19000, "sizeBytes": 11657871,
+                                    "mimeType": "video/mp4", "width": 2560, "height": 1440, "fps": 30,
+                                    "uploadStatus": "completed",
+                                    "playbackUrl": "/mock-packing-video.mp4?refreshed=1",
+                                    "playbackExpiresAt": "2099-01-01T00:00:00Z",
+                                    "syncedAt": "2026-12-23T11:42:00Z",
+                                    "createdAt": "2026-12-23T11:42:00Z",
+                                    "updatedAt": "2026-12-23T11:42:00Z",
+                                },
+                            }))
+                            return
                         elif path == "orders/1884/refund-details/sync":
                             route.fulfill(content_type="application/json", body=json.dumps({
                                 "success": True, "updated": True, "newReferenceFound": True,
@@ -181,7 +223,28 @@ def run():
                             "success": True, "oldWaybill": "VELR1388568849", "newWaybill": "VELR2000000001", "carrier": "Velocity",
                         }))
                         return
-                    if path == "orders/1885":
+                    if path == "orders/1883/packing-videos":
+                        route.fulfill(content_type="application/json", body=json.dumps({
+                            "success": True,
+                            "configured": True,
+                            "videos": [{
+                                "id": 91, "orderId": 1883,
+                                "vmsVideoId": "fdec1b8a-4ec6-4ab2-a3b4-d0ff7ae1cd20",
+                                "vmsOrderId": "26YOU6061", "trackingId": "VELP1645734349",
+                                "marketplace": "Shopify", "stationId": "PC-5",
+                                "recordedAt": "2026-12-23T11:41:07Z",
+                                "durationMs": 19000, "sizeBytes": 11657871,
+                                "mimeType": "video/mp4", "width": 2560, "height": 1440, "fps": 30,
+                                "uploadStatus": "completed",
+                                "playbackUrl": "/mock-packing-video.mp4",
+                                "playbackExpiresAt": "2099-01-01T00:00:00Z",
+                                "syncedAt": "2026-12-23T11:42:00Z",
+                                "createdAt": "2026-12-23T11:42:00Z",
+                                "updatedAt": "2026-12-23T11:42:00Z",
+                            }],
+                        }))
+                        return
+                    elif path == "orders/1885":
                         route.fulfill(content_type="application/json", body=json.dumps({"order": STUCK_PICKUP_ORDER}))
                         return
                     if path == "orders/1885/payment":
@@ -235,6 +298,32 @@ def run():
                     page.screenshot(path=str(artifacts / f"order-{width}.png"), full_page=True)
                 page.get_by_role("button", name="Dark", exact=True).click()
                 page.screenshot(path=str(artifacts / "order-dark.png"), full_page=True)
+
+                # Verify Packing Video tab next to Details (preview + Play button + metadata)
+                page.set_viewport_size({"width": 1440, "height": 1000})
+                tabs = page.locator('[role="tab"]')
+                tab_labels = [tabs.nth(i).inner_text().strip() for i in range(tabs.count())]
+                assert any(lbl.startswith("Packing Video") for lbl in tab_labels), tab_labels
+                details_idx = next(i for i, lbl in enumerate(tab_labels) if lbl.startswith("Details"))
+                video_idx = next(i for i, lbl in enumerate(tab_labels) if lbl.startswith("Packing Video"))
+                assert video_idx == details_idx + 1, tab_labels
+                page.get_by_role("tab", name="Packing Video").click()
+                video_panel = page.locator("#order-section-packing-video")
+                expect(video_panel).to_be_visible()
+                expect(video_panel.locator("video")).to_have_attribute("src", "/mock-packing-video.mp4")
+                expect(video_panel.get_by_role("button", name="Play video")).to_be_visible()
+                expect(video_panel).to_contain_text("26YOU6061")
+                expect(video_panel).to_contain_text("VELP1645734349")
+                expect(video_panel).to_contain_text("PC-5")
+                video_panel.get_by_role("button", name="Refresh link").click()
+                expect(video_panel.locator("video")).to_have_attribute("src", "/mock-packing-video.mp4?refreshed=1")
+                page.set_viewport_size({"width": 375, "height": 900})
+                page.wait_for_timeout(150)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "packing-video-375"
+                page.screenshot(path=str(artifacts / "order-packing-video-mobile.png"), full_page=True)
+                page.get_by_role("button", name="Light", exact=True).click()
+                page.set_viewport_size({"width": 1440, "height": 1000})
+                page.get_by_role("tab", name="Overview").click()
                 current.update({"totalShipping": None, "totalDiscounts": None, "totalTax": None})
                 page.reload()
                 expect(page.locator(".shopify-sync-hint")).to_be_visible()

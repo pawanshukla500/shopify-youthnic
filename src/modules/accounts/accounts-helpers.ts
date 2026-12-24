@@ -81,9 +81,51 @@ export function resolvePaymentRailName(order: {
   return 'EaseBuzz';
 }
 
-/** OMS-created `-EX-FWD` replacement orders: ₹0, not a sale; their freight belongs to the parent exchange. */
-export function isExchangeReplacement(order: { paymentMethod?: string | null; shopifyOrderId?: string | null }): boolean {
-  return order.paymentMethod === 'EXCHANGE' || /^EX-FWD-/.test(order.shopifyOrderId || '');
+/** OMS or Shopify `-EX-FWD` replacement orders: ₹0, not a sale; their freight belongs to the parent exchange. */
+export function isExchangeReplacement(order: {
+  paymentMethod?: string | null;
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
+  tags?: string | null;
+}): boolean {
+  if (order.paymentMethod === 'EXCHANGE') return true;
+  if (/^EX-FWD-/.test(order.shopifyOrderId || '')) return true;
+  const bareName = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
+  if (/-EX-FWD$/i.test(bareName)) return true;
+  return (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD');
+}
+
+/** Extract parent order identifiers (legacy EX-FWD-<id> and Shopify #<Order>-EX-FWD name / Parent tag). */
+export function parseParentOrderRefFromExchange(order: {
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
+  tags?: string | null;
+}): { parentShopifyOrderId: string | null; parentOrderNames: string[] } {
+  const parentShopifyOrderId = order.shopifyOrderId?.startsWith('EX-FWD-')
+    ? order.shopifyOrderId.slice('EX-FWD-'.length) || null
+    : null;
+
+  const candidates = new Set<string>();
+  const cleanName = (order.shopifyOrderName || '').trim().replace(/^#+/, '');
+  if (/-EX-FWD$/i.test(cleanName)) {
+    const base = cleanName.replace(/-EX-FWD$/i, '').trim();
+    if (base) {
+      candidates.add(base);
+      candidates.add(`#${base}`);
+    }
+  }
+  const parentTagMatch = /(?:^|,)\s*Parent:([^,]+)/i.exec(order.tags || '');
+  if (parentTagMatch?.[1]) {
+    const tagParent = parentTagMatch[1].trim().replace(/^#+/, '');
+    if (tagParent) {
+      candidates.add(tagParent);
+      candidates.add(`#${tagParent}`);
+    }
+  }
+  return {
+    parentShopifyOrderId,
+    parentOrderNames: Array.from(candidates),
+  };
 }
 
 export const GST_STATE_CODES: Record<string, string> = {

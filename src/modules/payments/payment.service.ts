@@ -4,6 +4,7 @@ import prisma from '../../database/prisma';
 import gokwikService from './gokwik.service';
 import phonepeService from './phonepe.service';
 import logger from '../../utils/logger';
+import { isExchangeReplacement } from '../accounts/accounts-helpers';
 import { Order } from '@prisma/client';
 import { shopifyTokenProvider } from '../shopify/token.provider';
 
@@ -204,15 +205,19 @@ class PaymentService {
       if (finalGateway === 'COD') finalGateway = 'manual';
     }
 
-    // Update order with gateway info
+    // Update order with gateway info (preserve zero-value EXCHANGE replacement method)
+    const isExchange = isExchangeReplacement(order);
     await prisma.order.update({
       where: { id: order.id },
       data: {
-        paymentGateway: finalGateway,
+        paymentGateway: isExchange ? 'exchange_replacement' : finalGateway,
         gatewayTransactionId: detected.transactionId,
-        paymentMethod: isPrepaid ? 'Pre-paid' : 'COD',
+        paymentMethod: isExchange ? 'EXCHANGE' : (isPrepaid ? 'Pre-paid' : 'COD'),
       },
     });
+    if (isExchange) {
+      paymentCaptured = true;
+    }
 
     // A voided, refunded, or cancelled order is never dispatchable, so it must
     // not be marked verified even when it is COD.

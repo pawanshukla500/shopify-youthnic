@@ -94,7 +94,7 @@ const handle_post_orders_id_exchange = async (req: AuthenticatedRequest, res: Re
       exchangeVariantId: String(exchangeVariantId).trim(),
       exchangeSku: cleanExchangeSku || undefined,
       exchangeTitle: exchangeTitle ? String(exchangeTitle).trim() : undefined,
-      dispatchMode: dispatchMode === 'ON_PICKUP' ? 'ON_PICKUP' : 'IMMEDIATE',
+      dispatchMode: dispatchMode === 'IMMEDIATE' ? 'IMMEDIATE' : 'ON_PICKUP',
       carrier: carrierName,
     });
 
@@ -898,10 +898,30 @@ const handle_post_cod_remittance_import = async (req: Request, res: Response): P
   }
 };
 
+const handle_post_returns_id_provision_exchange = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const returnId = parsePositiveInt(req.params.id);
+    if (!returnId) {
+      res.status(400).json({ error: 'Valid positive integer return ID is required' });
+      return;
+    }
+    const result = await returnService.provisionExchangeForwardOrder(returnId, { requirePickupDone: true });
+    if (!result.created) {
+      res.status(409).json({ success: false, error: result.reason || 'Exchange order could not be created yet', ...result });
+      return;
+    }
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    logger.error('Failed to provision exchange forward order manually', { returnId: req.params.id, error: error.message });
+    res.status(500).json({ error: error.message });
+  }
+};
+
 export function registerReturnsPaymentsRoutes(router: Router): void {
   router.get('/returns', handle_get_returns);
   router.get('/orders/:id/exchange-options', handle_get_orders_id_exchange_options);
   router.post('/orders/:id/exchange', handle_post_orders_id_exchange);
+  router.post('/returns/:id/provision-exchange-order', handle_post_returns_id_provision_exchange);
   router.post('/orders/:id/returns', handle_post_orders_id_returns);
   router.patch('/returns/:id/reason', handle_patch_returns_id_reason);
   router.post('/orders/:id/refund', handle_post_orders_id_refund);

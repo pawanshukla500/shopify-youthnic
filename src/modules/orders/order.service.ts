@@ -2476,6 +2476,7 @@ await prisma.syncLog.create({
     let gwRefunds: any[] = [];
     let gatewaySettlementOrders: any[] = [];
     let refundEmails: any[] = [];
+    let packingVideos: any[] = [];
     try {
       if (typeof (prisma as any)?.accountTrailEvent?.findMany === 'function') {
         const rawTrails = await prisma.accountTrailEvent.findMany({
@@ -2525,6 +2526,16 @@ await prisma.syncLog.create({
           select: { id: true, templateType: true, status: true, subject: true, sentAt: true, createdAt: true, metadata: true },
         });
       }
+      if (typeof (prisma as any)?.packingVideo?.findMany === 'function') {
+        const rawVideos = await prisma.packingVideo.findMany({
+          where: { orderId },
+          orderBy: [{ recordedAt: 'desc' }, { createdAt: 'desc' }],
+        });
+        packingVideos = rawVideos.map((v: any) => ({
+          ...v,
+          sizeBytes: v.sizeBytes != null ? Number(v.sizeBytes) : null,
+        }));
+      }
     } catch (err: any) {
       logger.debug('Optional refund enrichment lookup skipped in getOrder', { orderId, error: err?.message });
     }
@@ -2564,6 +2575,7 @@ await prisma.syncLog.create({
 
     return {
       ...enrichedOrder,
+      packingVideos,
       gatewaySettlementOrders,
       refundSummary,
     };

@@ -24,6 +24,7 @@ import { resolveOrderRefundSummary, syncOrderRefundDetails } from '../modules/re
 import { CourierChoice } from '../modules/shipping/shipping-router.service';
 import velocityService from '../modules/velocity/velocity.service';
 import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
+import vmsService from '../modules/vms/vms.service';
 import { isVelocityCourier } from '../utils/courier';
 import { analyticsService } from '../modules/analytics/analytics.service';
 import { parsePositiveInt } from './api-helpers';
@@ -847,6 +848,63 @@ const handle_post_orders_bulk_invoices_download = async (req: Request, res: Resp
   }
 };
 
+// VMS Packing Videos for an order
+const handle_get_orders_id_packing_videos = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid positive integer order ID is required' });
+      return;
+    }
+    const orderExists = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true } });
+    if (!orderExists) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const forceRefresh = req.query.refresh === 'true';
+    const result = forceRefresh
+      ? await vmsService.syncOrderPackingVideos(orderId, { forceRefreshPlayback: true })
+      : await vmsService.getOrderPackingVideos(orderId);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    logger.error('Failed to get VMS packing videos', { orderId: req.params.id, error: error.message });
+    res.status(500).json({ error: error.message });
+  }
+};
+
+const handle_post_orders_id_packing_videos_sync = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Valid positive integer order ID is required' });
+      return;
+    }
+    const result = await vmsService.syncOrderPackingVideos(orderId, { forceRefreshPlayback: true });
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    const status = /not found/i.test(error?.message || '') ? 404 : 500;
+    logger.error('Failed to sync VMS packing videos', { orderId: req.params.id, error: error.message });
+    res.status(status).json({ error: error.message });
+  }
+};
+
+const handle_post_orders_id_packing_videos_playback = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orderId = parsePositiveInt(req.params.id);
+    const videoId = parsePositiveInt(req.params.videoId);
+    if (!orderId || !videoId) {
+      res.status(400).json({ error: 'Valid positive integer orderId and videoId are required' });
+      return;
+    }
+    const video = await vmsService.refreshVideoPlayback(orderId, videoId);
+    res.json({ success: true, video });
+  } catch (error: any) {
+    const status = /not found/i.test(error?.message || '') ? 404 : 500;
+    logger.error('Failed to refresh VMS playback link', { orderId: req.params.id, videoId: req.params.videoId, error: error.message });
+    res.status(status).json({ error: error.message });
+  }
+};
+
 export function registerOrdersCoreRoutes(router: Router): void {
   router.get('/orders/tab-counts', handle_get_orders_tab_counts);
   router.get('/orders/count', handle_get_orders_count);
@@ -869,6 +927,9 @@ export function registerOrdersCoreRoutes(router: Router): void {
   router.post('/orders/:id/update-courier', handle_post_orders_id_update_courier);
   router.get('/orders/:id/omsguru', handle_get_orders_id_omsguru);
   router.post('/orders/:id/omsguru/sync', handle_post_orders_id_omsguru_sync);
+  router.get('/orders/:id/packing-videos', handle_get_orders_id_packing_videos);
+  router.post('/orders/:id/packing-videos/sync', handle_post_orders_id_packing_videos_sync);
+  router.post('/orders/:id/packing-videos/:videoId/playback', handle_post_orders_id_packing_videos_playback);
   router.post('/orders/:id/dispatch', handle_post_orders_id_dispatch);
   router.post('/orders/bulk-dispatch', handle_post_orders_bulk_dispatch);
   router.get('/orders/:id/invoice', handle_get_orders_id_invoice);

@@ -4,6 +4,7 @@ import type {
   CodSummary,
   Order,
   OrderStatus,
+  PackingVideo,
   PaymentDetails,
   PaymentSummary,
   ReturnRecord,
@@ -613,6 +614,51 @@ export async function updateKwikEngageConfig(payload: {
   ping: import('./types').KwikEngageStatusData
 }> {
   const response = await api.post('/api/settings/whatsapp/config', payload)
+  return response.data
+}
+
+export interface OrderPackingVideosResponse {
+  success: boolean
+  configured: boolean
+  syncedCount?: number
+  videos: PackingVideo[]
+  syncError?: string
+}
+
+export async function getOrderPackingVideos(
+  orderId: string | number,
+  refresh = false
+): Promise<OrderPackingVideosResponse> {
+  const response = await api.get<OrderPackingVideosResponse>(`/api/orders/${orderId}/packing-videos`, {
+    params: refresh ? { refresh: 'true' } : undefined,
+  })
+  return response.data
+}
+
+export async function syncOrderPackingVideos(orderId: string | number): Promise<OrderPackingVideosResponse> {
+  const response = await api.post<OrderPackingVideosResponse>(`/api/orders/${orderId}/packing-videos/sync`)
+  return response.data
+}
+
+export async function refreshOrderPackingVideoPlayback(
+  orderId: string | number,
+  videoId: number
+): Promise<{ success: boolean; video: PackingVideo }> {
+  const response = await api.post<{ success: boolean; video: PackingVideo }>(
+    `/api/orders/${orderId}/packing-videos/${videoId}/playback`
+  )
+  return response.data
+}
+
+export async function provisionExchangeForwardOrder(returnId: number): Promise<{
+  success: boolean
+  created: boolean
+  exchangeOrderId?: number | null
+  exchangeOrderName?: string | null
+  shopifyOrderId?: string | null
+  reason?: string
+}> {
+  const response = await api.post(`/api/returns/${returnId}/provision-exchange-order`)
   return response.data
 }
 

@@ -116,6 +116,8 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaStub.return.updateMany.mockResolvedValue({ count: 1 });
+    prismaStub.order.updateMany.mockResolvedValue({ count: 1 });
   });
 
   describe('1. Input Validation & Error Handling', () => {
@@ -330,41 +332,54 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
     });
   });
 
-  describe('4. Velocity Webhook Auto-Dispatch for ON_PICKUP Exchanges', () => {
-    it('auto-dispatches replacement forward parcel when reverse pickup is scanned in-transit', async () => {
+  describe('4. Velocity Webhook Dispatch Tab Provisioning for ON_PICKUP Exchanges', () => {
+    it('creates ₹0 Shopify -EX-FWD order and places it in Dispatch tab when reverse pickup is scanned in-transit', async () => {
       const mockReturnRecord = {
         id: 602,
         orderId: 99101,
         isExchange: true,
+        returnStatus: 'PICKUP_SCHEDULED',
         exchangeDispatchMode: 'ON_PICKUP',
         exchangeForwardStatus: 'PENDING',
         returnWaybillNumber: 'REV-ON-PICKUP-1',
+        exchangeVariantId: '5003',
         exchangeTitle: 'XL',
         exchangeSku: 'KURTA-ANARKALI-XL',
+        carrier: 'Velocity',
         order: mockOrder,
+        items: [{ orderItem: mockOrder.items[0], quantity: 1 }],
       };
 
       prismaStub.shipment.findFirst.mockResolvedValueOnce(null);
       prismaStub.return.findFirst.mockResolvedValueOnce(mockReturnRecord);
       prismaStub.return.update.mockResolvedValue({});
+      prismaStub.return.findUnique.mockResolvedValueOnce({
+        ...mockReturnRecord,
+        returnStatus: 'IN_TRANSIT',
+        pickedUpAt: new Date(),
+      });
+      prismaStub.order.findFirst.mockResolvedValueOnce(null);
+      prismaStub.order.create.mockResolvedValueOnce({
+        id: 99155,
+        shopifyOrderId: '1908888602',
+        shopifyOrderName: '#26YOU99101-EX-FWD',
+        status: 'DISPATCH_PENDING',
+        paymentMethod: 'EXCHANGE',
+        totalAmount: 0,
+      });
 
       vi.spyOn(velocityService, 'mapTrackingToShipmentStatus').mockReturnValueOnce({
         shipmentStatus: 'IN_TRANSIT',
         description: 'In Transit',
       });
 
-      const forwardSpy = vi.spyOn(velocityService, 'createExchangeForwardShipment').mockResolvedValueOnce({
-        orderId: '26YOU99101-EX-FWD',
-        shipmentId: 'SHI-FWD-AUTO',
-        awbCode: 'VEL-FWD-AUTO-99',
-        courierName: 'Velocity',
-        labelUrl: 'https://cdn.velocity.in/labels/fwd-auto.pdf',
+      const forwardSpy = vi.spyOn(velocityService, 'createExchangeForwardShipment');
+      const shopifyCreateFwdSpy = vi.spyOn(shopifyService, 'createExchangeForwardOrderOnShopify').mockResolvedValueOnce({
+        shopifyOrderId: '1908888602',
+        shopifyOrderName: '#26YOU99101-EX-FWD',
+        alreadyExisted: false,
       });
-
-      const fulfillSpy = vi.spyOn(shopifyService, 'fulfillOrderOnShopify').mockResolvedValueOnce({
-        success: true,
-        fulfillmentId: '123',
-      });
+      vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValueOnce({ success: true } as any);
 
       const req: any = {
         body: {
@@ -393,25 +408,31 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
 
       expect(statusCode).toBe(200);
       expect(jsonRes.success).toBe(true);
-      expect(forwardSpy).toHaveBeenCalledWith(
+      expect(forwardSpy).not.toHaveBeenCalled();
+      expect(shopifyCreateFwdSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          exchangeItem: expect.objectContaining({
-            sku: 'KURTA-ANARKALI-XL',
-            name: 'XL',
-          }),
+          parentShopifyOrderId: 'gid://shopify/Order/99101',
+          parentOrderName: '#26YOU99101',
+          exchangeOrderName: '26YOU99101-EX-FWD',
+          forwardTrackingNumber: null,
         })
       );
-      expect(fulfillSpy).toHaveBeenCalledWith(
-        'gid://shopify/Order/99101',
-        'VEL-FWD-AUTO-99',
-        'Velocity'
+      expect(prismaStub.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            shopifyOrderId: '1908888602',
+            shopifyOrderName: '#26YOU99101-EX-FWD',
+            totalAmount: 0,
+            paymentMethod: 'EXCHANGE',
+            status: 'DISPATCH_PENDING',
+          }),
+        })
       );
       expect(prismaStub.return.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 602 },
           data: expect.objectContaining({
-            returnStatus: 'IN_TRANSIT',
-            order: { update: { status: 'RETURN_DISPATCHED' } },
+            exchangeForwardStatus: 'READY_FOR_DISPATCH',
           }),
         })
       );
@@ -604,20 +625,37 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
         shopifyReturnId: 'gid://shopify/Return/9900',
       });
 
-      prismaStub.return.create.mockResolvedValueOnce({
+      const createdReturnRow = {
         id: 701,
         orderId: 99101,
         isExchange: true,
+        returnStatus: 'PICKUP_SCHEDULED',
+        exchangeType: 'SIZE',
+        exchangeVariantId: '5003',
+        exchangeSku: 'KURTA-ANARKALI-XL',
         exchangeForwardAwb: 'VEL-FWD-889900',
+        exchangeForwardStatus: 'PENDING',
         exchangeTitle: 'XL',
         carrier: 'Velocity',
-      });
+        order: mockOrder,
+        items: [{ orderItem: mockOrder.items[0], quantity: 1 }],
+      };
+      prismaStub.return.create.mockResolvedValueOnce(createdReturnRow);
+      prismaStub.return.findUnique.mockResolvedValueOnce(createdReturnRow);
+      prismaStub.return.update.mockResolvedValue({});
       prismaStub.order.update.mockResolvedValueOnce({});
+
+      vi.spyOn(shopifyService, 'createExchangeForwardOrderOnShopify').mockResolvedValueOnce({
+        shopifyOrderId: '19099102',
+        shopifyOrderName: '#26YOU99101-EX-FWD',
+        alreadyExisted: false,
+      });
+      vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValueOnce({ success: true } as any);
 
       const createdExchangeOrder = {
         id: 99102,
-        shopifyOrderId: 'EX-FWD-gid://shopify/Order/99101',
-        shopifyOrderName: '26YOU99101-EX-FWD',
+        shopifyOrderId: '19099102',
+        shopifyOrderName: '#26YOU99101-EX-FWD',
         status: 'DISPATCHED',
       };
       prismaStub.order.create.mockResolvedValueOnce(createdExchangeOrder);
@@ -636,13 +674,15 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
       expect(res.returnId).toBe(701);
       expect(res.exchangeForwardAwb).toBe('VEL-FWD-889900');
       expect(res.exchangeForwardOrderId).toBe(99102);
-      expect(res.exchangeForwardOrderName).toBe('26YOU99101-EX-FWD');
+      expect(res.exchangeForwardOrderName).toBe('#26YOU99101-EX-FWD');
 
       expect(prismaStub.order.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            shopifyOrderName: '26YOU99101-EX-FWD',
+            shopifyOrderId: '19099102',
+            shopifyOrderName: '#26YOU99101-EX-FWD',
             paymentMethod: 'EXCHANGE',
+            totalAmount: 0,
             status: 'DISPATCHED',
             items: expect.objectContaining({
               create: expect.arrayContaining([
@@ -1023,6 +1063,7 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
         exchangeVariantId: '47015814660295',
         exchangeSku: 'BT248-Albela-Navy_XXL',
         exchangeTitle: 'XXL',
+        dispatchMode: 'IMMEDIATE',
         carrier: 'Delhivery',
       });
 
@@ -1201,6 +1242,7 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
         exchangeVariantId: '889900',
         exchangeSku: '26YOU-BLUE-XL',
         exchangeTitle: 'Printed Blue Kurta (XL)',
+        dispatchMode: 'IMMEDIATE',
         carrier: 'Velocity',
       });
 
@@ -1252,6 +1294,213 @@ describe('Exchange Orders API & Workflow (/agency-api-tester)', () => {
       expect(searchIndex).toBeGreaterThan(-1);
       expect(orderIdIndex).toBeGreaterThan(-1);
       expect(searchIndex).toBeLessThan(orderIdIndex);
+    });
+  });
+
+  describe('7. Shopify <OrderID>-EX-FWD (₹0) + Pickup Gate + Dispatch Tab + #26YOU6924 Catch-up', () => {
+    it('blocks creating -EX-FWD in Shopify and Dispatch tab before original return pickup is done', async () => {
+      prismaStub.order.findUnique.mockResolvedValueOnce(mockOrder);
+
+      vi.spyOn(velocityService, 'createReverseShipment').mockResolvedValueOnce({
+        awbCode: 'VELR1947751058',
+        shipmentId: 'SHI-REV-6924',
+        courierName: 'Velocity',
+        labelUrl: 'https://cdn.velocity.in/labels/rev.pdf',
+        raw: {},
+      });
+      const shopifyFwdSpy = vi.spyOn(shopifyService, 'createExchangeForwardOrderOnShopify');
+      vi.spyOn(shopifyService, 'registerExchangeOnShopify').mockResolvedValueOnce({
+        success: true,
+        shopifyReturnId: 'gid://shopify/Return/6924',
+      });
+
+      prismaStub.return.create.mockResolvedValueOnce({
+        id: 6924,
+        orderId: 99101,
+        isExchange: true,
+        returnStatus: 'PICKUP_SCHEDULED',
+        exchangeForwardStatus: 'PENDING',
+        exchangeDispatchMode: 'ON_PICKUP',
+        returnWaybillNumber: 'VELR1947751058',
+        carrier: 'Velocity',
+      });
+      prismaStub.order.update.mockResolvedValueOnce({});
+
+      const result = await returnService.createExchange(99101, {
+        returnOrderItemId: 101,
+        returnQuantity: 1,
+        returnReason: 'Size mismatch',
+        exchangeVariantId: '5002',
+        exchangeTitle: 'XL',
+      });
+
+      expect(result.dispatchMode).toBe('ON_PICKUP');
+      expect(result.exchangeForwardOrderId).toBeNull();
+      expect(shopifyFwdSpy).not.toHaveBeenCalled();
+      expect(prismaStub.order.create).not.toHaveBeenCalled();
+
+      prismaStub.return.findUnique.mockResolvedValueOnce({
+        id: 6924,
+        isExchange: true,
+        returnStatus: 'PICKUP_SCHEDULED',
+        pickedUpAt: null,
+        exchangeForwardStatus: 'PENDING',
+        order: { ...mockOrder, shopifyOrderName: '#26YOU6924', shopifyOrderNumber: 6924 },
+        items: [],
+      });
+      const prePickup = await returnService.provisionExchangeForwardOrder(6924, { requirePickupDone: true });
+      expect(prePickup.created).toBe(false);
+      expect(shopifyFwdSpy).not.toHaveBeenCalled();
+    });
+
+    it('creates ₹0 #26YOU6924-EX-FWD on Shopify via orderCreate and syncs AWB back when dispatched', async () => {
+      vi.spyOn(shopifyService, 'graphql')
+        .mockResolvedValueOnce({ orders: { nodes: [] } } as any)
+        .mockResolvedValueOnce({
+          orderCreate: {
+            userErrors: [],
+            order: {
+              id: 'gid://shopify/Order/19099996924',
+              legacyResourceId: '19099996924',
+              name: '#26YOU6924-EX-FWD',
+              createdAt: '2026-12-24T06:00:00Z',
+              totalPriceSet: { shopMoney: { amount: '0.00', currencyCode: 'INR' } },
+            },
+          },
+        } as any);
+      vi.spyOn(shopifyService, 'fetchOrder').mockResolvedValueOnce({
+        id: 19079003177159,
+        name: '#26YOU6924',
+        email: 'buyer@youthnic.shop',
+        currency: 'INR',
+        customer: { id: 99887766, first_name: 'Riya', last_name: 'Patel', email: 'buyer@youthnic.shop' },
+        shipping_address: {
+          first_name: 'Riya',
+          last_name: 'Patel',
+          address1: '12 Ring Road',
+          city: 'Surat',
+          province: 'Gujarat',
+          province_code: 'GJ',
+          zip: '395002',
+          country_code: 'IN',
+          phone: '9876543210',
+        },
+        billing_address: null,
+      } as any);
+
+      const created = await shopifyService.createExchangeForwardOrderOnShopify({
+        parentShopifyOrderId: '19079003177159',
+        parentOrderName: '#26YOU6924',
+        exchangeItem: {
+          variantId: '47015814660295',
+          sku: 'KURTA-XL',
+          title: 'Cotton Kurta',
+          variantTitle: 'XL',
+          quantity: 1,
+        },
+        tags: ['#CONFIRMED', '#DISPATCH_THIS'],
+      });
+
+      expect(created.shopifyOrderId).toBe('19099996924');
+      expect(created.shopifyOrderName).toBe('#26YOU6924-EX-FWD');
+      expect(created.alreadyExisted).toBe(false);
+
+      const gqlCall = vi.mocked(shopifyService.graphql).mock.calls[1];
+      const vars = gqlCall[1] as any;
+      expect(vars.order.name).toBe('#26YOU6924-EX-FWD');
+      expect(vars.order.financialStatus).toBe('PAID');
+      expect(vars.order.lineItems[0].priceSet.shopMoney.amount).toBe('0.00');
+      expect(vars.order.tags).toEqual(expect.arrayContaining(['EXCHANGE_FORWARD', 'REPLACEMENT', '#CONFIRMED', '#DISPATCH_THIS']));
+
+      const { classifyOrderTab } = await import('../src/modules/orders/order-tabs');
+      const { syncExchangeForwardAwbForReplacement } = await import('../src/modules/returns/return-tracking');
+
+      const tab = classifyOrderTab({
+        status: 'DISPATCH_PENDING',
+        paymentMethod: 'EXCHANGE',
+        financialStatus: 'paid',
+        tags: 'EXCHANGE_FORWARD, REPLACEMENT, #CONFIRMED, #DISPATCH_THIS',
+      } as any);
+      expect(tab).toBe('dispatch');
+
+      prismaStub.return.findFirst.mockResolvedValueOnce({
+        id: 6924,
+        exchangeForwardAwb: null,
+        exchangeForwardStatus: 'READY_FOR_DISPATCH',
+      });
+      prismaStub.return.update.mockResolvedValueOnce({});
+
+      await syncExchangeForwardAwbForReplacement(
+        {
+          shopifyOrderId: '19099996924',
+          shopifyOrderName: '#26YOU6924-EX-FWD',
+          paymentMethod: 'EXCHANGE',
+          tags: 'EXCHANGE_FORWARD, Parent:26YOU6924',
+        },
+        'VELP9996924'
+      );
+
+      expect(prismaStub.return.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order: expect.objectContaining({ shopifyOrderName: { in: ['26YOU6924', '#26YOU6924'] } }),
+          }),
+        })
+      );
+      expect(prismaStub.return.update).toHaveBeenCalledWith({
+        where: { id: 6924 },
+        data: { exchangeForwardAwb: 'VELP9996924', exchangeForwardStatus: 'DISPATCHED' },
+      });
+    });
+
+    it('triggers -EX-FWD provisioning via Delhivery/poll applyReturnCarrierScan and catch-up >= 26YOU6924', async () => {
+      const { applyReturnCarrierScan } = await import('../src/modules/returns/return-tracking');
+      const pickedReturn = {
+        id: 6925,
+        orderId: 69250,
+        isExchange: true,
+        returnStatus: 'PICKUP_SCHEDULED',
+        pickedUpAt: null,
+        exchangeForwardStatus: 'PENDING',
+        returnWaybillNumber: 'DELH-REV-6925',
+        exchangeVariantId: '5009',
+        exchangeSku: 'SKU-6925-L',
+        exchangeTitle: 'L',
+        carrier: 'Delhivery',
+        trackingHistory: [],
+        order: { ...mockOrder, id: 69250, shopifyOrderId: '19079996925', shopifyOrderName: '#26YOU6925', shopifyOrderNumber: 6925 },
+        items: [],
+      };
+      prismaStub.return.findFirst.mockResolvedValueOnce(pickedReturn);
+      prismaStub.return.findUnique.mockResolvedValueOnce({ ...pickedReturn, returnStatus: 'PICKED_UP', pickedUpAt: new Date() });
+      prismaStub.order.findFirst.mockResolvedValueOnce(null);
+      prismaStub.order.create.mockResolvedValueOnce({ id: 996925, shopifyOrderId: '1908886925', shopifyOrderName: '#26YOU6925-EX-FWD', status: 'DISPATCH_PENDING' });
+      vi.spyOn(shopifyService, 'createExchangeForwardOrderOnShopify').mockResolvedValueOnce({
+        shopifyOrderId: '1908886925',
+        shopifyOrderName: '#26YOU6925-EX-FWD',
+        alreadyExisted: false,
+      });
+      vi.spyOn(shopifyService, 'addOrderTags').mockResolvedValueOnce({ success: true } as any);
+
+      await applyReturnCarrierScan('DELH-REV-6925', {
+        statusType: 'PU',
+        status: 'Picked Up',
+        location: 'Surat',
+        remarks: 'Reverse pickup completed',
+        scannedAt: new Date(),
+      });
+
+      expect(prismaStub.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ shopifyOrderName: '#26YOU6925-EX-FWD', status: 'DISPATCH_PENDING', totalAmount: 0 }),
+        })
+      );
+
+      prismaStub.return.findMany.mockResolvedValueOnce([{ id: 6924 }]);
+      const provSpy = vi.spyOn(returnService, 'provisionExchangeForwardOrder').mockResolvedValueOnce({ created: true });
+      const count = await returnService.syncPendingExchangeForwardOrders();
+      expect(count).toBe(1);
+      expect(provSpy).toHaveBeenCalledWith(6924, { requirePickupDone: true });
     });
   });
 });

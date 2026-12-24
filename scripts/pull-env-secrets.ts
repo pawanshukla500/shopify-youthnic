@@ -28,6 +28,9 @@ const SECRET_KEYS = [
   // Optional gateway settlement API keys (Payments & Accounts)
   'PHONEPE_CLIENT_SECRET',
   'EASEBUZZ_SALT',
+  // VMS Packing Video API
+  'VMS_API_KEY',
+  'VMS_API_ENDPOINT_URL',
 ];
 
 const REMOTE_ENV_PATH = '/opt/shopify/Shopify/.env';

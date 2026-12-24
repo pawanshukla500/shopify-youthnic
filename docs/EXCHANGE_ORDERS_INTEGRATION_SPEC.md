@@ -3,12 +3,12 @@
 ## 1. Overview
 In fashion e-commerce, customers frequently request a **size exchange** (e.g., Size M &rarr; Size L) rather than returning for a monetary refund. 
 
-This document defines how **Shopify Youthnic OMS** orchestrates size exchanges between:
-1. **Shopify Admin GraphQL API**: Registers the return and links the replacement variant (`exchangeLineItems`), automatically generating a new `FulfillmentOrder`.
-2. **Velocity Shipping Aggregator**: Orchestrates the dual-movement logistics:
-   - **Reverse Leg**: Pick up old size from customer's residence to Surat Warehouse (`WHGSYR`).
-   - **Forward Leg**: Dispatch replacement size from Surat Warehouse to customer with prepaid shipping label.
-3. **Youthnic OMS Frontend & Backend**: Centralized order actions, dual-AWB tracking, and automated state transitions.
+This document defines how **Shopify Youthnic OMS** orchestrates exchanges between:
+1. **Shopify Admin GraphQL API**: Registers the reverse return (`returnCreate`) on the parent order and creates a companion **₹0 `<OrderID>-EX-FWD` Shopify Order** (`orderCreate` with `financialStatus: PAID`, `priceSet: 0.00`, `#CONFIRMED`, `#DISPATCH_THIS`) only after the original order's reverse pickup is done (in `ON_PICKUP` mode, default from `#26YOU6924` onward).
+2. **Velocity / Delhivery Shipping**: Orchestrates the dual-movement logistics:
+   - **Reverse Leg**: Pick up old item from customer's residence to Surat Warehouse (`WHGSYR`).
+   - **Forward Leg (`<OrderID>-EX-FWD`)**: Placed into Youthnic **Ready to Dispatch** (`dispatch` tab, `#CONFIRMED` + `#DISPATCH_THIS`) once pickup completes so the warehouse dispatches via the standard courier workflow.
+3. **Youthnic OMS Frontend & Backend**: Centralized order actions, pickup-gated Shopify order provisioning, Dispatch tab queueing, and dual-AWB tracking.
 
 ---
 
@@ -89,12 +89,11 @@ mutation ReturnCreate($returnInput: ReturnInput!) {
 - **Action:** Velocity manifests forward replacement parcel, assigns best courier, and provides an official shipping label URL.
 
 ### 3.3 Dispatch Strategies
-1. **IMMEDIATE (Default / Customer Delight)**:
-   - Manifests the forward replacement parcel immediately when the exchange is requested.
-   - Warehouse packs and ships Size L right away.
-2. **ON_PICKUP (Safe)**:
-   - Leaves forward shipment in `PENDING` state.
-   - When Velocity sends a webhook scan indicating the reverse parcel is `PICKED_UP` or `IN_TRANSIT`, the system automatically calls `velocityService.createExchangeForwardShipment(...)` and fulfills on Shopify.
+1. **ON_PICKUP (Default, from `26YOU6924-EX-FWD` onward)**:
+   - Books only the reverse pickup initially and keeps `<OrderID>-EX-FWD` out of Shopify and out of the Dispatch tab until pickup is completed.
+   - When Velocity webhook (`velocity-webhooks.ts`), Delhivery webhook / tracking poll (`applyReturnCarrierScan`), warehouse scan (`scanReturn` / `return-scan.service.ts`), or `syncPendingExchangeForwardOrders` catch-up confirms pickup (`PICKED_UP`, `IN_TRANSIT`, `RECEIVED`, `QC_PENDING`, `QC_APPROVED`), the system creates the ₹0 `<OrderID>-EX-FWD` order in **Shopify** (`orderCreate` at `0.00`, `PAID`, `#CONFIRMED`, `#DISPATCH_THIS`) and inserts/links it into OMS `DISPATCH_PENDING` (`dispatch` tab), moving `Return.exchangeForwardStatus` to `READY_FOR_DISPATCH`.
+2. **IMMEDIATE (Opt-in)**:
+   - Manifests the forward replacement parcel immediately, creates the ₹0 `<OrderID>-EX-FWD` order in Shopify (`orderCreate`), fulfills it with the manifested AWB, and records it in OMS (`DISPATCHED`).
 
 ---
 

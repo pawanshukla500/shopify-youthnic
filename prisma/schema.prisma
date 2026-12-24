@@ -126,6 +126,7 @@ model Order {
   shipment            Shipment?
   additionalShipments AdditionalShipment[]
   returns             Return[]
+  packingVideos       PackingVideo[]
   accountTrailEvents AccountTrailEvent[]
   notifications      Notification[]
   syncLogs           SyncLog[]
@@ -852,6 +853,7 @@ enum SyncType {
   PAYMENT_VERIFY
   WEBHOOK_RECEIVE
   ACCOUNT_TRAIL_BACKFILL
+  VMS_VIDEO_SYNC
 }
 
 enum SyncLogStatus {
@@ -1206,4 +1208,37 @@ model FinancialEvent {
   @@index([orderId])
   @@index([returnId])
   @@index([reference])
+}
+
+model PackingVideo {
+  id                Int       @id @default(autoincrement())
+  orderId           Int
+  order             Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vmsVideoId        String    @unique
+  vmsOrderId        String
+  trackingId        String?
+  marketplace       String?
+  stationId         String?
+  startedAt         DateTime?
+  endedAt           DateTime?
+  recordedAt        DateTime?
+  durationMs        Int?
+  sizeBytes         Float?
+  mimeType          String?
+  width             Int?
+  height            Int?
+  fps               Int?
+  uploadStatus      String    @default("completed")
+  uploadedAt        DateTime?
+  reviewStatus      String?
+  playbackUrl       String?
+  playbackExpiresAt DateTime?
+  playbackFetchedAt DateTime?
+  syncedAt          DateTime  @default(now())
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([orderId, recordedAt])
+  @@index([vmsOrderId])
+  @@index([trackingId])
 }

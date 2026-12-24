@@ -16,6 +16,7 @@ import { processPickupBatches } from '../modules/delhivery/pickup-batch.service'
 import returnScanService from '../modules/returns/return-scan.service';
 import { syncPendingRefundDetails } from '../modules/returns/refund-details';
 import omsGuruSyncService from '../modules/omsguru/omsguru-sync.service';
+import vmsService from '../modules/vms/vms.service';
 
 /**
  * Scheduler
@@ -261,6 +262,24 @@ class Scheduler {
             });
           } catch (error: any) {
             logger.error('[CRON] Velocity financial sync failed', { error: error.message });
+          }
+        },
+        { timezone: 'Asia/Kolkata' }
+      )
+    );
+
+    // 11. VMS packing video sync — map recent completed recordings to orders & cache playback links
+    this.jobs.push(
+      cron.schedule(
+        config.cron.vmsVideoSync || '*/15 * * * *',
+        async () => {
+          if (!vmsService.isConfigured()) return;
+          logger.info('[CRON] Running VMS packing video sync...');
+          try {
+            const res = await vmsService.syncRecentVideos(100);
+            logger.info('[CRON] VMS packing video sync completed', res);
+          } catch (error: any) {
+            logger.error('[CRON] VMS packing video sync failed', { error: error.message });
           }
         },
         { timezone: 'Asia/Kolkata' }

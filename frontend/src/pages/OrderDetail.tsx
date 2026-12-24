@@ -24,6 +24,7 @@ import {
   syncExternalOrderFulfillment,
   getOrderShippingOptions,
   searchExchangeSkus,
+  provisionExchangeForwardOrder,
   type SkuListingOption,
 } from '../shared/api'
 import { ORDER_TABS, carrierTrackingUrl, formatDate, formatMoney, labelize, isVelocityCourier, normalizeCourierName, getCourierLogoUrl } from '../shared/lib'
@@ -39,6 +40,7 @@ import { OrderActivityFeed } from '../components/OrderActivityFeed'
 import { OrderPaymentEvidence } from '../components/OrderPaymentEvidence'
 import { OrderPickupStatus } from '../components/OrderPickupStatus'
 import { OrderOmsGuru } from '../components/OrderOmsGuru'
+import { OrderPackingVideo } from '../components/OrderPackingVideo'
 import { PickupActionButtons } from '../components/PickupActionModal'
 import { RefundDetailsCard } from '../components/RefundDetailsCard'
 import { ORDER_SECTIONS, contactPhone, hasCustomerDelivery, type OrderSection } from '../shared/order-workspace'
@@ -654,7 +656,9 @@ export function OrderDetail() {
     order.financialStatus === 'paid' ||
     (!order.financialStatus && Boolean(order.paymentVerified))
   const paymentPill =
-    order.financialStatus === 'refunded'
+    order.paymentMethod === 'EXCHANGE'
+      ? { label: 'Exchange (₹0)', tone: 'shopify-pill-neutral' }
+      : order.financialStatus === 'refunded'
       ? { label: 'Refunded', tone: 'shopify-pill-neutral' }
       : order.financialStatus === 'partially_refunded'
         ? { label: 'Partially refunded', tone: 'shopify-pill-pending' }
@@ -889,6 +893,7 @@ export function OrderDetail() {
           }}>{tab.label}
             {tab.key === 'overview' && itemCount ? <span className="order-tab-count">{itemCount}</span> : null}
             {tab.key === 'returns' && order.returns?.length ? <span className="order-tab-count">{order.returns.length}</span> : null}
+            {tab.key === 'packing-video' && order.packingVideos?.length ? <span className="order-tab-count">{order.packingVideos.length}</span> : null}
           </button>
       ))}
     </div>
@@ -1693,6 +1698,9 @@ export function OrderDetail() {
               <EmptyState title="No notifications" description="Messages sent for this order will appear here." icon="box" />
             )}
           </Panel>
+        </section>
+        <section className="order-section" id="order-section-packing-video" role="tabpanel" aria-labelledby="order-tab-packing-video" tabIndex={-1} hidden={section !== 'packing-video'}>
+          <OrderPackingVideo order={order} active={section === 'packing-video'} />
         </section>
       </div>
 
@@ -3189,7 +3197,7 @@ function ExchangeModal({
   const [selectedVariantId, setSelectedVariantId] = useState<string>('')
   const [reason, setReason] = useState<string>('Size mismatch')
   const [carrier, setCarrier] = useState<string>('Velocity')
-  const [dispatchMode, setDispatchMode] = useState<'IMMEDIATE' | 'ON_PICKUP'>('IMMEDIATE')
+  const [dispatchMode, setDispatchMode] = useState<'IMMEDIATE' | 'ON_PICKUP'>('ON_PICKUP')
   const [loadingOptions, setLoadingOptions] = useState(false)
   const [exchangeOptions, setExchangeOptions] = useState<any[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -3601,8 +3609,8 @@ function ExchangeModal({
                 disabled={submitting}
                 style={{ width: '100%' }}
               >
+                <option value="ON_PICKUP">After Return Pickup (Recommended)</option>
                 <option value="IMMEDIATE">Immediate Dispatch</option>
-                <option value="ON_PICKUP">Dispatch on Pickup</option>
               </select>
             </FormField>
           </div>
@@ -3610,8 +3618,8 @@ function ExchangeModal({
           <div style={{ padding: '10px 14px', borderRadius: 'var(--radius-md)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', fontSize: '12px', color: 'var(--muted)', lineHeight: 1.5 }}>
             <strong style={{ color: 'var(--ink)', display: 'block', marginBottom: '2px' }}>How this exchange works:</strong>
             1. <strong>Reverse Leg:</strong> {carrier} books a doorstep pickup from the customer to Surat Warehouse.<br />
-            2. <strong>Forward Leg:</strong> {dispatchMode === 'IMMEDIATE' ? (isSkuExchange ? 'Replacement SKU parcel will be manifested immediately with a fresh shipping label.' : 'Replacement size will be manifested immediately with a fresh shipping label.') : 'Replacement will be dispatched once courier scans the return parcel.'}<br />
-            3. <strong>Shopify:</strong> A Return with replacement exchange item is registered, linking both journeys without refunding.
+            2. <strong>Forward Order (&lt;OrderID&gt;-EX-FWD at ₹0):</strong> {dispatchMode === 'ON_PICKUP' ? 'Waits until original return pickup is scanned, then creates the ₹0 replacement order in Shopify and places it in the Dispatch tab.' : (isSkuExchange ? 'Creates the ₹0 replacement SKU order in Shopify and manifests a fresh shipping label immediately.' : 'Creates the ₹0 replacement size order in Shopify and manifests a fresh shipping label immediately.')}<br />
+            3. <strong>Shopify &amp; Dispatch:</strong> Linked without refunding, with sale amount ₹0.
           </div>
         </div>
 
@@ -3634,10 +3642,29 @@ function ExchangeModal({
 }
 
 function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; orderName?: string }) {
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [provisioning, setProvisioning] = useState(false)
   const forwardDelivered = record.exchangeForwardStatus === 'DELIVERED'
+  const reversePickedUp = Boolean(record.pickedUpAt) || ['PICKED_UP', 'IN_TRANSIT', 'RECEIVED', 'QC_PENDING', 'QC_APPROVED'].includes(record.returnStatus)
   const reverseDelivered = record.returnStatus === 'RECEIVED' || record.returnStatus === 'QC_APPROVED'
-  const exchangeOrderName = `${(orderName || '').replace('#', '')}-EX-FWD`
+  const exchangeOrderName = `${(orderName || '').replace(/^#/, '')}-EX-FWD`
   const isSkuExchange = record.exchangeType === 'SKU'
+  const hasForwardOrderInDispatch = record.exchangeForwardStatus === 'READY_FOR_DISPATCH' || Boolean(record.exchangeForwardAwb)
+  const handleManualProvision = async () => {
+    setProvisioning(true)
+    try {
+      const res = await provisionExchangeForwardOrder(record.id)
+      toast.toast('success', `Created ${res.exchangeOrderName || exchangeOrderName} in Shopify & Dispatch tab.`)
+      await queryClient.invalidateQueries({ queryKey: ['order'] })
+      await queryClient.invalidateQueries({ queryKey: ['orders'] })
+      await queryClient.invalidateQueries({ queryKey: ['returns'] })
+    } catch (err) {
+      toast.toast('error', apiError(err))
+    } finally {
+      setProvisioning(false)
+    }
+  }
   return (
     <div className="active-return-card is-exchange">
       <div>
@@ -3678,9 +3705,13 @@ function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; order
           <div>
             <div className="order-return-label">2. Forward Dispatch (Replacement)</div>
             <div style={{ marginTop: '4px' }}>
-              <strong className="mono" style={{ fontSize: '13px', color: 'var(--ink)' }}>{record.exchangeForwardAwb || (record.exchangeDispatchMode === 'ON_PICKUP' ? 'Dispatches on Pickup' : 'Pending')}</strong>
+              <strong className="mono" style={{ fontSize: '13px', color: 'var(--ink)' }}>
+                {record.exchangeForwardAwb || (hasForwardOrderInDispatch ? `${exchangeOrderName} (In Dispatch tab)` : 'Awaiting Return Pickup')}
+              </strong>
               <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '2px' }}>
-                Status: <span style={{ fontWeight: 600, color: forwardDelivered ? 'var(--tone-success-fg)' : 'var(--tone-info-fg)' }}>{record.exchangeForwardStatus || 'PENDING'}</span>
+                Status: <span style={{ fontWeight: 600, color: forwardDelivered ? 'var(--tone-success-fg)' : hasForwardOrderInDispatch ? 'var(--tone-info-fg)' : 'var(--tone-warning-fg)' }}>
+                  {record.exchangeForwardStatus === 'READY_FOR_DISPATCH' ? 'In Dispatch tab (₹0 Shopify order created)' : record.exchangeForwardStatus || 'PENDING'}
+                </span>
               </div>
             </div>
             <div style={{ display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap' }}>
@@ -3708,9 +3739,22 @@ function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; order
                   <span>Print Label</span>
                 </a>
               )}
+              {reversePickedUp && (!record.exchangeForwardStatus || record.exchangeForwardStatus === 'PENDING') && (
+                <Button
+                  type="button"
+                  className="button-primary"
+                  loading={provisioning}
+                  disabled={provisioning}
+                  onClick={handleManualProvision}
+                  style={{ fontSize: '12px', padding: '4px 10px' }}
+                >
+                  <Icon name="package" size={13} />
+                  <span>Create in Shopify & Dispatch</span>
+                </Button>
+              )}
             </div>
-            {record.exchangeForwardAwb && (
-              <div style={{ marginTop: '8px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {hasForwardOrderInDispatch && (
+              <div style={{ marginTop: '8px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <span style={{ color: 'var(--muted)' }}>Exchange Order:</span>
                 <Link
                   to={`/orders?search=${encodeURIComponent(exchangeOrderName)}`}
@@ -3723,7 +3767,7 @@ function ActiveExchangeCard({ record, orderName }: { record: ReturnRecord; order
                   className={`micro-badge ${forwardDelivered ? 'micro-badge-emerald' : record.exchangeForwardStatus === 'IN_TRANSIT' ? 'micro-badge-purple' : 'micro-badge-emerald'}`}
                   style={{ fontSize: '12px' }}
                 >
-                  {forwardDelivered ? 'Delivered' : record.exchangeForwardStatus === 'IN_TRANSIT' ? 'In Transit' : 'Ready to Ship'}
+                  {forwardDelivered ? 'Delivered' : record.exchangeForwardStatus === 'IN_TRANSIT' ? 'In Transit' : record.exchangeForwardStatus === 'READY_FOR_DISPATCH' ? 'In Dispatch Tab' : 'Ready to Ship'}
                 </span>
               </div>
             )}

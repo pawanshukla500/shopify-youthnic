@@ -69,7 +69,7 @@ function nextStep(p: OrderNextStepProps): Step {
     }
   }
   if (order.status === 'RTO_DELIVERED') {
-    if (order.paymentMethod !== 'COD' && order.financialStatus !== 'refunded') {
+    if (order.paymentMethod !== 'COD' && order.paymentMethod !== 'EXCHANGE' && order.financialStatus !== 'refunded') {
       return {
         tone: 'warn',
         title: 'Back at the warehouse: refund due',
@@ -77,7 +77,15 @@ function nextStep(p: OrderNextStepProps): Step {
         action: { label: 'Refund RTO order', icon: 'dollar', onClick: p.onRtoRefund, loading: p.refundingRto },
       }
     }
-    return { tone: 'neutral', title: 'Back at the warehouse (RTO)', text: order.paymentMethod === 'COD' ? 'COD order: no payment was taken, so nothing to refund.' : 'Refunded.' }
+    return {
+      tone: 'neutral',
+      title: 'Back at the warehouse (RTO)',
+      text: order.paymentMethod === 'EXCHANGE'
+        ? 'Exchange replacement order (₹0): nothing to refund.'
+        : order.paymentMethod === 'COD'
+        ? 'COD order: no payment was taken, so nothing to refund.'
+        : 'Refunded.',
+    }
   }
   if (order.status === 'RTO_INITIATED') {
     return { tone: 'warn', title: 'Coming back to the warehouse (RTO)', text: `${courierName} is returning the parcel. Nothing to do until it arrives.` }
@@ -90,11 +98,22 @@ function nextStep(p: OrderNextStepProps): Step {
   }
 
   if (p.isDispatchNeeded) {
+    const isExchangeOrder = order.paymentMethod === 'EXCHANGE'
     const overdue = order.isDispatchOverdue ? ` Dispatch is ${order.dispatchOverdueHours || 0}h past the 24h target.` : ''
     return {
       tone: order.isDispatchOverdue ? 'danger' : 'info',
-      title: p.isPrepaid ? 'Paid: ready to dispatch' : 'COD confirmed: ready to dispatch',
-      text: `${p.isPrepaid ? `Paid online${order.paymentProvider ? ` via ${order.paymentProvider}` : ''}.` : 'The customer confirmed the COD order.'} Book shipment with courier partner.${overdue}`,
+      title: isExchangeOrder
+        ? 'Exchange replacement: ready to dispatch'
+        : p.isPrepaid
+        ? 'Paid: ready to dispatch'
+        : 'COD confirmed: ready to dispatch',
+      text: `${
+        isExchangeOrder
+          ? 'Zero-value replacement order unlocked after return pickup.'
+          : p.isPrepaid
+          ? `Paid online${order.paymentProvider ? ` via ${order.paymentProvider}` : ''}.`
+          : 'The customer confirmed the COD order.'
+      } Book shipment with courier partner.${overdue}`,
       action: { label: `Dispatch with ${isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber) ? 'Velocity' : 'Delhivery'}`, icon: 'package', onClick: p.onDispatch, loading: p.dispatching, disabled: !p.canDispatch || p.dispatching },
     }
   }

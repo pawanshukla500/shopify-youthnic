@@ -257,6 +257,7 @@ export interface Order {
   weightDiscrepancyNote?: string | null
   shippingZone?: string
   shippingZoneCode?: string
+  packingVideos?: PackingVideo[]
   deliverOrderCount?: number | null
   rtoRiskLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | null
   rtoRiskReason?: string | null
@@ -430,6 +431,34 @@ export interface ReturnRecord {
   updatedAt: string
   items?: ReturnItem[]
   order?: Order
+}
+
+export interface PackingVideo {
+  id: number
+  orderId: number
+  vmsVideoId: string
+  vmsOrderId: string
+  trackingId: string | null
+  marketplace: string | null
+  stationId: string | null
+  startedAt: string | null
+  endedAt: string | null
+  recordedAt: string | null
+  durationMs: number | null
+  sizeBytes: number | null
+  mimeType: string | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  uploadStatus: string
+  uploadedAt: string | null
+  reviewStatus: string | null
+  playbackUrl: string | null
+  playbackExpiresAt: string | null
+  playbackFetchedAt: string | null
+  syncedAt: string
+  createdAt: string
+  updatedAt: string
 }
 
 export interface AccountTrailEvent {

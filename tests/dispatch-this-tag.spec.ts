@@ -741,7 +741,7 @@ describe('Ready to Dispatch #DISPATCH_THIS Tag Lifecycle & Backfill', () => {
         id: 903,
         shopifyOrderId: '7903',
         status: 'NEW',
-        tags: 'COD, GoKwik',
+        tags: 'GoKwik, COD',
         financialStatus: 'pending',
         fulfillmentStatus: null,
         paymentMethod: 'COD',

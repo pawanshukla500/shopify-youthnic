@@ -1408,6 +1408,18 @@ await shopifyService.syncOrderToDb(order);
     });
     const byShopifyId = new Map(localOrders.map((row) => [row.shopifyOrderId, row]));
 
+    const tagKey = (raw?: string | null) =>
+      Array.from(
+        new Set(
+          (raw || '')
+            .split(',')
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      )
+        .sort()
+        .join(',');
+
     let updated = 0;
     for (const shopifyOrder of recentOpen) {
       const sid = shopifyOrder.id.toString();
@@ -1416,10 +1428,9 @@ await shopifyService.syncOrderToDb(order);
         tags: shopifyOrder.tags,
         financialStatus: shopifyOrder.financial_status,
         paymentMethod:
-          local?.paymentMethod ||
-          (typeof (shopifyService as any).detectPaymentMethod === 'function'
+          typeof (shopifyService as any).detectPaymentMethod === 'function'
             ? (shopifyService as any).detectPaymentMethod(shopifyOrder)
-            : undefined),
+            : local?.paymentMethod,
         paymentVerified: local?.paymentVerified,
       };
       const approvedInShopify = isApprovedForDispatch(shopifySnapshot as any);
@@ -1429,7 +1440,7 @@ await shopifyService.syncOrderToDb(order);
         isHighRtoCancel({ tags: shopifyOrder.tags });
       const localNeedsPromotion =
         Boolean(local) && local!.status === 'NEW' && (approvedInShopify || cancelledInShopify);
-      const tagsChanged = (local?.tags || '') !== (shopifyOrder.tags || '');
+      const tagsChanged = tagKey(local?.tags) !== tagKey(shopifyOrder.tags);
       const statusChanged =
         (local?.financialStatus || '') !== (shopifyOrder.financial_status || '') ||
         (local?.fulfillmentStatus || '') !== (shopifyOrder.fulfillment_status || '');

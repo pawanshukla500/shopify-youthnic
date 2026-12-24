@@ -896,16 +896,45 @@ export class VelocityFinancialSyncService {
       };
 
       // Backfill Velocity labelUrl when shipment was created externally (e.g. via OMS Guru)
-      if (!order.shipment.labelUrl) {
+      const trackedLabelUrl = typeof this.vService.extractLabelUrl === 'function'
+        ? this.vService.extractLabelUrl(vTracking.raw)
+        : vTracking.raw?.label_url;
+      let resolvedLabelUrl: string | undefined =
+        typeof trackedLabelUrl === 'string' && trackedLabelUrl ? trackedLabelUrl : undefined;
+
+      if (!resolvedLabelUrl && !order.shipment.labelUrl) {
         try {
           const fwd = await this.vService.getForwardOrderDetails({ awb: waybill });
-          const payload = fwd?.payload || fwd?.data || fwd?.result || fwd;
-          if (payload?.label_url) {
-            updateData.labelUrl = String(payload.label_url);
-          }
+          const extracted = typeof this.vService.extractLabelUrl === 'function'
+            ? this.vService.extractLabelUrl(fwd)
+            : (fwd?.payload || fwd?.data || fwd?.result || fwd)?.label_url;
+          if (extracted) resolvedLabelUrl = String(extracted);
         } catch {
           // Non-fatal label lookup
         }
+      }
+      if (resolvedLabelUrl && resolvedLabelUrl !== order.shipment.labelUrl) {
+        updateData.labelUrl = resolvedLabelUrl;
+      }
+
+      // Archive official carrier PDF into Firebase Storage against the order if missing
+      const activeLabelUrl = resolvedLabelUrl || order.shipment.labelUrl;
+      if (!order.shipment.labelStoragePath) {
+        import('../../routes/api-helpers')
+          .then(({ cacheOrderLabelPdf, extractOmsGuruCandidateIds }) =>
+            cacheOrderLabelPdf({
+              orderId: order.id,
+              shipmentId: order.shipment!.id,
+              waybill,
+              labelUrl: activeLabelUrl,
+              storagePath: order.shipment!.labelStoragePath,
+              courier: order.shipment!.courier || 'Velocity',
+              orderName: order.shopifyOrderName,
+              externalShipmentId: (order.shipment as any).externalShipmentId,
+              candidateOrderIds: extractOmsGuruCandidateIds(order),
+            })
+          )
+          .catch(() => undefined);
       }
 
       if (vTracking.pickupDate && !order.shipment.omsManifestedAt) {

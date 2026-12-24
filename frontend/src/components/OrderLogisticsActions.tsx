@@ -8,6 +8,7 @@ import {
   openPrintableOrderInvoice,
   openPrintableOrderLabel,
   openPrintableOrderLabelAndInvoice,
+  refreshOrderLabel,
   syncExternalOrderFulfillment,
 } from '../shared/api'
 import { carrierTrackingUrl, isVelocityCourier, normalizeCourierName } from '../shared/lib'
@@ -245,6 +246,20 @@ export function OrderLogisticsActions({
                     }}
                   >
                     Download label
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      run('refetch the label', async () => {
+                        const res = await refreshOrderLabel(order.id)
+                        toast(res.pdfReady ? 'success' : 'error', res.message || `Refetched label for ${order.shopifyOrderName}`)
+                        onChanged()
+                      })
+                    }}
+                  >
+                    Refetch label
                   </button>
                   {!isVel ? (
                     <button

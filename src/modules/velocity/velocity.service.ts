@@ -7,6 +7,59 @@ import { Order, OrderItem, ShipmentStatus } from '@prisma/client';
 import { isPrepaidOrder } from '../orders/order-tabs';
 import { isExpiredSignedUrl } from '../../utils/signed-url';
 
+export function isVelocityLabelUrlCandidate(u: unknown): u is string {
+  if (typeof u !== 'string') return false;
+  const trimmed = u.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  // Never treat HTML carrier tracking pages as printable PDF labels
+  return !/\/track(\/|$)/i.test(trimmed);
+}
+
+/**
+ * Recursively extracts the first usable shipping-label PDF/document URL from any
+ * Velocity API payload (`order-tracking`, `order-details`, `shipments`, webhooks).
+ */
+export function extractVelocityLabelUrl(payload: any): string | null {
+  if (!payload) return null;
+  if (typeof payload === 'string') {
+    return isVelocityLabelUrlCandidate(payload) ? payload.trim() : null;
+  }
+  const visited = new Set<any>();
+  const keys = [
+    'label_url',
+    'shipping_label_url',
+    'labelUrl',
+    'shippingLabelUrl',
+    'label_pdf',
+    'pdf_url',
+    'label',
+    'document_url',
+  ];
+  const walk = (node: any, depth: number): string | null => {
+    if (!node || typeof node !== 'object' || visited.has(node) || depth > 4) return null;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const entry of node) {
+        const found = walk(entry, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    for (const k of keys) {
+      const val = (node as any)[k];
+      if (isVelocityLabelUrlCandidate(val)) return val.trim();
+    }
+    for (const nestedKey of ['tracking_data', 'data', 'payload', 'result', 'order', 'shipment', 'packages', 'documents']) {
+      if ((node as any)[nestedKey]) {
+        const found = walk((node as any)[nestedKey], depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walk(payload, 0);
+}
+
 export const DEFAULT_VELOCITY_CARRIER_PRIORITY: Record<string, number> = {
   'ekart standard': 1,
   'ekart': 1,
@@ -559,7 +612,7 @@ export class VelocityService {
             awbCode: String(awb).trim(),
             courierName: 'Velocity',
             courierCompanyId: p.courier_company_id || p.carrier_id,
-            labelUrl: p.label_url || '',
+            labelUrl: extractVelocityLabelUrl(p) || '',
             assignedDateTime: p.assigned_date_time?.date || p.assigned_date_time,
             charges: p.charges,
             raw: details,
@@ -602,7 +655,7 @@ export class VelocityService {
           awbCode: awb,
           courierName: 'Velocity',
           courierCompanyId: attr.carrier?.id || attr.carrier_id,
-          labelUrl: attr.label_url || '',
+          labelUrl: extractVelocityLabelUrl(attr) || '',
           assignedDateTime: attr.assigned_date_time || attr.created_at,
           charges: attr.charges,
           raw: match,
@@ -665,7 +718,7 @@ export class VelocityService {
         awbCode: awb,
         courierName: 'Velocity',
         courierCompanyId: p.courier_company_id || p.carrier_id,
-        labelUrl: p.label_url || '',
+        labelUrl: extractVelocityLabelUrl(p) || '',
         assignedDateTime: p.assigned_date_time?.date || p.assigned_date_time,
         charges: p.charges,
         raw: details,
@@ -721,7 +774,7 @@ export class VelocityService {
             awbCode: awb,
             courierName: 'Velocity',
             courierCompanyId: attr.carrier?.id || attr.carrier_id,
-            labelUrl: attr.label_url || '',
+            labelUrl: extractVelocityLabelUrl(attr) || '',
             assignedDateTime: attr.assigned_date_time || attr.created_at,
             charges: attr.charges,
             raw: match,
@@ -748,7 +801,7 @@ export class VelocityService {
             shipmentId: '',
             awbCode: knownAwb,
             courierName: 'Velocity',
-            labelUrl: rawTrack.label_url || '',
+            labelUrl: extractVelocityLabelUrl(rawTrack) || '',
             raw: tracked,
             status: statusStr.toUpperCase() || 'IN_TRANSIT',
           };
@@ -950,7 +1003,7 @@ export class VelocityService {
               awbCode,
               courierName: 'Velocity',
               courierCompanyId: p.courier_company_id || p.carrier_id,
-              labelUrl: p.label_url || '',
+              labelUrl: extractVelocityLabelUrl(p) || '',
               assignedDateTime: p.assigned_date_time?.date || p.assigned_date_time,
               charges: p.charges,
               raw: data,
@@ -1209,7 +1262,7 @@ export class VelocityService {
         awbCode: awbCode ? String(awbCode).trim() : '',
         shipmentId: String(p?.shipment_id || p?.order_id || ''),
         courierName: 'Velocity',
-        labelUrl: p?.label_url || '',
+        labelUrl: extractVelocityLabelUrl(p) || '',
         raw: data,
       };
     } catch (error: any) {
@@ -1303,7 +1356,7 @@ export class VelocityService {
         awbCode: awbCode ? String(awbCode).trim() : '',
         courierName: 'Velocity',
         courierCompanyId: p?.courier_company_id ? String(p.courier_company_id) : undefined,
-        labelUrl: p?.label_url || '',
+        labelUrl: extractVelocityLabelUrl(p) || '',
         charges: p?.charges,
         raw: data,
         status: p?.status,
@@ -2008,52 +2061,67 @@ export class VelocityService {
   }
 
   /**
-   * Fetch the official Velocity label PDF.
-   * Stored label_url values are signed S3 links that expire, so an expired one is skipped and
-   * POST /custom/api/v1/order-tracking (tracking_data.label_url, freshly signed) is used instead.
+   * Extract a valid shipping label URL from any Velocity payload shape.
    */
-  async fetchOfficialLabelPdf(waybill: string, directUrl?: string | null): Promise<Buffer | null> {
+  extractLabelUrl(payload: any): string | null {
+    return extractVelocityLabelUrl(payload);
+  }
+
+  /**
+   * Fetch the official Velocity label PDF together with the resolved fresh label URL.
+   * Checks directUrl (unless expired or forceRefresh), then tracking, order-details
+   * (by AWB and candidate order IDs including OMSguru IDs), and shipments list.
+   */
+  async fetchOfficialLabelPdfWithMeta(
+    waybill: string,
+    directUrl?: string | null,
+    options?: {
+      orderName?: string | null;
+      externalShipmentId?: string | null;
+      candidateOrderIds?: Array<string | null | undefined>;
+      forceRefresh?: boolean;
+    }
+  ): Promise<{ pdf: Buffer; labelUrl: string | null } | null> {
     const cleanWaybill = (waybill || '').trim();
     if (!cleanWaybill) return null;
 
-    const isLabelUrl = (u: unknown): u is string =>
-      typeof u === 'string' && u.startsWith('http') && !u.includes('/track/');
-
-    const download = async (url: string): Promise<Buffer | null> => {
+    const triedUrls = new Set<string>();
+    const download = async (url: string, depth = 0): Promise<{ pdf: Buffer; labelUrl: string } | null> => {
+      const cleanUrl = (url || '').trim();
+      if (!isVelocityLabelUrlCandidate(cleanUrl) || triedUrls.has(cleanUrl)) return null;
+      triedUrls.add(cleanUrl);
       try {
-        const res = await axios.get<ArrayBuffer>(url, {
+        const res = await axios.get<ArrayBuffer>(cleanUrl, {
           responseType: 'arraybuffer',
           timeout: 20000,
-          headers: url.includes('shazam.velocity.in') && config.velocity.apiToken ? {
+          headers: cleanUrl.includes('shazam.velocity.in') && config.velocity.apiToken ? {
             Authorization: config.velocity.apiToken.startsWith('Bearer ')
               ? config.velocity.apiToken
               : `Bearer ${config.velocity.apiToken}`,
           } : undefined,
         });
         const buffer = Buffer.from(res.data);
-        return buffer.length > 20 && buffer.subarray(0, 10).toString('utf8').includes('%PDF') ? buffer : null;
+        if (buffer.length > 20 && buffer.subarray(0, 10).toString('utf8').includes('%PDF')) {
+          return { pdf: buffer, labelUrl: cleanUrl };
+        }
+        // Some label endpoints respond with JSON `{ label_url }` instead of raw bytes
+        if (depth === 0 && buffer.length > 2 && buffer.length < 16384 && buffer.subarray(0, 1).toString('utf8') === '{') {
+          try {
+            const parsed = JSON.parse(buffer.toString('utf8'));
+            const nestedUrl = extractVelocityLabelUrl(parsed);
+            if (nestedUrl) return await download(nestedUrl, 1);
+          } catch {
+            // ignore non-JSON body
+          }
+        }
+        return null;
       } catch (err: any) {
         logger.warn('Failed to stream official Velocity label candidate', { waybill: cleanWaybill, error: err.message });
         return null;
       }
     };
 
-    if (isLabelUrl(directUrl) && !isExpiredSignedUrl(directUrl)) {
-      const stored = await download(directUrl);
-      if (stored) return stored;
-    }
-
-    let freshUrl: unknown;
-    try {
-      freshUrl = (await this.trackShipment(cleanWaybill))?.raw?.label_url;
-    } catch (err: any) {
-      logger.warn('Velocity tracking lookup for label failed', { waybill: cleanWaybill, error: err.message });
-    }
-    if (!isLabelUrl(freshUrl) || freshUrl === directUrl) return null;
-
-    const pdf = await download(freshUrl);
-    if (pdf) {
-      // Save the freshly signed link so the next print skips the tracking call.
+    const persistFreshLabelUrl = (freshUrl: string) => {
       // Scoped to Velocity so a courier switch during the download isn't overwritten.
       Promise.resolve(
         prisma.shipment.updateMany({
@@ -2061,8 +2129,123 @@ export class VelocityService {
           data: { labelUrl: freshUrl },
         })
       ).catch(() => undefined);
+    };
+
+    const isUpstreamOutageError = (err: any): boolean => {
+      const status = Number(err?.response?.status || err?.status || 0);
+      if (status >= 500) return true;
+      return /502|503|504|timeout|ETIMEDOUT|ECONNRESET|ECONNABORTED|EAI_AGAIN/i.test(String(err?.message || ''));
+    };
+
+    const tryCandidateUrls = async (
+      urls: Array<string | null | undefined>
+    ): Promise<{ pdf: Buffer; labelUrl: string } | null> => {
+      for (const candidate of urls) {
+        if (!isVelocityLabelUrlCandidate(candidate)) continue;
+        const resolved = await download(candidate);
+        if (resolved) {
+          persistFreshLabelUrl(resolved.labelUrl);
+          return resolved;
+        }
+      }
+      return null;
+    };
+
+    if (!options?.forceRefresh && isVelocityLabelUrlCandidate(directUrl) && !isExpiredSignedUrl(directUrl)) {
+      const stored = await download(directUrl);
+      if (stored) return stored;
     }
-    return pdf;
+
+    // 1. Primary live lookup: tracking API (returns freshly signed S3 label_url when active)
+    let trackingOutage = false;
+    try {
+      const tracked = await this.trackShipment(cleanWaybill);
+      const fromTrack = await tryCandidateUrls([
+        extractVelocityLabelUrl(tracked?.raw),
+        extractVelocityLabelUrl(tracked),
+      ]);
+      if (fromTrack) return fromTrack;
+    } catch (err: any) {
+      trackingOutage = isUpstreamOutageError(err);
+      logger.warn('Velocity tracking lookup for label failed', { waybill: cleanWaybill, error: err.message });
+    }
+
+    // 2. Fallback: order-details by AWB (needed for shipments where order-tracking omits label_url)
+    try {
+      const byAwb = await this.getForwardOrderDetails({ awb: cleanWaybill });
+      const fromAwb = await tryCandidateUrls([extractVelocityLabelUrl(byAwb)]);
+      if (fromAwb) return fromAwb;
+    } catch (err: any) {
+      if (trackingOutage && isUpstreamOutageError(err)) {
+        logger.warn('Velocity gateway unreachable during label lookup; skipping secondary probes', { waybill: cleanWaybill });
+        return null;
+      }
+    }
+
+    // 3. Fallback: order-details by Shopify order name, OMSguru last_id, or externalShipmentId
+    const rawOrderName = (options?.orderName || '').trim();
+    const strippedOrderName = rawOrderName.replace(/^#/, '');
+    const orderIdCandidates = Array.from(
+      new Set(
+        [
+          strippedOrderName,
+          rawOrderName,
+          options?.externalShipmentId?.trim(),
+          ...(options?.candidateOrderIds || []).map((v) => String(v || '').trim()),
+        ].filter(Boolean)
+      )
+    );
+
+    for (const oid of orderIdCandidates) {
+      try {
+        const byOrder = await this.getForwardOrderDetails({ orderId: oid });
+        const fromOrder = await tryCandidateUrls([extractVelocityLabelUrl(byOrder)]);
+        if (fromOrder) return fromOrder;
+      } catch (err: any) {
+        if (isUpstreamOutageError(err)) return null;
+      }
+    }
+
+    // 4. Fallback: shipments search list by AWB then order name
+    for (const search of Array.from(new Set([cleanWaybill, strippedOrderName].filter(Boolean)))) {
+      try {
+        const listRes = await this.getShipmentsList({ search, page: 1, per_page: 20 });
+        const rawRows = Array.isArray(listRes?.data) ? listRes.data : [];
+        const rows = rawRows.map((r: any) => (r?.attributes && typeof r.attributes === 'object' ? { ...r.attributes, id: r.id } : r));
+        const matched = rows.filter((row: any) => {
+          const awb = String(row?.awb_code || row?.awb_number || row?.waybill || row?.awb || '').trim();
+          const ord = String(row?.order_id || row?.channel_order_id || row?.order?.order_id || '').trim().replace(/^#/, '');
+          return awb === cleanWaybill || (strippedOrderName && ord.toLowerCase() === strippedOrderName.toLowerCase());
+        });
+        const fromList = await tryCandidateUrls(
+          (matched.length ? matched : rows).map((r: any) => extractVelocityLabelUrl(r))
+        );
+        if (fromList) return fromList;
+      } catch (err: any) {
+        if (isUpstreamOutageError(err)) break;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Fetch the official Velocity label PDF.
+   * Stored label_url values are signed S3 links that expire, so an expired one is skipped and
+   * live tracking / order-details / shipments APIs are queried for a freshly signed label_url.
+   */
+  async fetchOfficialLabelPdf(
+    waybill: string,
+    directUrl?: string | null,
+    options?: {
+      orderName?: string | null;
+      externalShipmentId?: string | null;
+      candidateOrderIds?: Array<string | null | undefined>;
+      forceRefresh?: boolean;
+    }
+  ): Promise<Buffer | null> {
+    const res = await this.fetchOfficialLabelPdfWithMeta(waybill, directUrl, options);
+    return res?.pdf || null;
   }
 
   // ═══════════════════════════════════════════════════════════

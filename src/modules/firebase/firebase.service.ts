@@ -308,6 +308,67 @@ export class FirebaseService {
   }
 
   /**
+   * Store a validated PDF shipping label under an order-scoped, AWB-tagged object path
+   * so cached PDFs stay durable after courier S3 signed URLs expire and regenerate cleanly
+   * whenever the waybill number changes.
+   */
+  public async storeOrderLabelPdf(
+    orderId: number | string,
+    waybill: string,
+    buffer: Buffer
+  ): Promise<{ url: string; path: string; bucket: string } | null> {
+    if (!Buffer.isBuffer(buffer) || buffer.length <= 20 || !buffer.subarray(0, 10).toString('utf8').includes('%PDF')) {
+      return null;
+    }
+    const safeOrderId = String(orderId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeWaybill = this.sanitizeKey(waybill || 'unknown');
+    const destinationPath = `orders/${safeOrderId}/label-${safeWaybill}-${Date.now()}.pdf`;
+    return this.uploadBuffer(destinationPath, buffer, 'application/pdf', true);
+  }
+
+  /**
+   * Verify whether a stored `labelStoragePath` matches the shipment's current AWB.
+   * Paths in the new `label-{awb}-{ts}.pdf` format must match `waybill`; legacy
+   * `label-{ts}.pdf` paths remain eligible until replaced by a refresh.
+   */
+  public doesLabelPathMatchWaybill(storagePath: string | null | undefined, waybill: string): boolean {
+    if (!storagePath) return false;
+    const filename = storagePath.split('/').pop() || '';
+    const taggedMatch = filename.match(/^label-(.+)-(\d{10,})\.pdf$/i);
+    if (!taggedMatch) return true;
+    const safeCurrent = this.sanitizeKey(waybill || '').toLowerCase();
+    return Boolean(safeCurrent) && taggedMatch[1].toLowerCase() === safeCurrent;
+  }
+
+  /**
+   * Download an artifact from Firebase Storage by object path, `gs://bucket/path`, or
+   * public `storage.googleapis.com` URL. Returns null if missing or Storage is unconfigured.
+   */
+  public async downloadBuffer(storagePathOrUrl: string): Promise<Buffer | null> {
+    const raw = (storagePathOrUrl || '').trim();
+    if (!raw) return null;
+
+    let objectPath = raw;
+    if (objectPath.startsWith('gs://')) {
+      objectPath = objectPath.replace(/^gs:\/\/[^/]+\//, '');
+    } else if (/^https?:\/\/storage\.googleapis\.com\//i.test(objectPath)) {
+      const u = new URL(objectPath);
+      const parts = u.pathname.replace(/^\/+/, '').split('/');
+      if (parts.length < 2) return null;
+      objectPath = decodeURIComponent(parts.slice(1).join('/'));
+    }
+    if (!objectPath) return null;
+
+    try {
+      const bucket = this.getStorageBucket();
+      const [bytes] = await bucket.file(objectPath).download();
+      return Buffer.isBuffer(bytes) && bytes.length > 0 ? bytes : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Upload sensitive account evidence as a private Firebase Storage object.
    * Never return or persist a public URL for payout screenshots.
    */

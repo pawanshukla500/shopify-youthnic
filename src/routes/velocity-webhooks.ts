@@ -134,12 +134,16 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
           }
           // If the existing shipment record has no waybill assigned, bind the incoming tracking number
           if (!order.shipment.waybillNumber) {
+            const incomingLabelUrl = typeof velocityService.extractLabelUrl === 'function'
+              ? velocityService.extractLabelUrl(data)
+              : data.label_url;
             const updatedShipment = await prisma.shipment.update({
               where: { id: order.shipment.id },
               data: {
                 waybillNumber: trackingNumber,
                 courier: 'Velocity',
-                labelUrl: data.label_url || order.shipment.labelUrl || undefined,
+                labelUrl: incomingLabelUrl || order.shipment.labelUrl || undefined,
+                labelStoragePath: null,
               },
             });
             shipment = { ...updatedShipment, order } as any;
@@ -304,9 +308,34 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
         expectedDeliveryDate: data.estimated_delivery_date
           ? new Date(data.estimated_delivery_date)
           : undefined,
-        labelUrl: shipment.labelUrl || data.label_url || undefined,
+        labelUrl:
+          (typeof velocityService.extractLabelUrl === 'function'
+            ? velocityService.extractLabelUrl(data)
+            : data.label_url) ||
+          shipment.labelUrl ||
+          undefined,
       },
     });
+
+    // Archive official PDF label into Firebase Storage whenever missing or freshly pushed by webhook
+    const incomingLabel = typeof velocityService.extractLabelUrl === 'function'
+      ? velocityService.extractLabelUrl(data)
+      : data.label_url;
+    if (shipment.orderId && (!(shipment as any).labelStoragePath || incomingLabel)) {
+      import('./api-helpers')
+        .then(({ cacheOrderLabelPdf }) =>
+          cacheOrderLabelPdf({
+            orderId: shipment!.orderId,
+            shipmentId: shipment!.id,
+            waybill: trackingNumber,
+            labelUrl: incomingLabel || shipment!.labelUrl,
+            storagePath: (shipment as any).labelStoragePath,
+            courier: 'Velocity',
+            orderName: (shipment as any).order?.shopifyOrderName,
+          })
+        )
+        .catch(() => undefined);
+    }
 
     // 5. Add tracking log
     await prisma.trackingLog.create({

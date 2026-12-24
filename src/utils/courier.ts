@@ -26,13 +26,13 @@ export function isVelocityCourier(
   const url = (trackingUrl || '').trim();
   const wb = (waybillNumber || '').trim();
 
-  // If courier name explicitly includes Velocity or Shipfastt, or tracking URL is on Velocity domain, it is Velocity
-  if (/velocity|shipfastt|shazam/i.test(c)) {
+  // If courier name explicitly includes Velocity or Shipfast, or tracking URL is on Velocity domain, it is Velocity
+  if (/velocity|shipfast|shazam/i.test(c)) {
     return true;
   }
   if (
     url &&
-    /velocityshipping\.in|shipfastt\.in|shazam\.velocity\.in|velocity-shazam|\/labels\/velocity\//i.test(
+    /velocityshipping\.in|shipfastt?\.in|shazam\.velocity\.in|velocity-shazam|\/labels\/velocity\//i.test(
       url
     )
   ) {
@@ -50,7 +50,7 @@ export function isVelocityCourier(
   // Check tracking / label URL specifically (avoid matching generic amazonaws.com host)
   if (url) {
     if (
-      /velocityshipping\.in|shipfastt\.in|shazam\.velocity\.in|velocity-shazam|ship\.amazon\.in|track\.amazon\.in|\/labels\/amazon\/|\/labels\/velocity\//i.test(
+      /velocityshipping\.in|shipfastt?\.in|shazam\.velocity\.in|velocity-shazam|ship\.amazon\.in|track\.amazon\.in|\/labels\/amazon\/|\/labels\/velocity\//i.test(
         url
       )
     ) {
@@ -140,7 +140,7 @@ export function normalizeCourierName(
   }
 
   const c = (courier || '').trim();
-  if (/velocity|shipfastt|shazam|amazon|ats/i.test(c)) return 'Velocity';
+  if (/velocity|shipfast|shazam|amazon|ats/i.test(c)) return 'Velocity';
   if (/ekart|e-kart/i.test(c)) return 'Ekart';
   if (/bluedart|blue dart/i.test(c)) return 'Blue Dart';
   if (/dtdc/i.test(c)) return 'DTDC';

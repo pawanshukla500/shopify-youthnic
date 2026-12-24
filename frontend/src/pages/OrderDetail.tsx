@@ -18,6 +18,7 @@ import {
   downloadOrderLabelFile,
   downloadSingleLabelAndInvoiceFile,
   openPrintableOrderLabelAndInvoice,
+  refreshOrderLabel,
   syncOrderTrackingLive,
   downloadSingleInvoiceFile,
   downloadBulkPackZip,
@@ -77,6 +78,7 @@ export function OrderDetail() {
   // Live Delhivery Tracking Sync State
   const [isSyncingTracking, setIsSyncingTracking] = useState(false)
   const [isDownloadingLabel, setIsDownloadingLabel] = useState(false)
+  const [isRefreshingLabel, setIsRefreshingLabel] = useState(false)
   const [isDownloadingLabelAndInvoice, setIsDownloadingLabelAndInvoice] = useState(false)
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false)
   const [isDownloadingPack, setIsDownloadingPack] = useState(false)
@@ -590,6 +592,22 @@ export function OrderDetail() {
     }
   }
 
+  // Force-refetch official carrier label (and regenerated AWB if changed) and archive in Firebase Storage
+  const handleRefreshLabel = async () => {
+    if (!order) return
+    setIsRefreshingLabel(true)
+    try {
+      const res = await refreshOrderLabel(order.id)
+      toast.toast(res.pdfReady ? 'success' : 'error', res.message || 'Shipping label synced.')
+      await queryClient.invalidateQueries({ queryKey: ['order', id] })
+      await queryClient.invalidateQueries({ queryKey: ['orders'] })
+    } catch (err: any) {
+      toast.toast('error', apiError(err))
+    } finally {
+      setIsRefreshingLabel(false)
+    }
+  }
+
   // Direct Combined Label + Invoice download handler (strictly alternating: Label then Invoice, saves file)
   const handleDownloadLabelAndInvoice = async () => {
     if (!order) return
@@ -748,6 +766,9 @@ export function OrderDetail() {
               <div className="shopify-more-label">Documents</div>
               <button type="button" role="menuitem" disabled={!hasWaybill || isDownloadingLabel} onClick={() => { closeMore(); handleDownloadLabel() }}>Download label</button>
               <button type="button" role="menuitem" disabled={!hasWaybill} onClick={() => { closeMore(); openPrintableOrderLabel(order.id) }}>Print label</button>
+              <button type="button" role="menuitem" disabled={!hasWaybill || isRefreshingLabel} onClick={() => { closeMore(); handleRefreshLabel() }}>
+                {isRefreshingLabel ? 'Refetching label…' : 'Refetch label from carrier'}
+              </button>
               <button type="button" role="menuitem" disabled={!hasWaybill || isDownloadingLabelAndInvoice} onClick={() => { closeMore(); handleDownloadLabelAndInvoice() }}>Download label + invoice</button>
               <button type="button" role="menuitem" disabled={!hasWaybill} onClick={() => { closeMore(); openPrintableOrderLabelAndInvoice(order.id) }}>Print label + invoice</button>
               <button type="button" role="menuitem" onClick={() => { closeMore(); openPrintableOrderInvoice(order.id) }}>GST tax invoice</button>

@@ -154,12 +154,12 @@ export function isVelocityCourier(courier?: string | null, labelUrlOrWaybill?: s
   const w = isUrl ? third : second || third
 
   // If the label URL is from Velocity's domain, it is always a Velocity-aggregated shipment
-  if (l.includes('velocity') || l.includes('velocity-shazam') || l.includes('shipfastt')) {
+  if (l.includes('velocity') || l.includes('velocity-shazam') || l.includes('shipfast')) {
     return true
   }
 
-  // If courier name explicitly includes Velocity or Shipfastt, it is Velocity (even if partner courier mentions Delhivery)
-  if (c.includes('velocity') || c.includes('shipfastt') || c.includes('shazam')) {
+  // If courier name explicitly includes Velocity or Shipfast, it is Velocity (even if partner courier mentions Delhivery)
+  if (c.includes('velocity') || c.includes('shipfast') || c.includes('shazam')) {
     return true
   }
 
@@ -170,14 +170,14 @@ export function isVelocityCourier(courier?: string | null, labelUrlOrWaybill?: s
 
   return (
     c.includes('velocity') ||
-    c.includes('shipfastt') ||
+    c.includes('shipfast') ||
     c.includes('shazam') ||
     c.includes('amazon') ||
     c.includes('ats') ||
     c.includes('ekart') ||
     l.includes('velocity') ||
     l.includes('velocity-shazam') ||
-    l.includes('shipfastt') ||
+    l.includes('shipfast') ||
     (Boolean(w) && (/^(pd|vehr|vel|sf\d+.*ve|r\d+.*ve)[0-9a-z]*$/i.test(w) || /^r\d{6,}[0-9a-z]*$/i.test(w)))
   )
 }

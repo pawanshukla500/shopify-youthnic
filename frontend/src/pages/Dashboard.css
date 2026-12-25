@@ -239,12 +239,14 @@
   content: "";
   position: absolute;
   left: 0;
-  top: 16px;
-  bottom: 16px;
+  top: 12px;
+  bottom: 12px;
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--line);
-  transition: top 140ms ease, bottom 140ms ease;
+  transform: scaleY(0.86);
+  transform-origin: center;
+  transition: transform 140ms ease;
 }
 
 .dash-triage-card.tone-amber::before { background: var(--amber); }
@@ -263,8 +265,7 @@
 .dash-triage-card.tone-green:hover { border-color: color-mix(in srgb, var(--green) 42%, var(--line)); }
 
 .dash-triage-card:hover::before {
-  top: 12px;
-  bottom: 12px;
+  transform: scaleY(1);
 }
 
 @media (hover: hover) and (pointer: fine) {

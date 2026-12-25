@@ -2002,6 +2002,8 @@ button.shopify-line-sku { border: 0; background: none; padding: 0; text-align: l
   color: #ffffff;
   letter-spacing: -0.025em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .brand-text span {
   display: block;

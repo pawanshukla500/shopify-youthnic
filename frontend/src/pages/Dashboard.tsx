@@ -306,6 +306,11 @@ export function Dashboard() {
   const directOrderCount = (recon?.phonepePrepaid.orderCount ?? 0) + (recon?.manualPrepaid.orderCount ?? 0)
   const prepaidMixPct = Math.round(kpis?.prepaidRatio ?? 0)
   const codMixPct = Math.round(kpis?.codRatio ?? 0)
+  const prepaidRev = kpis?.prepaidRevenue ?? 0
+  const codRev = kpis?.codRevenue ?? 0
+  const payRevTotal = prepaidRev + codRev
+  const prepaidRevPct = payRevTotal > 0 ? (prepaidRev / payRevTotal) * 100 : prepaidMixPct
+  const codRevPct = payRevTotal > 0 ? (codRev / payRevTotal) * 100 : codMixPct
 
   const deliveredCount = kpis?.deliveredCount ?? 0
   const deliveryRatePct = totalOrders > 0 ? (deliveredCount / totalOrders) * 100 : 0
@@ -319,12 +324,15 @@ export function Dashboard() {
     (funnel?.logistics.shipped ?? 0) +
     (funnel?.logistics.inTransit ?? 0) +
     (funnel?.logistics.outForDelivery ?? 0)
+  const failedDeliveryCount = funnel?.finalMile.failedDelivery ?? 0
+  // Backend transitOrders includes FAILED_DELIVERY; exclude it from the bar partition so it is not counted twice with stage 5.
+  const stage3ExclFailed = Math.max(0, stage3Total - failedDeliveryCount)
   const stage4Total = funnel?.finalMile.delivered ?? 0
   const stage5Total =
-    (funnel?.finalMile.failedDelivery ?? 0) +
+    failedDeliveryCount +
     (funnel?.finalMile.rtoInitiated ?? 0) +
     (funnel?.returns.requested ?? 0)
-  const pipelineTotal = stage1Total + stage2Total + stage3Total + stage4Total + stage5Total
+  const pipelineTotal = stage1Total + stage2Total + stage3ExclFailed + stage4Total + stage5Total
   const pipelineShare = (count: number) => (pipelineTotal > 0 ? `${((count / pipelineTotal) * 100).toFixed(1)}%` : '0.0%')
 
   const delhiveryTotal = stats?.carriers?.delhivery.totalShipments ?? stats?.carriers?.delhivery.total ?? 0
@@ -419,7 +427,7 @@ export function Dashboard() {
         </div>
 
         <div className="dash-header-bar">
-          <div className="dash-quick-links" aria-label="Operational shortcuts">
+          <div className="dash-quick-links" role="group" aria-label="Operational shortcuts">
             <button
               type="button"
               className="dash-inline-stat"
@@ -591,9 +599,13 @@ export function Dashboard() {
             <Icon name="dollar" size={14} />
           </div>
           <span className="dash-metric-value">{formatMoney(totalRev, 'INR')}</span>
-          <div className="dash-mini-split" aria-hidden="true">
-            <span className="dash-mini-seg blue" style={{ width: `${Math.max(prepaidMixPct, prepaidMixPct > 0 ? 4 : 0)}%` }} />
-            <span className="dash-mini-seg amber" style={{ width: `${Math.max(codMixPct, codMixPct > 0 ? 4 : 0)}%` }} />
+          <div
+            className="dash-mini-split"
+            title={`Prepaid revenue ${prepaidRevPct.toFixed(1)}% · COD revenue ${codRevPct.toFixed(1)}%`}
+            aria-hidden="true"
+          >
+            <span className="dash-mini-seg blue" style={{ width: `${prepaidRevPct}%` }} />
+            <span className="dash-mini-seg amber" style={{ width: `${codRevPct}%` }} />
           </div>
           <span className="dash-metric-sub">
             AOV <strong>{formatMoney(kpis?.averageOrderValue ?? 0, 'INR')}</strong>
@@ -697,13 +709,13 @@ export function Dashboard() {
         <div
           className="dash-pipe-distribution"
           role="img"
-          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3Total)}, Delivered ${pipelineShare(stage4Total)}, NDR and returns ${pipelineShare(stage5Total)}`}
+          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3ExclFailed)}, Delivered ${pipelineShare(stage4Total)}, NDR and returns ${pipelineShare(stage5Total)}`}
         >
           {stage1Total > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: stage1Total }} title={`Intake: ${fmtCount(stage1Total)} (${pipelineShare(stage1Total)})`} />}
           {stage2Total > 0 && <span className="dash-pipe-seg amber" style={{ flexGrow: stage2Total }} title={`Manifest: ${fmtCount(stage2Total)} (${pipelineShare(stage2Total)})`} />}
-          {stage3Total > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3Total }} title={`In transit: ${fmtCount(stage3Total)} (${pipelineShare(stage3Total)})`} />}
+          {stage3ExclFailed > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3ExclFailed }} title={`In transit (excl. NDR): ${fmtCount(stage3ExclFailed)} (${pipelineShare(stage3ExclFailed)})`} />}
           {stage4Total > 0 && <span className="dash-pipe-seg green" style={{ flexGrow: stage4Total }} title={`Delivered: ${fmtCount(stage4Total)} (${pipelineShare(stage4Total)})`} />}
-          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR & returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
+          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR & Returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
         </div>
 
         <div className="dash-pipeline-rail">
@@ -819,7 +831,7 @@ export function Dashboard() {
             <div className="dash-stage-top">
               <span className="dash-stage-name">
                 <span className="dash-stage-dot red" aria-hidden="true" />
-                5. NDR & returns
+                5. NDR & Returns
               </span>
               <span className="dash-stage-count">{fmtCount(stage5Total)}</span>
             </div>
@@ -1148,7 +1160,7 @@ export function Dashboard() {
                 <div className="dash-state-track">
                   <div
                     className="dash-state-fill"
-                    style={{ width: `${Math.max(4, Math.round((item.orders / maxStateOrders) * 100))}%` }}
+                    style={{ width: `${Math.round((item.orders / maxStateOrders) * 100)}%` }}
                   />
                 </div>
               </div>

@@ -727,10 +727,26 @@ export function OrderDetail() {
   }
   const closeMore = () => setMoreOpen(false)
 
+  const orderTab = classifyOrderTab(order)
+  const isRtoOrReturn =
+    ['RTO_INITIATED', 'RTO_DELIVERED'].includes(order.status) ||
+    order.shipment?.status === 'RTO' ||
+    orderTab === 'return'
+  const lifecycleSteps = [
+    'Order placed',
+    'Ready to dispatch',
+    'In transit',
+    isRtoOrReturn ? 'Returned / RTO' : 'Delivered',
+  ]
   const lifecycleStage =
-    order.status === 'DELIVERED' || order.shipment?.status === 'DELIVERED' || classifyOrderTab(order) === 'closed'
+    order.status === 'DELIVERED' ||
+    order.status === 'RTO_DELIVERED' ||
+    order.shipment?.status === 'DELIVERED' ||
+    orderTab === 'closed'
       ? 3
-      : ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SHIPPED'].includes(order.status) || ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PICKED_UP'].includes(order.shipment?.status || '')
+      : isRtoOrReturn ||
+          ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SHIPPED'].includes(order.status) ||
+          ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PICKED_UP'].includes(order.shipment?.status || '')
         ? 2
         : isDispatchNeeded || order.status === 'DISPATCH_PENDING' || order.status === 'DISPATCHED' || Boolean(hasWaybill)
           ? 1
@@ -908,12 +924,19 @@ export function OrderDetail() {
     </div>
 
     <ol className="order-lifecycle-stepper" aria-label="Order progress">
-      {['Order placed', 'Ready to dispatch', 'In transit', 'Delivered'].map((lbl, idx) => {
-        const state = order.status === 'CANCELLED' ? 'is-muted' : idx < lifecycleStage ? 'is-done' : idx === lifecycleStage ? 'is-current' : 'is-upcoming'
+      {lifecycleSteps.map((lbl, idx) => {
+        const isCancelled = order.status === 'CANCELLED'
+        const isDone = !isCancelled && idx < lifecycleStage
+        const isCurrent = !isCancelled && idx === lifecycleStage
+        const state = isCancelled ? 'is-muted' : isDone ? 'is-done' : isCurrent ? 'is-current' : 'is-upcoming'
+        const stateText = isCancelled ? 'cancelled' : isDone ? 'completed' : isCurrent ? 'current' : 'upcoming'
         return (
-          <li key={lbl} className={`order-step ${state}`}>
-            <span className="order-step-dot" aria-hidden="true">{idx < lifecycleStage && order.status !== 'CANCELLED' ? '✓' : idx + 1}</span>
-            <span className="order-step-label">{lbl}</span>
+          <li key={lbl} className={`order-step ${state}`} aria-current={isCurrent ? 'step' : undefined}>
+            <span className="order-step-dot" aria-hidden="true">{isDone ? '✓' : idx + 1}</span>
+            <span className="order-step-label">
+              {lbl}
+              <span className="sr-only"> ({stateText})</span>
+            </span>
           </li>
         )
       })}
@@ -1589,10 +1612,10 @@ export function OrderDetail() {
           ) : (
             <div className="order-shipment-empty-wrap">
               <ol className="order-carrier-mini-stepper" aria-label="Shipment milestones">
-                <li className="is-done"><span aria-hidden="true">✓</span>Order confirmed</li>
-                <li className="is-current"><span aria-hidden="true">2</span>AWB pending</li>
-                <li><span aria-hidden="true">3</span>In transit</li>
-                <li><span aria-hidden="true">4</span>Delivered</li>
+                <li className="is-done"><span aria-hidden="true">✓</span>Order confirmed<span className="sr-only"> (completed)</span></li>
+                <li className="is-current" aria-current="step"><span aria-hidden="true">2</span>AWB pending</li>
+                <li><span aria-hidden="true">3</span>In transit<span className="sr-only"> (upcoming)</span></li>
+                <li><span aria-hidden="true">4</span>Delivered<span className="sr-only"> (upcoming)</span></li>
               </ol>
               <EmptyState
                 title={order.fulfillmentStatus === 'fulfilled' ? 'Fulfilled externally' : 'Shipment not created'}
@@ -1656,10 +1679,10 @@ export function OrderDetail() {
                     {order.deliverOrderCount ?? 0} prior deliveries
                   </span>
                 </div>
-                <div className={`rto-risk-gauge is-${rtoLevel.toLowerCase()}`} aria-label={`RTO risk level ${rtoLevel}`}>
-                  <span className="rto-seg is-low">Low</span>
-                  <span className="rto-seg is-medium">Medium</span>
-                  <span className="rto-seg is-high">High</span>
+                <div className={`rto-risk-gauge is-${rtoLevel.toLowerCase()}`} role="img" aria-label={`RTO risk level ${rtoLevel}`}>
+                  <span className="rto-seg is-low" aria-current={rtoLevel === 'LOW' ? 'true' : undefined}>Low</span>
+                  <span className="rto-seg is-medium" aria-current={rtoLevel === 'MEDIUM' ? 'true' : undefined}>Medium</span>
+                  <span className="rto-seg is-high" aria-current={rtoLevel === 'HIGH' ? 'true' : undefined}>High</span>
                 </div>
                 <p>
                   {order.rtoRiskReason ||

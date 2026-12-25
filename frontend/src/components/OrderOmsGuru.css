@@ -115,7 +115,8 @@
   .omsguru-facts-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .omsguru-facts-grid > div {
+  .omsguru-facts-grid > div,
+  .omsguru-facts-grid > div:nth-last-child(-n+2) {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }

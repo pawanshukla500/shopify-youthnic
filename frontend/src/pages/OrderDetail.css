@@ -90,7 +90,6 @@
   border-radius: var(--od-r-card);
   margin: 10px 0 14px;
   border: 1px solid color-mix(in srgb, var(--tone) 28%, var(--line));
-  border-left: 1px solid color-mix(in srgb, var(--tone) 28%, var(--line));
   background: color-mix(in srgb, var(--tone) 6%, var(--panel));
   box-shadow: none;
 }
@@ -192,7 +191,7 @@
   font-size: 11.5px;
   font-weight: 500;
 }
-.shopify-order-page.order-workspace button.shopify-line-sku { cursor: pointer; }
+.shopify-order-page.order-workspace button.shopify-line-sku { cursor: pointer; min-height: 24px; display: inline-flex; align-items: center; }
 .shopify-order-page.order-workspace button.shopify-line-sku:hover { border-color: var(--border-strong); color: var(--ink); }
 
 /* ─── Payment summary: right-aligned money column ─────────────── */
@@ -824,7 +823,7 @@
 /* A phone: every control outside running text is 44px tall */
 @media (max-width: 768px) {
   .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .button, .btn-pack, .quick-action-btn, .refund-action-btn, .order-text-action, .order-section-nav button, button.shopify-pill, .reason-chips button, a.tone-chip, .modal-close-btn, .modal-btn-cancel, .modal-btn-danger, .exchange-mode-tab, .exchange-sku-option),
-  .shopify-order-page.order-workspace .order-copy-chip {
+  .shopify-order-page.order-workspace :is(.order-copy-chip, button.shopify-line-sku) {
     min-height: 44px;
   }
   .shopify-order-page.order-workspace :is(.shopify-back, .shopify-btn, .order-copy-chip, .modal-close-btn) { min-width: 44px; }

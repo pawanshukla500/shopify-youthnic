@@ -1244,70 +1244,74 @@ export function Orders() {
             <button
               type="button"
               className={`orders-bento-card is-hero ${channelFilter === 'ALL' ? 'is-active' : ''}`}
+              aria-pressed={channelFilter === 'ALL'}
               onClick={() => setChannelFilter('ALL')}
               title="Show all orders"
             >
-              <div className="orders-bento-top">
+              <span className="orders-bento-top">
                 <span className="orders-bento-label">All orders</span>
                 <span className="orders-bento-icon is-info" aria-hidden="true"><Icon name="box" size={15} /></span>
-              </div>
+              </span>
               <span className="orders-bento-value" title={formatMoney(metrics.totalAmt)}>{formatMoney(metrics.totalAmt)}</span>
-              <div className="orders-bento-bar" aria-hidden="true">
+              <span className="orders-bento-bar" aria-hidden="true">
                 <span className="is-prepaid" style={{ width: `${prepaidShare}%` }} />
                 <span className="is-cod" style={{ width: `${codShare}%` }} />
-              </div>
+              </span>
               <span className="orders-bento-sub">{metrics.totalCount.toLocaleString('en-IN')} orders · {prepaidShare}% prepaid · {codShare}% COD</span>
             </button>
 
             <button
               type="button"
               className={`orders-bento-card ${channelFilter === 'COD' ? 'is-active' : ''}`}
+              aria-pressed={channelFilter === 'COD'}
               onClick={() => setChannelFilter(channelFilter === 'COD' ? 'ALL' : 'COD')}
               title="Cash on Delivery orders"
             >
-              <div className="orders-bento-top">
+              <span className="orders-bento-top">
                 <span className="orders-bento-label">Cash on delivery</span>
                 <span className="orders-bento-icon is-amber" aria-hidden="true"><Icon name="truck" size={15} /></span>
-              </div>
+              </span>
               <span className="orders-bento-value" title={formatMoney(metrics.codAmt)}>{formatMoney(metrics.codAmt)}</span>
-              <div className="orders-bento-foot">
+              <span className="orders-bento-foot">
                 <span className="orders-share-chip is-amber">{codShare}%</span>
                 <span className="orders-bento-sub">{metrics.codCount.toLocaleString('en-IN')} COD orders</span>
-              </div>
+              </span>
             </button>
 
             <button
               type="button"
               className={`orders-bento-card ${channelFilter === 'GOKWIK' ? 'is-active' : ''}`}
+              aria-pressed={channelFilter === 'GOKWIK'}
               onClick={() => setChannelFilter(channelFilter === 'GOKWIK' ? 'ALL' : 'GOKWIK')}
               title="GoKwik 1-click prepaid orders"
             >
-              <div className="orders-bento-top">
+              <span className="orders-bento-top">
                 <span className="orders-bento-label">GoKwik prepaid</span>
                 <span className="orders-bento-icon is-info" aria-hidden="true"><Icon name="zap" size={15} /></span>
-              </div>
+              </span>
               <span className="orders-bento-value" title={formatMoney(metrics.gokwikAmt)}>{formatMoney(metrics.gokwikAmt)}</span>
-              <div className="orders-bento-foot">
+              <span className="orders-bento-foot">
                 <span className="orders-share-chip is-info">{gokwikShare}%</span>
                 <span className="orders-bento-sub">{metrics.gokwikCount.toLocaleString('en-IN')} 1-click orders</span>
-              </div>
+              </span>
             </button>
 
             <button
               type="button"
               className={`orders-bento-card ${channelFilter === 'PHONEPE' ? 'is-active' : ''}`}
+              aria-pressed={channelFilter === 'PHONEPE'}
               onClick={() => setChannelFilter(channelFilter === 'PHONEPE' ? 'ALL' : 'PHONEPE')}
               title="PhonePe payment gateway orders"
             >
-              <div className="orders-bento-top">
+              <span className="orders-bento-top">
                 <span className="orders-bento-label">PhonePe prepaid</span>
                 <span className="orders-bento-icon is-purple" aria-hidden="true"><Icon name="creditCard" size={15} /></span>
-              </div>
+              </span>
               <span className="orders-bento-value" title={formatMoney(metrics.phonepeAmt)}>{formatMoney(metrics.phonepeAmt)}</span>
-              <div className="orders-bento-foot">
+              <span className="orders-bento-foot">
                 <span className="orders-share-chip is-purple">{phonepeShare}%</span>
                 <span className="orders-bento-sub">{metrics.phonepeCount.toLocaleString('en-IN')} PG orders</span>
-              </div>
+              </span>
             </button>
 
             <div className="orders-bento-card is-static" title="Total estimated AWB freight across the current order set">
@@ -1330,6 +1334,7 @@ export function Orders() {
         <button
           type="button"
           className={`orders-triage-card is-danger ${channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING' ? 'is-active' : ''}`}
+          aria-pressed={channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING'}
           onClick={() => setChannelFilter((channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING') ? 'ALL' : 'NEEDS_DISPATCH')}
           title="Confirmed prepaid (#CONFIRMED) & confirmed COD orders awaiting AWB generation"
         >
@@ -1346,6 +1351,7 @@ export function Orders() {
         <button
           type="button"
           className={`orders-triage-card is-amber ${channelFilter === 'DELHIVERY_PENDING_AWB' ? 'is-active' : ''}`}
+          aria-pressed={channelFilter === 'DELHIVERY_PENDING_AWB'}
           onClick={() => setChannelFilter(channelFilter === 'DELHIVERY_PENDING_AWB' ? 'ALL' : 'DELHIVERY_PENDING_AWB')}
           title="Shopify channel orders still awaiting a carrier AWB"
         >
@@ -1363,6 +1369,7 @@ export function Orders() {
           <button
             type="button"
             className={`orders-triage-card is-danger ${channelFilter === 'DELAYED_DISPATCH' ? 'is-active' : ''}`}
+            aria-pressed={channelFilter === 'DELAYED_DISPATCH'}
             onClick={() => setChannelFilter(channelFilter === 'DELAYED_DISPATCH' ? 'ALL' : 'DELAYED_DISPATCH')}
             title="Orders past the 24-hour dispatch SLA"
           >
@@ -1381,6 +1388,7 @@ export function Orders() {
           <button
             type="button"
             className={`orders-triage-card is-amber ${channelFilter === 'NDR' ? 'is-active' : ''}`}
+            aria-pressed={channelFilter === 'NDR'}
             onClick={() => setChannelFilter(channelFilter === 'NDR' ? 'ALL' : 'NDR')}
             title="Non-delivery reports needing action"
           >

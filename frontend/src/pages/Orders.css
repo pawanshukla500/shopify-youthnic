@@ -393,7 +393,7 @@
   .orders-table th:last-child { z-index: 7; }
 }
 
-/* Fixed column tracks summing to 918px so all 8 columns (incl. Print + Download + More) fit inside 935px wrap at 1366x800 with 0px overflow */
+/* Fixed column tracks summing to 896px (+ 28px checkbox = 924px) so all 8 columns fit inside 935px wrap at 1366x800 with 0px overflow */
 .orders-table .col-order { width: 146px; }
 .orders-table .col-product { width: 184px; }
 .orders-table .col-customer { width: 112px; }
@@ -1862,6 +1862,17 @@
 .orders-ndr-choice.is-danger.is-selected {
   border-color: var(--tone-danger-border);
   background: var(--tone-danger-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orders-bento-card,
+  .orders-triage-card,
+  .orders-triage-card::before {
+    transition: none;
+  }
+  .orders-bento-card:hover:not(.is-static) {
+    transform: none;
+  }
 }
 
 .orders-page :is(button, a, input, select):focus-visible,

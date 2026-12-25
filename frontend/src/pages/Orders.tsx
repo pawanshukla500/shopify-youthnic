@@ -1075,6 +1075,7 @@ export function Orders() {
             <BrandLogo
               brand={courier}
               variant={courierLogoVariant}
+              preferCdn={false}
               style={{ height: courierLogoVariant === 'logo' ? '10px' : '13px', maxWidth: '56px', width: courierLogoVariant === 'logo' ? 'auto' : '13px', objectFit: 'contain' }}
             />
             <span>COD</span>
@@ -1097,8 +1098,8 @@ export function Orders() {
       return (
         <div className="pay-cell">
           <span className="pay-pill is-phonepe" title="PhonePe payment gateway">
-            <BrandLogo brand="phonepe" variant="symbol" style={{ width: '13px', height: '13px', objectFit: 'contain' }} />
-            PhonePe PG
+            <BrandLogo brand="phonepe" variant="logo" preferCdn={false} style={{ height: '12px', width: 'auto', maxWidth: '58px', objectFit: 'contain' }} />
+            <span>PG</span>
           </span>
           <span className={`pay-sub ${order.paymentVerified ? 'is-ok' : 'is-warn'}`}>
             {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
@@ -1116,8 +1117,7 @@ export function Orders() {
       return (
         <div className="pay-cell">
           <span className="pay-pill is-gokwik" title="GoKwik 1-click checkout via Easebuzz">
-            <BrandLogo brand="gokwik" variant="symbol" style={{ height: '13px', width: '13px', objectFit: 'contain' }} />
-            GoKwik
+            <BrandLogo brand="gokwik" variant="logo" preferCdn={false} style={{ height: '13px', width: 'auto', maxWidth: '60px', objectFit: 'contain' }} />
           </span>
           <span className={`pay-sub ${order.paymentVerified ? 'is-ok' : 'is-warn'}`}>
             {order.paymentVerified ? 'Captured & verified' : 'Verification pending'}
@@ -1137,7 +1137,7 @@ export function Orders() {
     return (
       <div className="pay-cell">
         <span className="pay-pill">
-          {fallbackBrand && <BrandLogo brand={fallbackBrand} variant="icon" style={{ width: '12px', height: '12px', objectFit: 'contain' }} />}
+          {fallbackBrand && <BrandLogo brand={fallbackBrand} variant="icon" preferCdn={false} style={{ width: '12px', height: '12px', objectFit: 'contain' }} />}
           {order.paymentMethod || 'Prepaid'}
         </span>
         <span className="pay-sub">{order.paymentGateway || 'Standard gateway'}</span>
@@ -1147,132 +1147,253 @@ export function Orders() {
 
   return (
     <div className="orders-page">
-      <PageIntro
-        eyebrow="Order management"
-        title="Orders"
-        description="Order lifecycle, carrier dispatch, SKUs, and 3-way payment reconciliation."
-      />
-
-      {/* KPI cards in two groups: money by payment channel, and work that needs action */}
-      <div className="kpi-strip">
-        <div className="kpi-group" role="group" aria-labelledby="kpi-sales">
-          <p className="kpi-group-title" id="kpi-sales">Sales by payment</p>
-          <div className="kpi-row">
-          <button
-            type="button"
-            className={`kpi-stat ${channelFilter === 'ALL' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter('ALL')}
-            title="Show all orders"
-          >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">All orders</span></span>
-            <span className="kpi-stat-value" title={formatMoney(metrics.totalAmt)}>{formatMoney(metrics.totalAmt)}</span>
-            <span className="kpi-stat-sub">{metrics.totalCount} orders total</span>
-          </button>
-
-          <button
-            type="button"
-            className={`kpi-stat ${channelFilter === 'COD' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter(channelFilter === 'COD' ? 'ALL' : 'COD')}
-            title="Cash on Delivery orders"
-          >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">Cash on delivery</span></span>
-            <span className="kpi-stat-value" title={formatMoney(metrics.codAmt)}>{formatMoney(metrics.codAmt)}</span>
-            <span className="kpi-stat-sub">{metrics.codCount} COD orders</span>
-          </button>
-
-          <button
-            type="button"
-            className={`kpi-stat ${channelFilter === 'GOKWIK' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter(channelFilter === 'GOKWIK' ? 'ALL' : 'GOKWIK')}
-            title="GoKwik 1-click prepaid orders"
-          >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">GoKwik prepaid</span></span>
-            <span className="kpi-stat-value" title={formatMoney(metrics.gokwikAmt)}>{formatMoney(metrics.gokwikAmt)}</span>
-            <span className="kpi-stat-sub">{metrics.gokwikCount} 1-click orders</span>
-          </button>
-
-          <button
-            type="button"
-            className={`kpi-stat ${channelFilter === 'PHONEPE' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter(channelFilter === 'PHONEPE' ? 'ALL' : 'PHONEPE')}
-            title="PhonePe payment gateway orders"
-          >
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">PhonePe prepaid</span></span>
-            <span className="kpi-stat-value" title={formatMoney(metrics.phonepeAmt)}>{formatMoney(metrics.phonepeAmt)}</span>
-            <span className="kpi-stat-sub">{metrics.phonepeCount} PG orders</span>
-          </button>
-
-          {/* AWB logistics cost — informational, not a filter */}
-          <div className="kpi-stat kpi-stat-static" title="Total estimated AWB freight across the current order set">
-            <span className="kpi-stat-label"><span className="kpi-stat-label-text">AWB logistics cost</span></span>
-            <span className="kpi-stat-value" title={formatMoney(metrics.totalShippingCost, 'INR')}>{formatMoney(metrics.totalShippingCost, 'INR')}</span>
-            <span className="kpi-stat-sub">avg {formatMoney(metrics.avgShippingCost, 'INR')} / AWB</span>
-          </div>
-          </div>
+      <div className="orders-command-header">
+        <div className="orders-command-title">
+          <p className="eyebrow">Order management</p>
+          <h1>Orders</h1>
+          <p className="page-description">Order lifecycle, carrier dispatch, SKUs, and 3-way payment reconciliation.</p>
         </div>
 
-        <div className="kpi-group" role="group" aria-labelledby="kpi-action">
-          <p className="kpi-group-title" id="kpi-action">Needs action</p>
-          <div className="kpi-row">
+        {/* Action controls sit right in the page header — one primary action, rest clean neutral */}
+        <div className="orders-header-actions" role="group" aria-label="Order sync and export actions">
           <button
             type="button"
-            className={`kpi-stat ${channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter((channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING') ? 'ALL' : 'NEEDS_DISPATCH')}
-            title="Confirmed prepaid (#CONFIRMED) & confirmed COD orders awaiting AWB generation"
+            className="btn-export btn-export-primary"
+            onClick={handleSyncShopify}
+            disabled={isSyncingShopify}
+            title="Fetch new and historical orders directly from Shopify"
           >
-            <span className="kpi-stat-label">
-              <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">Needs dispatch</span>
-            </span>
-            <span className="kpi-stat-value is-danger">{metrics.needsDispatchCount} pending</span>
-            <span className="kpi-stat-sub">Confirmed prepaid & COD</span>
+            <Icon name="refresh" size={14} />
+            <span>{isSyncingShopify ? 'Syncing Shopify…' : 'Sync Shopify'}</span>
           </button>
 
           <button
             type="button"
-            className={`kpi-stat ${channelFilter === 'DELHIVERY_PENDING_AWB' ? 'is-active' : ''}`}
-            onClick={() => setChannelFilter(channelFilter === 'DELHIVERY_PENDING_AWB' ? 'ALL' : 'DELHIVERY_PENDING_AWB')}
-            title="Shopify channel orders still awaiting a carrier AWB"
+            className="btn-export"
+            onClick={handleSyncChannel}
+            disabled={isSyncingChannel}
+            title="Synchronize all unfulfilled orders with Delhivery One Shopify channel"
           >
-            <span className="kpi-stat-label">
-              <span className="kpi-dot is-green" /><span className="kpi-stat-label-text">Delhivery channel</span>
-            </span>
-            <span className="kpi-stat-value">{metrics.pendingAwbCount} pending AWB</span>
-            <span className="kpi-stat-sub">Shopify: youthnic2024</span>
+            <Icon name="truck" size={14} />
+            <span>{isSyncingChannel ? 'Syncing channel…' : 'Sync Delhivery channel'}</span>
           </button>
 
-          {metrics.delayedDispatchCount > 0 && (
+          <button
+            type="button"
+            className="btn-export"
+            onClick={handleSyncExternalFulfillments}
+            disabled={isSyncingExternal}
+            title="Reconcile fulfillment tracking & carrier details for orders processed via OMS Guru, Velocity API, or Delhivery ONE"
+          >
+            <Icon name="zap" size={14} />
+            <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch external AWBs'}</span>
+          </button>
+
+          {(metrics.ndrCount > 0 || channelFilter === 'NDR') && (
             <button
               type="button"
-              className={`kpi-stat ${channelFilter === 'DELAYED_DISPATCH' ? 'is-active' : ''}`}
-              onClick={() => setChannelFilter(channelFilter === 'DELAYED_DISPATCH' ? 'ALL' : 'DELAYED_DISPATCH')}
-              title="Orders past the 24-hour dispatch SLA"
+              className="btn-export"
+              onClick={handleSyncNdr}
+              disabled={isSyncingNdr}
+              title="Reconcile open NDRs from Velocity and Delhivery tracking and clear resolved RTO/Delivered orders"
             >
-              <span className="kpi-stat-label">
-                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">SLA overdue</span>
-              </span>
-              <span className="kpi-stat-value is-danger">{metrics.delayedDispatchCount} {metrics.delayedDispatchCount === 1 ? 'order' : 'orders'}</span>
-              <span className="kpi-stat-sub">&gt;24h dispatch SLA</span>
+              <Icon name="refresh" size={14} />
+              <span>{isSyncingNdr ? 'Syncing NDRs…' : 'Sync NDRs'}</span>
             </button>
           )}
 
-          {metrics.ndrCount > 0 && (
+          {activeTab === 'dispatch' && (
             <button
               type="button"
-              className={`kpi-stat ${channelFilter === 'NDR' ? 'is-active' : ''}`}
-              onClick={() => setChannelFilter(channelFilter === 'NDR' ? 'ALL' : 'NDR')}
-              title="Non-delivery reports needing action"
+              className="btn-export"
+              onClick={handleSyncDispatchTags}
+              disabled={isSyncingDispatchTags}
+              title="Tag up to 1,000 Ready to Dispatch orders with #DISPATCH_THIS on Shopify and database"
             >
-              <span className="kpi-stat-label">
-                <span className="kpi-dot is-red" /><span className="kpi-stat-label-text">NDR exceptions</span>
-              </span>
-              <span className="kpi-stat-value is-warning">{metrics.ndrCount} open</span>
-              <span className="kpi-stat-sub">
-                {metrics.ndrVelocityCount} Velocity · {metrics.ndrDelhiveryCount} Delhivery
-              </span>
+              <Icon name="tag" size={14} />
+              <span>{isSyncingDispatchTags ? 'Tagging dispatch…' : 'Sync #DISPATCH_THIS'}</span>
             </button>
           )}
-          </div>
+
+          <button
+            type="button"
+            className="btn-export"
+            onClick={() => exportCsv(selectedOrderIds.size > 0 ? filtered.filter((o) => selectedOrderIds.has(o.id)) : filtered)}
+            title="Download CSV report of orders"
+          >
+            <Icon name="download" size={14} />
+            <span>
+              {selectedOrderIds.size > 0
+                ? `Export selected (${selectedOrderIds.size})`
+                : `Export report (${filtered.length})`}
+            </span>
+          </button>
         </div>
+      </div>
+
+      {/* Bento revenue cards with icon wells, share chips & prepaid/COD split bar */}
+      {(() => {
+        const revDenom = metrics.totalAmt > 0 ? metrics.totalAmt : 1
+        const codShare = Math.round((metrics.codAmt / revDenom) * 100)
+        const gokwikShare = Math.round((metrics.gokwikAmt / revDenom) * 100)
+        const phonepeShare = Math.round((metrics.phonepeAmt / revDenom) * 100)
+        const prepaidShare = Math.max(0, Math.min(100, 100 - codShare))
+        return (
+          <section className="orders-bento-grid" aria-labelledby="kpi-sales">
+            <span id="kpi-sales" className="orders-sr-only">Sales by payment</span>
+            <button
+              type="button"
+              className={`orders-bento-card is-hero ${channelFilter === 'ALL' ? 'is-active' : ''}`}
+              onClick={() => setChannelFilter('ALL')}
+              title="Show all orders"
+            >
+              <div className="orders-bento-top">
+                <span className="orders-bento-label">All orders</span>
+                <span className="orders-bento-icon is-info" aria-hidden="true"><Icon name="box" size={15} /></span>
+              </div>
+              <span className="orders-bento-value" title={formatMoney(metrics.totalAmt)}>{formatMoney(metrics.totalAmt)}</span>
+              <div className="orders-bento-bar" aria-hidden="true">
+                <span className="is-prepaid" style={{ width: `${prepaidShare}%` }} />
+                <span className="is-cod" style={{ width: `${codShare}%` }} />
+              </div>
+              <span className="orders-bento-sub">{metrics.totalCount.toLocaleString('en-IN')} orders · {prepaidShare}% prepaid · {codShare}% COD</span>
+            </button>
+
+            <button
+              type="button"
+              className={`orders-bento-card ${channelFilter === 'COD' ? 'is-active' : ''}`}
+              onClick={() => setChannelFilter(channelFilter === 'COD' ? 'ALL' : 'COD')}
+              title="Cash on Delivery orders"
+            >
+              <div className="orders-bento-top">
+                <span className="orders-bento-label">Cash on delivery</span>
+                <span className="orders-bento-icon is-amber" aria-hidden="true"><Icon name="truck" size={15} /></span>
+              </div>
+              <span className="orders-bento-value" title={formatMoney(metrics.codAmt)}>{formatMoney(metrics.codAmt)}</span>
+              <div className="orders-bento-foot">
+                <span className="orders-share-chip is-amber">{codShare}%</span>
+                <span className="orders-bento-sub">{metrics.codCount.toLocaleString('en-IN')} COD orders</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={`orders-bento-card ${channelFilter === 'GOKWIK' ? 'is-active' : ''}`}
+              onClick={() => setChannelFilter(channelFilter === 'GOKWIK' ? 'ALL' : 'GOKWIK')}
+              title="GoKwik 1-click prepaid orders"
+            >
+              <div className="orders-bento-top">
+                <span className="orders-bento-label">GoKwik prepaid</span>
+                <span className="orders-bento-icon is-info" aria-hidden="true"><Icon name="zap" size={15} /></span>
+              </div>
+              <span className="orders-bento-value" title={formatMoney(metrics.gokwikAmt)}>{formatMoney(metrics.gokwikAmt)}</span>
+              <div className="orders-bento-foot">
+                <span className="orders-share-chip is-info">{gokwikShare}%</span>
+                <span className="orders-bento-sub">{metrics.gokwikCount.toLocaleString('en-IN')} 1-click orders</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={`orders-bento-card ${channelFilter === 'PHONEPE' ? 'is-active' : ''}`}
+              onClick={() => setChannelFilter(channelFilter === 'PHONEPE' ? 'ALL' : 'PHONEPE')}
+              title="PhonePe payment gateway orders"
+            >
+              <div className="orders-bento-top">
+                <span className="orders-bento-label">PhonePe prepaid</span>
+                <span className="orders-bento-icon is-purple" aria-hidden="true"><Icon name="creditCard" size={15} /></span>
+              </div>
+              <span className="orders-bento-value" title={formatMoney(metrics.phonepeAmt)}>{formatMoney(metrics.phonepeAmt)}</span>
+              <div className="orders-bento-foot">
+                <span className="orders-share-chip is-purple">{phonepeShare}%</span>
+                <span className="orders-bento-sub">{metrics.phonepeCount.toLocaleString('en-IN')} PG orders</span>
+              </div>
+            </button>
+
+            <div className="orders-bento-card is-static" title="Total estimated AWB freight across the current order set">
+              <div className="orders-bento-top">
+                <span className="orders-bento-label">AWB logistics cost</span>
+                <span className="orders-bento-icon" aria-hidden="true"><Icon name="dollar" size={15} /></span>
+              </div>
+              <span className="orders-bento-value" title={formatMoney(metrics.totalShippingCost, 'INR')}>{formatMoney(metrics.totalShippingCost, 'INR')}</span>
+              <div className="orders-bento-foot">
+                <span className="orders-bento-sub">avg {formatMoney(metrics.avgShippingCost, 'INR')} / AWB</span>
+              </div>
+            </div>
+          </section>
+        )
+      })()}
+
+      {/* Operational triage row with Dashboard-style inset 3px vertical accent rails */}
+      <div className="orders-triage-row" role="group" aria-labelledby="kpi-action">
+        <span id="kpi-action" className="orders-sr-only">Needs action</span>
+        <button
+          type="button"
+          className={`orders-triage-card is-danger ${channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING' ? 'is-active' : ''}`}
+          onClick={() => setChannelFilter((channelFilter === 'NEEDS_DISPATCH' || channelFilter === 'PREPAID_PENDING') ? 'ALL' : 'NEEDS_DISPATCH')}
+          title="Confirmed prepaid (#CONFIRMED) & confirmed COD orders awaiting AWB generation"
+        >
+          <span className="orders-triage-icon is-danger" aria-hidden="true"><Icon name="package" size={14} /></span>
+          <span className="orders-triage-body">
+            <span className="orders-triage-head">
+              <span className="orders-triage-label">Needs dispatch</span>
+              <strong>{metrics.needsDispatchCount} pending</strong>
+            </span>
+            <small>Confirmed prepaid &amp; COD</small>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`orders-triage-card is-amber ${channelFilter === 'DELHIVERY_PENDING_AWB' ? 'is-active' : ''}`}
+          onClick={() => setChannelFilter(channelFilter === 'DELHIVERY_PENDING_AWB' ? 'ALL' : 'DELHIVERY_PENDING_AWB')}
+          title="Shopify channel orders still awaiting a carrier AWB"
+        >
+          <span className="orders-triage-icon is-amber" aria-hidden="true"><Icon name="truck" size={14} /></span>
+          <span className="orders-triage-body">
+            <span className="orders-triage-head">
+              <span className="orders-triage-label">Delhivery channel</span>
+              <strong>{metrics.pendingAwbCount} pending AWB</strong>
+            </span>
+            <small>Shopify: youthnic2024</small>
+          </span>
+        </button>
+
+        {metrics.delayedDispatchCount > 0 && (
+          <button
+            type="button"
+            className={`orders-triage-card is-danger ${channelFilter === 'DELAYED_DISPATCH' ? 'is-active' : ''}`}
+            onClick={() => setChannelFilter(channelFilter === 'DELAYED_DISPATCH' ? 'ALL' : 'DELAYED_DISPATCH')}
+            title="Orders past the 24-hour dispatch SLA"
+          >
+            <span className="orders-triage-icon is-danger" aria-hidden="true"><Icon name="clock" size={14} /></span>
+            <span className="orders-triage-body">
+              <span className="orders-triage-head">
+                <span className="orders-triage-label">SLA overdue</span>
+                <strong>{metrics.delayedDispatchCount} {metrics.delayedDispatchCount === 1 ? 'order' : 'orders'}</strong>
+              </span>
+              <small>&gt;24h dispatch SLA</small>
+            </span>
+          </button>
+        )}
+
+        {metrics.ndrCount > 0 && (
+          <button
+            type="button"
+            className={`orders-triage-card is-amber ${channelFilter === 'NDR' ? 'is-active' : ''}`}
+            onClick={() => setChannelFilter(channelFilter === 'NDR' ? 'ALL' : 'NDR')}
+            title="Non-delivery reports needing action"
+          >
+            <span className="orders-triage-icon is-amber" aria-hidden="true"><Icon name="alert" size={14} /></span>
+            <span className="orders-triage-body">
+              <span className="orders-triage-head">
+                <span className="orders-triage-label">NDR exceptions</span>
+                <strong>{metrics.ndrCount} open</strong>
+              </span>
+              <small>{metrics.ndrVelocityCount} Velocity · {metrics.ndrDelhiveryCount} Delhivery</small>
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Slim dismissible SLA strip — replaces the old heavy red banner */}
@@ -1381,11 +1502,14 @@ export function Orders() {
         {ORDER_TABS.find((tab) => tab.key === activeTab)?.hint}
       </p>
 
-      <Panel className="filters-panel">
-        <div className="filters-row orders-filters-row">
-          {/* Enhanced Search Bar */}
-          <label className="search-field" style={{ minWidth: 'min(220px, 100%)', flex: '1 1 260px' }}>
-            <Icon name="search" size={17} />
+      {query.isError && <ErrorBox message={apiError(query.error)} />}
+
+      <div id="orders-stage-panel" role="tabpanel" aria-labelledby={`orders-stage-tab-${activeTab}`}>
+      <Panel className="table-panel orders-table-card">
+        {/* Search & filter bar fused cleanly as the table card header */}
+        <div className="orders-table-toolbar">
+          <label className="search-field orders-search-field">
+            <Icon name="search" size={16} />
             <input
               ref={searchInputRef}
               value={search}
@@ -1406,8 +1530,10 @@ export function Orders() {
             )}
           </label>
 
-          <FormField label="Customer state">
+          <div className="orders-toolbar-controls">
             <select
+              className="orders-toolbar-select"
+              aria-label="Customer state"
               value={selectedState}
               onChange={(event) => setSelectedState(event.target.value)}
             >
@@ -1418,10 +1544,10 @@ export function Orders() {
                 </option>
               ))}
             </select>
-          </FormField>
 
-          <FormField label="Stage">
             <select
+              className="orders-toolbar-select"
+              aria-label="Stage"
               value={activeTab}
               onChange={(event) => setTabAndUrl(event.target.value as OrderTabKey)}
               title="Order stage — same as tabs above"
@@ -1432,95 +1558,13 @@ export function Orders() {
                 </option>
               ))}
             </select>
-          </FormField>
-        </div>
 
-        {/* One primary action; the rest stay neutral so the main sync stands out */}
-        <div className="filters-actions">
-          <button
-            type="button"
-            className="btn-export btn-export-primary"
-            onClick={handleSyncShopify}
-            disabled={isSyncingShopify}
-            title="Fetch new and historical orders directly from Shopify"
-          >
-            <Icon name="refresh" size={15} />
-            <span>{isSyncingShopify ? 'Syncing Shopify…' : 'Sync Shopify'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-export"
-            onClick={handleSyncChannel}
-            disabled={isSyncingChannel}
-            title="Synchronize all unfulfilled orders with Delhivery One Shopify channel"
-          >
-            <Icon name="truck" size={15} />
-            <span>{isSyncingChannel ? 'Syncing channel…' : 'Sync Delhivery channel'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-export"
-            onClick={handleSyncExternalFulfillments}
-            disabled={isSyncingExternal}
-            title="Reconcile fulfillment tracking & carrier details for orders processed via OMS Guru, Velocity API, or Delhivery ONE"
-          >
-            <Icon name="zap" size={15} />
-            <span>{isSyncingExternal ? 'Fetching AWBs…' : 'Fetch external AWBs'}</span>
-          </button>
-
-          {(metrics.ndrCount > 0 || channelFilter === 'NDR') && (
-            <button
-              type="button"
-              className="btn-export"
-              onClick={handleSyncNdr}
-              disabled={isSyncingNdr}
-              title="Reconcile open NDRs from Velocity and Delhivery tracking and clear resolved RTO/Delivered orders"
-            >
-              <Icon name="refresh" size={15} />
-              <span>{isSyncingNdr ? 'Syncing NDRs…' : 'Sync NDRs'}</span>
-            </button>
-          )}
-
-          {activeTab === 'dispatch' && (
-            <button
-              type="button"
-              className="btn-export"
-              onClick={handleSyncDispatchTags}
-              disabled={isSyncingDispatchTags}
-              title="Tag up to 1,000 Ready to Dispatch orders with #DISPATCH_THIS on Shopify and database"
-            >
-              <Icon name="tag" size={15} />
-              <span>{isSyncingDispatchTags ? 'Tagging dispatch…' : 'Sync #DISPATCH_THIS'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn-export"
-            onClick={() => exportCsv(selectedOrderIds.size > 0 ? filtered.filter((o) => selectedOrderIds.has(o.id)) : filtered)}
-            title="Download CSV report of orders"
-          >
-            <Icon name="download" size={15} />
-            <span>
-              {selectedOrderIds.size > 0
-                ? `Export selected (${selectedOrderIds.size})`
-                : `Export report (${filtered.length})`}
-            </span>
-          </button>
-
-          <div className="filter-count" aria-live="polite">
-            <strong>{filtered.length}</strong>
-            <span>orders</span>
+            <div className="filter-count" aria-live="polite">
+              <strong>{filtered.length}</strong>
+              <span>orders</span>
+            </div>
           </div>
         </div>
-      </Panel>
-
-      {query.isError && <ErrorBox message={apiError(query.error)} />}
-
-      <div id="orders-stage-panel" role="tabpanel" aria-labelledby={`orders-stage-tab-${activeTab}`}>
-      <Panel className="table-panel">
         {query.isLoading ? (
           <LoadingState label="Loading orders with SKUs and images…" />
         ) : filtered.length ? (

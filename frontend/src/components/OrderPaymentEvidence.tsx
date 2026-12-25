@@ -107,6 +107,7 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
               <BrandLogo
                 brand={paymentBrand}
                 variant="logo"
+                preferCdn={false}
                 style={{ height: '18px', maxWidth: '88px', objectFit: 'contain' }}
               />
             )}
@@ -184,6 +185,7 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
               <BrandLogo
                 brand={settlementBrand}
                 variant="logo"
+                preferCdn={false}
                 style={{ height: '18px', maxWidth: '88px', objectFit: 'contain' }}
               />
             )}

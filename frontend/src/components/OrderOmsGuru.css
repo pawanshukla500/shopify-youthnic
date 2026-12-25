@@ -7,14 +7,17 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
+  gap: 10px 12px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-elevated);
 }
 
 .omsguru-status-pill {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   padding: 2px 10px;
   border-radius: 999px;
   font-size: 12px;
@@ -22,6 +25,15 @@
   border: 1px solid var(--tone-neutral-border);
   background: var(--tone-neutral-bg);
   color: var(--tone-neutral-fg);
+}
+
+.omsguru-status-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .omsguru-status-pill.is-success {
@@ -44,26 +56,41 @@
 }
 
 .omsguru-facts-grid {
-  margin: 0;
-  padding-top: 14px;
+  margin: 14px 0 0;
+  padding: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px 20px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  gap: 0;
 }
 
 .omsguru-facts-grid > div {
   min-width: 0;
+  padding: 12px 14px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.omsguru-facts-grid > div:nth-child(3n) {
+  border-right: 0;
+}
+
+.omsguru-facts-grid > div:nth-last-child(-n+2) {
+  border-bottom: 0;
 }
 
 .omsguru-facts-grid dt {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
 }
 
 .omsguru-facts-grid dd {
-  margin: 4px 0 0;
-  font-size: 13.5px;
+  margin: 3px 0 0;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -73,10 +100,26 @@
   .omsguru-facts-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .omsguru-facts-grid > div:nth-child(3n) {
+    border-right: 1px solid var(--line);
+  }
+  .omsguru-facts-grid > div:nth-child(2n) {
+    border-right: 0;
+  }
+  .omsguru-facts-grid > div:nth-last-child(-n+2) {
+    border-bottom: 0;
+  }
 }
 
 @media (max-width: 480px) {
   .omsguru-facts-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .omsguru-facts-grid > div {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .omsguru-facts-grid > div:last-child {
+    border-bottom: 0;
   }
 }

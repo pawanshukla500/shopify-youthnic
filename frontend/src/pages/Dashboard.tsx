@@ -42,6 +42,16 @@ const PERIOD_OPTIONS: Array<{ key: PeriodFilter; label: string; summaryText: str
   { key: 'month', label: 'Month', summaryText: 'this month' },
 ]
 
+function formatGatewayName(gateway: string | null | undefined): string {
+  const key = (gateway || '').trim().toUpperCase()
+  if (key === 'EASEBUZZ') return 'Easebuzz'
+  if (key === 'PHONEPE') return 'PhonePe'
+  if (key === 'GOKWIK') return 'GoKwik'
+  if (key === 'RAZORPAY') return 'Razorpay'
+  if (key === 'CASHFREE') return 'Cashfree'
+  return gateway ? gateway.charAt(0).toUpperCase() + gateway.slice(1).toLowerCase() : 'Gateway'
+}
+
 export function Dashboard() {
   useDocumentTitle('Dashboard')
   const { user } = useAuth()
@@ -281,23 +291,50 @@ export function Dashboard() {
   const prepaidPendingCount = kpis?.prepaidPendingDispatchCount ?? 0
   const delayedCount = kpis?.delayedDispatchCount ?? 0
   const ndrExceptions = kpis?.ndrExceptions ?? 0
+  const totalOrders = kpis?.totalOrders ?? 0
+  const fmtCount = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-IN')
 
-  // Proportional revenue bar
-  const totalRev = kpis?.totalRevenue || 1
-  const gokwikPct = Math.round(((recon?.gokwikPrepaid.totalAmount || 0) / totalRev) * 100)
-  const codPct = Math.round(((recon?.delhiveryCod.totalAmount || 0) / totalRev) * 100)
-  const phonepePct = Math.round(((recon?.phonepePrepaid.totalAmount || 0) / totalRev) * 100)
-  const manualPct = Math.max(0, 100 - gokwikPct - codPct - phonepePct)
+  // Proportional payment channel mix (derived strictly from live reconciliation totals)
+  const totalRev = kpis?.totalRevenue || 0
+  const revDenom = totalRev > 0 ? totalRev : 1
+  const codAmt = recon?.delhiveryCod.totalAmount ?? 0
+  const gokwikAmt = recon?.gokwikPrepaid.totalAmount ?? 0
+  const directAmt = (recon?.phonepePrepaid.totalAmount ?? 0) + (recon?.manualPrepaid.totalAmount ?? 0)
+  const gokwikPct = (gokwikAmt / revDenom) * 100
+  const codPct = (codAmt / revDenom) * 100
+  const directPct = (directAmt / revDenom) * 100
+  const directOrderCount = (recon?.phonepePrepaid.orderCount ?? 0) + (recon?.manualPrepaid.orderCount ?? 0)
+  const prepaidMixPct = Math.round(kpis?.prepaidRatio ?? 0)
+  const codMixPct = Math.round(kpis?.codRatio ?? 0)
 
+  const deliveredCount = kpis?.deliveredCount ?? 0
+  const deliveryRatePct = totalOrders > 0 ? (deliveredCount / totalOrders) * 100 : 0
+  const freightTotal = kpis?.totalEstimatedLogisticsCost ?? 0
+  const freightSharePct = totalRev > 0 ? (freightTotal / totalRev) * 100 : 0
+  const returnRatePct = kpis?.returnRate ?? 0
+
+  const stage1Total = funnel?.intake.total ?? 0
   const stage2Total = (funnel?.warehouse.dispatchPending ?? 0) + (funnel?.warehouse.dispatched ?? 0)
   const stage3Total =
     (funnel?.logistics.shipped ?? 0) +
     (funnel?.logistics.inTransit ?? 0) +
     (funnel?.logistics.outForDelivery ?? 0)
+  const stage4Total = funnel?.finalMile.delivered ?? 0
   const stage5Total =
     (funnel?.finalMile.failedDelivery ?? 0) +
     (funnel?.finalMile.rtoInitiated ?? 0) +
     (funnel?.returns.requested ?? 0)
+  const pipelineTotal = stage1Total + stage2Total + stage3Total + stage4Total + stage5Total
+  const pipelineShare = (count: number) => (pipelineTotal > 0 ? `${((count / pipelineTotal) * 100).toFixed(1)}%` : '0.0%')
+
+  const delhiveryTotal = stats?.carriers?.delhivery.totalShipments ?? stats?.carriers?.delhivery.total ?? 0
+  const velocityTotal = stats?.carriers?.velocity.totalShipments ?? stats?.carriers?.velocity.total ?? 0
+  const carrierSum = delhiveryTotal + velocityTotal
+  const delhiverySharePct = carrierSum > 0 ? (delhiveryTotal / carrierSum) * 100 : 0
+  const velocitySharePct = carrierSum > 0 ? (velocityTotal / carrierSum) * 100 : 0
+  const delhiveryDelRate = delhiveryTotal > 0 ? ((stats?.carriers?.delhivery.delivered ?? 0) / delhiveryTotal) * 100 : 0
+  const velocityDelRate = velocityTotal > 0 ? ((stats?.carriers?.velocity.delivered ?? 0) / velocityTotal) * 100 : 0
+  const maxStateOrders = Math.max(1, ...topStates.map((s) => s.orders))
 
   const queueModalMeta: Record<
     Exclude<QueueModalKind, null>,
@@ -331,40 +368,19 @@ export function Dashboard() {
 
   return (
     <div className="dash-wrap">
-      {/* ─── 1. Simple Native Header + Controls ─────────────────── */}
+      {/* ─── 1. Executive Header (2 clean balanced rows) ────────── */}
       <header className="dash-header">
-        <div className="dash-header-left">
-          <div className="dash-meta-line">
-            <span className="dash-live-dot" aria-hidden="true" />
-            <span>{dateLabel}</span>
-            <span>·</span>
-            <span>{kpis?.totalOrders ?? 0} orders ({periodMeta.summaryText})</span>
+        <div className="dash-header-top">
+          <div className="dash-header-identity">
+            <div className="dash-meta-line">
+              <span className="dash-live-dot" aria-hidden="true" />
+              <span>{dateLabel}</span>
+              <span>·</span>
+              <span>{fmtCount(totalOrders)} orders ({periodMeta.summaryText})</span>
+            </div>
+            <h1 className="dash-title">{greeting}, {operatorName}.</h1>
           </div>
-          <h1 className="dash-title">{greeting}, {operatorName}.</h1>
-          <p className="dash-subtitle">
-            <button type="button" className="dash-subtitle-link" onClick={() => setQueueModal('dispatch')}>
-              {readyToDispatch} ready to manifest
-            </button>
-            {' · '}
-            <button type="button" className="dash-subtitle-link" onClick={() => setQueueModal('ndr')}>
-              {ndrExceptions} NDR exceptions
-            </button>
-            {latestSettlement && (
-              <>
-                {' · Latest Easebuzz payout '}
-                <button
-                  type="button"
-                  className="dash-subtitle-link"
-                  onClick={() => setSettlementModalBatchId(latestSettlement.batchId)}
-                >
-                  {formatMoney(latestSettlement.netAmount, 'INR')} ({latestSettlement.bankUtr || latestSettlement.batchId})
-                </button>
-              </>
-            )}
-          </p>
-        </div>
 
-        <div className="dash-controls">
           <div
             className="dash-period-tabs"
             role="tablist"
@@ -400,6 +416,42 @@ export function Dashboard() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="dash-header-bar">
+          <div className="dash-quick-links" aria-label="Operational shortcuts">
+            <button
+              type="button"
+              className="dash-inline-stat"
+              onClick={() => setQueueModal('dispatch')}
+            >
+              <span className={`dash-inline-dot ${readyToDispatch > 0 ? 'amber' : 'green'}`} aria-hidden="true" />
+              <span><strong>{fmtCount(readyToDispatch)}</strong> ready to manifest</span>
+            </button>
+            <span className="dash-inline-sep" aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="dash-inline-stat"
+              onClick={() => setQueueModal('ndr')}
+            >
+              <span className={`dash-inline-dot ${ndrExceptions > 0 ? 'red' : 'green'}`} aria-hidden="true" />
+              <span><strong>{fmtCount(ndrExceptions)}</strong> NDR exceptions</span>
+            </button>
+            {latestSettlement && (
+              <>
+                <span className="dash-inline-sep" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  className="dash-inline-stat is-payout"
+                  title={latestSettlement.bankUtr ? `UTR ${latestSettlement.bankUtr}` : `Batch ${latestSettlement.batchId}`}
+                  onClick={() => setSettlementModalBatchId(latestSettlement.batchId)}
+                >
+                  <span className="dash-inline-dot green" aria-hidden="true" />
+                  <span>{formatGatewayName(latestSettlement.gateway)} payout <strong>{formatMoney(latestSettlement.netAmount, 'INR')}</strong></span>
+                </button>
+              </>
+            )}
+          </div>
 
           <div className="dash-toolbar">
             <Button
@@ -411,14 +463,6 @@ export function Dashboard() {
             >
               <Icon name="tool" size={14} />
               Rate calculator
-            </Button>
-            <Button
-              className="button-secondary button-small"
-              loading={syncMutation.isPending && syncMutation.variables === 'orders'}
-              onClick={() => syncMutation.mutate('orders')}
-            >
-              <Icon name="refresh" size={14} />
-              Sync orders
             </Button>
             <Button
               className="button-secondary button-small"
@@ -443,6 +487,14 @@ export function Dashboard() {
             >
               Webhooks
             </Button>
+            <Button
+              className="button-primary button-small"
+              loading={syncMutation.isPending && syncMutation.variables === 'orders'}
+              onClick={() => syncMutation.mutate('orders')}
+            >
+              <Icon name="refresh" size={14} />
+              Sync orders
+            </Button>
           </div>
         </div>
       </header>
@@ -453,70 +505,96 @@ export function Dashboard() {
         aria-labelledby={`dash-period-tab-${period}`}
         style={{ display: 'contents' }}
       >
-      {/* ─── 2. Operational Triage Strip (Opens Pop-up Drawers) ───── */}
+      {/* ─── 2. Urgency-Differentiated Operational Triage Strip ─── */}
       <section className="dash-triage-grid" aria-label="Immediate operational queues">
-        <button type="button" className="dash-triage-card" onClick={() => setQueueModal('dispatch')}>
-          <div className="dash-triage-main">
-            <span className="dash-triage-kicker">
-              <span className="dash-triage-dot amber" />
-              Dispatch queue
-            </span>
-            <div className="dash-triage-value-row">
-              <span className="dash-triage-num">{readyToDispatch}</span>
-              <span className="dash-triage-title">Manifest pending</span>
+        <button
+          type="button"
+          className={`dash-triage-card ${readyToDispatch > 0 ? 'tone-amber' : 'tone-green'}`}
+          onClick={() => setQueueModal('dispatch')}
+        >
+          <div className="dash-triage-left">
+            <div className={`dash-triage-icon ${readyToDispatch > 0 ? 'amber' : 'green'}`}>
+              <Icon name="truck" size={18} />
             </div>
-            <span className="dash-triage-desc">
-              {delayedCount > 0 ? `${delayedCount} past 24h SLA` : 'Confirmed orders awaiting AWB'}
-            </span>
+            <div className="dash-triage-main">
+              <span className="dash-triage-kicker">Dispatch queue</span>
+              <div className="dash-triage-value-row">
+                <span className="dash-triage-num">{fmtCount(readyToDispatch)}</span>
+                <span className="dash-triage-title">Manifest pending</span>
+              </div>
+              <span className={`dash-triage-desc ${delayedCount > 0 ? 'is-urgent amber' : readyToDispatch === 0 ? 'is-urgent green' : ''}`}>
+                {readyToDispatch === 0
+                  ? 'All confirmed orders manifested'
+                  : delayedCount > 0
+                  ? `${fmtCount(delayedCount)} past 24h SLA`
+                  : 'Confirmed orders awaiting AWB'}
+              </span>
+            </div>
           </div>
           <span className="dash-triage-cta">Review</span>
         </button>
 
-        <button type="button" className="dash-triage-card" onClick={() => setQueueModal('prepaid')}>
-          <div className="dash-triage-main">
-            <span className="dash-triage-kicker">
-              <span className="dash-triage-dot blue" />
-              Priority SLA
-            </span>
-            <div className="dash-triage-value-row">
-              <span className="dash-triage-num">{prepaidPendingCount}</span>
-              <span className="dash-triage-title">Prepaid unshipped</span>
+        <button
+          type="button"
+          className={`dash-triage-card ${prepaidPendingCount > 0 ? 'tone-blue' : 'tone-green'}`}
+          onClick={() => setQueueModal('prepaid')}
+        >
+          <div className="dash-triage-left">
+            <div className={`dash-triage-icon ${prepaidPendingCount > 0 ? 'blue' : 'green'}`}>
+              <Icon name="zap" size={18} />
             </div>
-            <span className="dash-triage-desc">
-              {prepaidPendingCount > 0
-                ? 'Confirmed prepaid orders awaiting manifest'
-                : 'All confirmed prepaid dispatches cleared'}
-            </span>
+            <div className="dash-triage-main">
+              <span className="dash-triage-kicker">Priority SLA</span>
+              <div className="dash-triage-value-row">
+                <span className="dash-triage-num">{fmtCount(prepaidPendingCount)}</span>
+                <span className="dash-triage-title">Prepaid unshipped</span>
+              </div>
+              <span className={`dash-triage-desc ${prepaidPendingCount > 0 ? 'is-urgent blue' : 'is-urgent green'}`}>
+                {prepaidPendingCount > 0
+                  ? 'Awaiting courier manifest'
+                  : 'All confirmed prepaid cleared'}
+              </span>
+            </div>
           </div>
           <span className="dash-triage-cta">Inspect</span>
         </button>
 
-        <button type="button" className="dash-triage-card" onClick={() => setQueueModal('ndr')}>
-          <div className="dash-triage-main">
-            <span className="dash-triage-kicker">
-              <span className="dash-triage-dot red" />
-              Delivery guard
-            </span>
-            <div className="dash-triage-value-row">
-              <span className="dash-triage-num">{ndrExceptions}</span>
-              <span className="dash-triage-title">NDR & RTO alerts</span>
+        <button
+          type="button"
+          className={`dash-triage-card ${ndrExceptions > 0 ? 'tone-red' : 'tone-green'}`}
+          onClick={() => setQueueModal('ndr')}
+        >
+          <div className="dash-triage-left">
+            <div className={`dash-triage-icon ${ndrExceptions > 0 ? 'red' : 'green'}`}>
+              <Icon name="alert" size={18} />
             </div>
-            <span className="dash-triage-desc">
-              Failed attempts & active reverse returns
-            </span>
+            <div className="dash-triage-main">
+              <span className="dash-triage-kicker">Delivery guard</span>
+              <div className="dash-triage-value-row">
+                <span className="dash-triage-num">{fmtCount(ndrExceptions)}</span>
+                <span className="dash-triage-title">NDR & RTO alerts</span>
+              </div>
+              <span className={`dash-triage-desc ${ndrExceptions > 0 ? 'is-urgent red' : 'is-urgent green'}`}>
+                {ndrExceptions > 0 ? 'Failed attempts & returns' : 'No active delivery exceptions'}
+              </span>
+            </div>
           </div>
           <span className="dash-triage-cta">Review</span>
         </button>
       </section>
 
-      {/* ─── 3. Unified 6-Metric Overview Bar ───────────────────── */}
+      {/* ─── 3. Asymmetric KPI Bento Strip ──────────────────────── */}
       <section className="dash-metrics-bar" aria-label="Key business metrics">
-        <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders')}>
+        <button type="button" className="dash-metric-cell is-primary" onClick={() => navigate('/orders')}>
           <div className="dash-metric-head">
-            <span>Gross Revenue</span>
+            <span>Gross revenue</span>
             <Icon name="dollar" size={14} />
           </div>
-          <span className="dash-metric-value">{formatMoney(kpis?.totalRevenue ?? 0, 'INR')}</span>
+          <span className="dash-metric-value">{formatMoney(totalRev, 'INR')}</span>
+          <div className="dash-mini-split" aria-hidden="true">
+            <span className="dash-mini-seg blue" style={{ width: `${Math.max(prepaidMixPct, prepaidMixPct > 0 ? 4 : 0)}%` }} />
+            <span className="dash-mini-seg amber" style={{ width: `${Math.max(codMixPct, codMixPct > 0 ? 4 : 0)}%` }} />
+          </div>
           <span className="dash-metric-sub">
             AOV <strong>{formatMoney(kpis?.averageOrderValue ?? 0, 'INR')}</strong>
           </span>
@@ -527,30 +605,44 @@ export function Dashboard() {
             <span>Orders</span>
             <Icon name="box" size={14} />
           </div>
-          <span className="dash-metric-value">{kpis?.totalOrders ?? 0}</span>
+          <span className="dash-metric-value">{fmtCount(totalOrders)}</span>
           <span className="dash-metric-sub">
-            <strong>{Math.round(kpis?.prepaidRatio ?? 0)}%</strong> Prepaid · <strong>{Math.round(kpis?.codRatio ?? 0)}%</strong> COD
+            <strong>{prepaidMixPct}%</strong> Prepaid · <strong>{codMixPct}%</strong> COD
           </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => setQueueModal('dispatch')}>
           <div className="dash-metric-head">
-            <span>Ready to Ship</span>
+            <span>Ready to ship</span>
             <Icon name="truck" size={14} />
           </div>
-          <span className="dash-metric-value">{readyToDispatch}</span>
+          <span className="dash-metric-value">{fmtCount(readyToDispatch)}</span>
+          <div className="dash-mini-track" aria-hidden="true">
+            <span
+              className={`dash-mini-fill ${readyToDispatch > 0 ? 'amber' : 'green'}`}
+              style={{ width: `${totalOrders > 0 ? Math.min(100, Math.max(readyToDispatch > 0 ? 4 : 0, (readyToDispatch / totalOrders) * 100)) : 0}%` }}
+            />
+          </div>
           <span className="dash-metric-sub">
-            <strong>{funnel?.warehouse.dispatched ?? 0}</strong> labelled
+            <strong>{fmtCount(funnel?.warehouse.dispatched ?? 0)}</strong> labelled{delayedCount > 0 ? ` · ${fmtCount(delayedCount)} SLA` : ''}
           </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => setRateModalOpen(true)}>
           <div className="dash-metric-head">
-            <span>Est. Freight</span>
+            <span>Est. freight</span>
             <Icon name="creditCard" size={14} />
           </div>
-          <span className="dash-metric-value">{formatMoney(kpis?.totalEstimatedLogisticsCost ?? 0, 'INR')}</span>
-          <span className="dash-metric-sub">Open rate calculator</span>
+          <span className="dash-metric-value">{formatMoney(freightTotal, 'INR')}</span>
+          <div className="dash-mini-track" aria-hidden="true">
+            <span
+              className="dash-mini-fill blue"
+              style={{ width: `${Math.min(100, freightSharePct)}%` }}
+            />
+          </div>
+          <span className="dash-metric-sub">
+            <strong>{freightSharePct.toFixed(1)}%</strong> of revenue
+          </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders?tab=delivered')}>
@@ -558,8 +650,16 @@ export function Dashboard() {
             <span>Delivered</span>
             <Icon name="check" size={14} />
           </div>
-          <span className="dash-metric-value">{kpis?.deliveredCount ?? 0}</span>
-          <span className="dash-metric-sub">Confirmed deliveries</span>
+          <span className="dash-metric-value">{fmtCount(deliveredCount)}</span>
+          <div className="dash-mini-track" aria-hidden="true">
+            <span
+              className="dash-mini-fill green"
+              style={{ width: `${Math.min(100, deliveryRatePct)}%` }}
+            />
+          </div>
+          <span className="dash-metric-sub">
+            <strong>{deliveryRatePct.toFixed(1)}%</strong> completion
+          </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => navigate('/returns')}>
@@ -567,131 +667,170 @@ export function Dashboard() {
             <span>Returns & RTO</span>
             <Icon name="return" size={14} />
           </div>
-          <span className="dash-metric-value">{kpis?.totalReturnsCount ?? 0}</span>
+          <span className="dash-metric-value">{fmtCount(kpis?.totalReturnsCount ?? 0)}</span>
+          <div className="dash-mini-track" aria-hidden="true">
+            <span
+              className="dash-mini-fill red"
+              style={{ width: `${Math.min(100, returnRatePct)}%` }}
+            />
+          </div>
           <span className="dash-metric-sub">
-            <strong>{kpis?.returnRate ? `${kpis.returnRate.toFixed(1)}%` : '0.0%'}</strong> rate
+            <strong>{returnRatePct.toFixed(1)}%</strong> return rate
           </span>
         </button>
       </section>
 
-      {/* ─── 4. Flat 5-Stage Fulfillment Rail ───────────────────── */}
+      {/* ─── 4. Fulfillment Pipeline with Volume Proportion Bar ─── */}
       <section className="dash-card" aria-label="Fulfillment pipeline">
         <div className="dash-card-head">
           <div>
             <h2 className="dash-card-title">Fulfillment pipeline</h2>
-            <p className="dash-card-subtitle">Select any stage to open its queue or inspect orders</p>
+            <p className="dash-card-subtitle">
+              Live distribution across {fmtCount(pipelineTotal)} active & completed orders · Select a stage to inspect
+            </p>
           </div>
           <Link to="/orders" className="dash-link-btn">
-            View all orders
+            View all orders →
           </Link>
+        </div>
+
+        <div
+          className="dash-pipe-distribution"
+          role="img"
+          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3Total)}, Delivered ${pipelineShare(stage4Total)}, NDR and returns ${pipelineShare(stage5Total)}`}
+        >
+          {stage1Total > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: stage1Total }} title={`Intake: ${fmtCount(stage1Total)} (${pipelineShare(stage1Total)})`} />}
+          {stage2Total > 0 && <span className="dash-pipe-seg amber" style={{ flexGrow: stage2Total }} title={`Manifest: ${fmtCount(stage2Total)} (${pipelineShare(stage2Total)})`} />}
+          {stage3Total > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3Total }} title={`In transit: ${fmtCount(stage3Total)} (${pipelineShare(stage3Total)})`} />}
+          {stage4Total > 0 && <span className="dash-pipe-seg green" style={{ flexGrow: stage4Total }} title={`Delivered: ${fmtCount(stage4Total)} (${pipelineShare(stage4Total)})`} />}
+          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR & returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
         </div>
 
         <div className="dash-pipeline-rail">
           <button
             type="button"
-            className={`dash-stage-btn ${(funnel?.intake.total ?? 0) > 0 ? 'has-active' : ''}`}
+            className="dash-stage-btn"
             onClick={() => setQueueModal('new')}
           >
             <div className="dash-stage-top">
-              <span className="dash-stage-name">1. Intake</span>
-              <span className="dash-stage-count">{funnel?.intake.total ?? 0}</span>
+              <span className="dash-stage-name">
+                <span className="dash-stage-dot slate" aria-hidden="true" />
+                1. Intake
+              </span>
+              <span className="dash-stage-count">{fmtCount(stage1Total)}</span>
             </div>
             <div className="dash-stage-lines">
               <span className="dash-stage-line">
                 <span>New orders</span>
-                <strong>{funnel?.intake.total ?? 0}</strong>
+                <strong>{fmtCount(stage1Total)}</strong>
               </span>
               <span className="dash-stage-line">
                 <span>Unverified</span>
-                <strong>{funnel?.intake.unverified ?? 0}</strong>
+                <strong>{fmtCount(funnel?.intake.unverified ?? 0)}</strong>
               </span>
             </div>
           </button>
 
+          <span className="dash-stage-sep" aria-hidden="true">›</span>
+
           <button
             type="button"
-            className={`dash-stage-btn ${stage2Total > 0 ? 'is-warning' : ''}`}
+            className="dash-stage-btn"
             onClick={() => setQueueModal('dispatch')}
           >
             <div className="dash-stage-top">
-              <span className="dash-stage-name">2. Manifest</span>
-              <span className="dash-stage-count">{stage2Total}</span>
+              <span className="dash-stage-name">
+                <span className="dash-stage-dot amber" aria-hidden="true" />
+                2. Manifest
+              </span>
+              <span className="dash-stage-count">{fmtCount(stage2Total)}</span>
             </div>
             <div className="dash-stage-lines">
               <span className="dash-stage-line">
                 <span>Pending manifest</span>
-                <strong>{funnel?.warehouse.dispatchPending ?? 0}</strong>
+                <strong>{fmtCount(funnel?.warehouse.dispatchPending ?? 0)}</strong>
               </span>
               <span className="dash-stage-line">
                 <span>Label printed</span>
-                <strong>{funnel?.warehouse.dispatched ?? 0}</strong>
+                <strong>{fmtCount(funnel?.warehouse.dispatched ?? 0)}</strong>
               </span>
             </div>
           </button>
 
+          <span className="dash-stage-sep" aria-hidden="true">›</span>
+
           <button
             type="button"
-            className={`dash-stage-btn ${stage3Total > 0 ? 'has-active' : ''}`}
+            className="dash-stage-btn"
             onClick={() => navigate('/orders?tab=transit')}
           >
             <div className="dash-stage-top">
-              <span className="dash-stage-name">3. In Transit</span>
-              <span className="dash-stage-count">{stage3Total}</span>
+              <span className="dash-stage-name">
+                <span className="dash-stage-dot blue" aria-hidden="true" />
+                3. In transit
+              </span>
+              <span className="dash-stage-count">{fmtCount(stage3Total)}</span>
             </div>
             <div className="dash-stage-lines">
               <span className="dash-stage-line">
                 <span>Hub transit</span>
-                <strong>{(funnel?.logistics.shipped ?? 0) + (funnel?.logistics.inTransit ?? 0)}</strong>
+                <strong>{fmtCount((funnel?.logistics.shipped ?? 0) + (funnel?.logistics.inTransit ?? 0))}</strong>
               </span>
               <span className="dash-stage-line">
                 <span>Out for delivery</span>
-                <strong>{funnel?.logistics.outForDelivery ?? 0}</strong>
+                <strong>{fmtCount(funnel?.logistics.outForDelivery ?? 0)}</strong>
               </span>
             </div>
           </button>
 
+          <span className="dash-stage-sep" aria-hidden="true">›</span>
+
           <button
             type="button"
-            className={`dash-stage-btn ${(funnel?.finalMile.delivered ?? 0) > 0 ? 'has-active' : ''}`}
+            className="dash-stage-btn"
             onClick={() => navigate('/orders?tab=delivered')}
           >
             <div className="dash-stage-top">
-              <span className="dash-stage-name">4. Delivered</span>
-              <span className="dash-stage-count">{funnel?.finalMile.delivered ?? 0}</span>
+              <span className="dash-stage-name">
+                <span className="dash-stage-dot green" aria-hidden="true" />
+                4. Delivered
+              </span>
+              <span className="dash-stage-count">{fmtCount(stage4Total)}</span>
             </div>
             <div className="dash-stage-lines">
               <span className="dash-stage-line">
                 <span>Completed</span>
-                <strong>{funnel?.finalMile.delivered ?? 0}</strong>
+                <strong>{fmtCount(stage4Total)}</strong>
               </span>
               <span className="dash-stage-line">
                 <span>Delivery rate</span>
-                <strong>
-                  {kpis?.totalOrders
-                    ? `${Math.round(((funnel?.finalMile.delivered ?? 0) / kpis.totalOrders) * 100)}%`
-                    : '0%'}
-                </strong>
+                <strong>{deliveryRatePct.toFixed(0)}%</strong>
               </span>
             </div>
           </button>
 
+          <span className="dash-stage-sep" aria-hidden="true">›</span>
+
           <button
             type="button"
-            className={`dash-stage-btn ${stage5Total > 0 ? 'is-warning' : ''}`}
+            className="dash-stage-btn"
             onClick={() => setQueueModal('ndr')}
           >
             <div className="dash-stage-top">
-              <span className="dash-stage-name">5. NDR & Returns</span>
-              <span className="dash-stage-count">{stage5Total}</span>
+              <span className="dash-stage-name">
+                <span className="dash-stage-dot red" aria-hidden="true" />
+                5. NDR & returns
+              </span>
+              <span className="dash-stage-count">{fmtCount(stage5Total)}</span>
             </div>
             <div className="dash-stage-lines">
               <span className="dash-stage-line">
                 <span>NDR / Failed</span>
-                <strong>{funnel?.finalMile.failedDelivery ?? 0}</strong>
+                <strong>{fmtCount(funnel?.finalMile.failedDelivery ?? 0)}</strong>
               </span>
               <span className="dash-stage-line">
-                <span>RTO · Returns Req</span>
-                <strong>{(funnel?.finalMile.rtoInitiated ?? 0)} · {(funnel?.returns.requested ?? 0)}</strong>
+                <span>RTO · Returns</span>
+                <strong>{fmtCount(funnel?.finalMile.rtoInitiated ?? 0)} · {fmtCount(funnel?.returns.requested ?? 0)}</strong>
               </span>
             </div>
           </button>
@@ -701,112 +840,149 @@ export function Dashboard() {
       {/* ─── 5. Two-Column Split: Carriers & Money Reconciliation ─ */}
       <div className="dash-two-col">
         {/* Left: Carriers */}
-        <section className="dash-card" aria-label="Carrier status">
+        <section className="dash-card dash-card-fill" aria-label="Carrier status">
           <div className="dash-card-head">
             <div>
               <h2 className="dash-card-title">Courier partners</h2>
-              <p className="dash-card-subtitle">Live shipment distribution</p>
+              <p className="dash-card-subtitle">Live shipment volume & delivery performance</p>
             </div>
             <Link to="/settings" className="dash-link-btn">
-              Routing rules
+              Routing rules →
             </Link>
           </div>
 
           {stats?.carriers && (
-            <div className="dash-carrier-list">
-              <div className="dash-carrier-row">
-                <div className="dash-carrier-head">
-                  <div className="dash-carrier-brand">
-                    <div className="dash-carrier-logo">
-                      <BrandLogo
-                        brand="delhivery"
-                        variant="icon"
-                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                      />
-                    </div>
-                    <div>
-                      <div className="dash-carrier-title">Delhivery Express B2C</div>
-                      <div className="dash-carrier-role">Surface & Air</div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {(stats.carriers.activePriority || stats.carriers.priority) === 'DELHIVERY_FIRST' && (
-                      <span className="dash-badge blue">Primary</span>
-                    )}
-                    <span className="dash-badge green">{stats.carriers.delhivery.status || 'Active'}</span>
-                  </div>
+            <div className="dash-carrier-section">
+              <div className="dash-share-block">
+                <div className="dash-split-bar" aria-hidden="true">
+                  {delhiveryTotal > 0 && (
+                    <div className="dash-split-seg red" style={{ flexGrow: delhiveryTotal }} />
+                  )}
+                  {velocityTotal > 0 && (
+                    <div className="dash-split-seg blue" style={{ flexGrow: velocityTotal }} />
+                  )}
                 </div>
-                <div className="dash-carrier-stats">
-                  <div className="dash-carrier-stat">
-                    <span>Dispatched</span>
-                    <strong>{stats.carriers.delhivery.totalShipments ?? stats.carriers.delhivery.total}</strong>
-                  </div>
-                  <div className="dash-carrier-stat">
-                    <span>In-Transit</span>
-                    <strong className="tone-blue">{stats.carriers.delhivery.inTransit}</strong>
-                  </div>
-                  <div className="dash-carrier-stat">
-                    <span>Delivered</span>
-                    <strong className="tone-green">{stats.carriers.delhivery.delivered}</strong>
-                  </div>
-                  <div className="dash-carrier-stat">
-                    <span>NDR</span>
-                    <strong className={stats.carriers.delhivery.ndr > 0 ? 'tone-red' : ''}>
-                      {stats.carriers.delhivery.ndr}
-                    </strong>
-                  </div>
+                <div className="dash-legend-row">
+                  <span className="dash-legend-item">
+                    <span className="dash-legend-dot red" aria-hidden="true" />
+                    Delhivery {delhiverySharePct.toFixed(0)}% share
+                  </span>
+                  <span className="dash-legend-item">
+                    <span className="dash-legend-dot blue" aria-hidden="true" />
+                    Velocity {velocitySharePct.toFixed(0)}% share
+                  </span>
                 </div>
               </div>
 
-              <div className="dash-carrier-row">
-                <div className="dash-carrier-head">
-                  <div className="dash-carrier-brand">
-                    <div className="dash-carrier-logo">
-                      <BrandLogo
-                        brand="velocity"
-                        variant="logo"
-                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                      />
+              <div className="dash-carrier-list">
+                <div className="dash-carrier-row">
+                  <div className="dash-carrier-head">
+                    <div className="dash-carrier-brand">
+                      <div className="dash-carrier-logo">
+                        <BrandLogo
+                          brand="delhivery"
+                          variant="logo"
+                          preferCdn={false}
+                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                        />
+                      </div>
+                      <div>
+                        <div className="dash-carrier-title">Delhivery Express B2C</div>
+                        <div className="dash-carrier-role">Surface & Air</div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="dash-carrier-title">Velocity Shipping Network</div>
-                      <div className="dash-carrier-role">Aggregator Failover</div>
+                    <div className="dash-badge-group">
+                      {(stats.carriers.activePriority || stats.carriers.priority) === 'DELHIVERY_FIRST' && (
+                        <span className="dash-badge blue">Primary</span>
+                      )}
+                      <span className="dash-badge green">{stats.carriers.delhivery.status || 'Active'}</span>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {(stats.carriers.activePriority || stats.carriers.priority) === 'VELOCITY_FIRST' && (
-                      <span className="dash-badge blue">Primary</span>
-                    )}
-                    <span className={`dash-badge ${stats.carriers.velocity.configured ? 'green' : 'amber'}`}>
-                      {stats.carriers.velocity.configured ? 'Connected' : 'Standby'}
-                    </span>
+                  <div className="dash-carrier-stats">
+                    <div className="dash-carrier-stat">
+                      <span>Dispatched</span>
+                      <strong>{fmtCount(delhiveryTotal)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>In transit</span>
+                      <strong className="tone-blue">{fmtCount(stats.carriers.delhivery.inTransit)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>Delivered</span>
+                      <strong className="tone-green">{fmtCount(stats.carriers.delhivery.delivered)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>NDR</span>
+                      <strong className={stats.carriers.delhivery.ndr > 0 ? 'tone-red' : ''}>
+                        {fmtCount(stats.carriers.delhivery.ndr)}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="dash-carrier-progress">
+                    <div className="dash-mini-track" aria-hidden="true">
+                      <span className="dash-mini-fill green" style={{ width: `${Math.min(100, delhiveryDelRate)}%` }} />
+                    </div>
+                    <span className="dash-carrier-rate">{delhiveryDelRate.toFixed(1)}% delivered</span>
                   </div>
                 </div>
-                <div className="dash-carrier-stats">
-                  <div className="dash-carrier-stat">
-                    <span>Dispatched</span>
-                    <strong>{stats.carriers.velocity.totalShipments ?? stats.carriers.velocity.total}</strong>
+
+                <div className="dash-carrier-row">
+                  <div className="dash-carrier-head">
+                    <div className="dash-carrier-brand">
+                      <div className="dash-carrier-logo">
+                        <BrandLogo
+                          brand="velocity"
+                          variant="logo"
+                          preferCdn={false}
+                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                        />
+                      </div>
+                      <div>
+                        <div className="dash-carrier-title">Velocity Shipping Network</div>
+                        <div className="dash-carrier-role">Aggregator failover</div>
+                      </div>
+                    </div>
+                    <div className="dash-badge-group">
+                      {(stats.carriers.activePriority || stats.carriers.priority) === 'VELOCITY_FIRST' && (
+                        <span className="dash-badge blue">Primary</span>
+                      )}
+                      <span className={`dash-badge ${stats.carriers.velocity.configured ? 'green' : 'amber'}`}>
+                        {stats.carriers.velocity.configured ? 'Connected' : 'Standby'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="dash-carrier-stat">
-                    <span>In-Transit</span>
-                    <strong className="tone-blue">{stats.carriers.velocity.inTransit}</strong>
+                  <div className="dash-carrier-stats">
+                    <div className="dash-carrier-stat">
+                      <span>Dispatched</span>
+                      <strong>{fmtCount(velocityTotal)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>In transit</span>
+                      <strong className="tone-blue">{fmtCount(stats.carriers.velocity.inTransit)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>Delivered</span>
+                      <strong className="tone-green">{fmtCount(stats.carriers.velocity.delivered)}</strong>
+                    </div>
+                    <div className="dash-carrier-stat">
+                      <span>NDR</span>
+                      <strong className={stats.carriers.velocity.ndr > 0 ? 'tone-red' : ''}>
+                        {fmtCount(stats.carriers.velocity.ndr)}
+                      </strong>
+                    </div>
                   </div>
-                  <div className="dash-carrier-stat">
-                    <span>Delivered</span>
-                    <strong className="tone-green">{stats.carriers.velocity.delivered}</strong>
-                  </div>
-                  <div className="dash-carrier-stat">
-                    <span>NDR</span>
-                    <strong className={stats.carriers.velocity.ndr > 0 ? 'tone-red' : ''}>
-                      {stats.carriers.velocity.ndr}
-                    </strong>
+                  <div className="dash-carrier-progress">
+                    <div className="dash-mini-track" aria-hidden="true">
+                      <span className="dash-mini-fill green" style={{ width: `${Math.min(100, velocityDelRate)}%` }} />
+                    </div>
+                    <span className="dash-carrier-rate">{velocityDelRate.toFixed(1)}% delivered</span>
                   </div>
                 </div>
               </div>
 
               <div className="dash-routing-note">
                 Priority: <strong>{(stats.carriers.activePriority || stats.carriers.priority) === 'VELOCITY_FIRST' ? 'Velocity First' : 'Delhivery First'}</strong>
-                {' · Auto-Failover: '}
+                {' · Auto-failover: '}
                 <strong>{stats.carriers.autoFailover ? 'Enabled' : 'Disabled'}</strong>
               </div>
             </div>
@@ -814,145 +990,166 @@ export function Dashboard() {
         </section>
 
         {/* Right: Cash Flow & Easebuzz Settlements */}
-        <section className="dash-card" aria-label="Payment and settlement summary">
+        <section className="dash-card dash-card-fill" aria-label="Payment and settlement summary">
           <div className="dash-card-head">
             <div>
               <h2 className="dash-card-title">Payments & settlements</h2>
-              <p className="dash-card-subtitle">Gateway breakdown and bank remittance</p>
+              <p className="dash-card-subtitle">Gateway share & bank remittance status</p>
             </div>
             <Link to="/remittance" className="dash-link-btn">
-              Remittances
+              Remittances →
             </Link>
           </div>
 
-          <div className="dash-split-bar" title={`GoKwik ${gokwikPct}% · Delhivery COD ${codPct}% · PhonePe ${phonepePct}% · Other ${manualPct}%`}>
-            <div className="dash-split-seg" style={{ width: `${gokwikPct}%`, background: 'var(--blue)' }} />
-            <div className="dash-split-seg" style={{ width: `${codPct}%`, background: 'var(--amber)' }} />
-            <div className="dash-split-seg" style={{ width: `${phonepePct}%`, background: 'var(--green)' }} />
-            <div className="dash-split-seg" style={{ width: `${manualPct}%`, background: 'var(--muted-light)' }} />
-          </div>
-
-          <div className="dash-recon-rows">
-            <div className="dash-recon-row">
-              <div className="dash-recon-row-left">
-                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <BrandLogo brand="delhivery" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
-                  Delhivery COD
-                  <span className="dash-badge amber">{recon?.delhiveryCod.orderCount ?? 0} orders</span>
-                </span>
-                <span className="dash-recon-meta">
-                  Remitted {formatMoney(recon?.delhiveryCod.remittedAmount ?? 0, 'INR')} · Pending{' '}
-                  {formatMoney(recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}
-                </span>
-              </div>
-              <div className="dash-recon-right">
-                <div className="dash-recon-amt">{formatMoney(recon?.delhiveryCod.totalAmount ?? 0, 'INR')}</div>
-                <Link to="/orders?gateway=cod" className="dash-link-btn">
-                  View orders
-                </Link>
-              </div>
-            </div>
-
-            <div className="dash-recon-row">
-              <div className="dash-recon-row-left">
-                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <BrandLogo brand="gokwik" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
-                  GoKwik Prepaid
-                  <span className="dash-badge blue">{recon?.gokwikPrepaid.orderCount ?? 0} orders</span>
-                </span>
-                <span className="dash-recon-meta">
-                  {recon?.gokwikPrepaid.verifiedCount ?? 0} verified · Est. net {formatMoney(recon?.gokwikPrepaid.estimatedPayout ?? 0, 'INR')}
-                </span>
-              </div>
-              <div className="dash-recon-right">
-                <div className="dash-recon-amt">{formatMoney(recon?.gokwikPrepaid.totalAmount ?? 0, 'INR')}</div>
-                <Link to="/orders?gateway=gokwik" className="dash-link-btn">
-                  View orders
-                </Link>
-              </div>
-            </div>
-
-            <div className="dash-recon-row">
-              <div className="dash-recon-row-left">
-                <span className="dash-recon-name" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <BrandLogo brand="phonepe" variant="icon" style={{ height: '14px', width: '14px', objectFit: 'contain', borderRadius: '3px' }} />
-                  PhonePe & Direct
-                  <span className="dash-badge green">
-                    {(recon?.phonepePrepaid.orderCount ?? 0) + (recon?.manualPrepaid.orderCount ?? 0)} orders
-                  </span>
-                </span>
-                <span className="dash-recon-meta">
-                  PhonePe PG ({recon?.phonepePrepaid.orderCount ?? 0}) & Manual ({recon?.manualPrepaid.orderCount ?? 0})
-                </span>
-              </div>
-              <div className="dash-recon-right">
-                <div className="dash-recon-amt">
-                  {formatMoney((recon?.phonepePrepaid.totalAmount ?? 0) + (recon?.manualPrepaid.totalAmount ?? 0), 'INR')}
-                </div>
-                <Link to="/orders?gateway=phonepe" className="dash-link-btn">
-                  View orders
-                </Link>
-              </div>
-            </div>
-          </div>
-
-          {latestSettlement ? (
-            <div className="dash-settlement-strip">
-              <div className="dash-settlement-info">
-                <div className="dash-settlement-title">
-                  <span>Latest {latestSettlement.gateway} Payout</span>
-                  <span className="dash-badge green">{formatMoney(latestSettlement.netAmount, 'INR')}</span>
-                </div>
-                <div className="dash-settlement-meta">
-                  Batch <span className="dash-mono-code">{latestSettlement.batchId}</span>
-                  {' · UTR '}
-                  <span className="dash-mono-code">{latestSettlement.bankUtr || 'Pending'}</span>
-                  {' · '}
-                  {latestSettlement.orderCount} orders, {latestSettlement.refundCount} refund
-                </div>
-              </div>
-                <Button
-                className="button-secondary button-small"
-                onClick={() => setSettlementModalBatchId(latestSettlement.batchId)}
+          <div className="dash-pay-body">
+            <div className="dash-share-block">
+              <div
+                className="dash-split-bar"
+                title={`GoKwik ${gokwikPct.toFixed(1)}% · Delhivery COD ${codPct.toFixed(1)}% · Direct ${directPct.toFixed(1)}%`}
+                aria-hidden="true"
               >
-                Inspect batch
-              </Button>
+                {gokwikAmt > 0 && <div className="dash-split-seg blue" style={{ flexGrow: gokwikAmt }} />}
+                {codAmt > 0 && <div className="dash-split-seg amber" style={{ flexGrow: codAmt }} />}
+                {directAmt > 0 && <div className="dash-split-seg green" style={{ flexGrow: directAmt }} />}
+              </div>
+              <div className="dash-legend-row">
+                <span className="dash-legend-item">
+                  <span className="dash-legend-dot blue" aria-hidden="true" />
+                  GoKwik {gokwikPct.toFixed(1)}%
+                </span>
+                <span className="dash-legend-item">
+                  <span className="dash-legend-dot amber" aria-hidden="true" />
+                  COD {codPct.toFixed(1)}%
+                </span>
+                <span className="dash-legend-item">
+                  <span className="dash-legend-dot green" aria-hidden="true" />
+                  Direct {directPct.toFixed(1)}%
+                </span>
+              </div>
             </div>
-          ) : (
-            <div className="dash-routing-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>No gateway settlement batch synced yet.</span>
-              <Link to="/remittance" className="dash-link-btn">Open remittances</Link>
+
+            <div className="dash-recon-rows">
+              <div className="dash-recon-row">
+                <div className="dash-recon-row-left">
+                  <span className="dash-recon-name">
+                    <span className="dash-legend-dot amber" aria-hidden="true" />
+                    <span>Delhivery COD</span>
+                    <span className="dash-badge amber">{fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders</span>
+                  </span>
+                  <span className="dash-recon-meta">
+                    Remitted {formatMoney(recon?.delhiveryCod.remittedAmount ?? 0, 'INR')} · Pending{' '}
+                    {formatMoney(recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}
+                  </span>
+                </div>
+                <div className="dash-recon-right">
+                  <div className="dash-recon-amt">{formatMoney(codAmt, 'INR')}</div>
+                  <Link to="/orders?gateway=cod" className="dash-link-btn">
+                    {codPct.toFixed(1)}% · View orders →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="dash-recon-row">
+                <div className="dash-recon-row-left">
+                  <span className="dash-recon-name">
+                    <span className="dash-legend-dot blue" aria-hidden="true" />
+                    <span>GoKwik Prepaid</span>
+                    <span className="dash-badge blue">{fmtCount(recon?.gokwikPrepaid.orderCount ?? 0)} orders</span>
+                  </span>
+                  <span className="dash-recon-meta">
+                    {fmtCount(recon?.gokwikPrepaid.verifiedCount ?? 0)} verified · Est. net {formatMoney(recon?.gokwikPrepaid.estimatedPayout ?? 0, 'INR')}
+                  </span>
+                </div>
+                <div className="dash-recon-right">
+                  <div className="dash-recon-amt">{formatMoney(gokwikAmt, 'INR')}</div>
+                  <Link to="/orders?gateway=gokwik" className="dash-link-btn">
+                    {gokwikPct.toFixed(1)}% · View orders →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="dash-recon-row">
+                <div className="dash-recon-row-left">
+                  <span className="dash-recon-name">
+                    <span className="dash-legend-dot green" aria-hidden="true" />
+                    <span>PhonePe & Direct</span>
+                    <span className="dash-badge green">{fmtCount(directOrderCount)} orders</span>
+                  </span>
+                  <span className="dash-recon-meta">
+                    PhonePe PG ({fmtCount(recon?.phonepePrepaid.orderCount ?? 0)}) & Manual ({fmtCount(recon?.manualPrepaid.orderCount ?? 0)})
+                  </span>
+                </div>
+                <div className="dash-recon-right">
+                  <div className="dash-recon-amt">{formatMoney(directAmt, 'INR')}</div>
+                  <Link to="/orders?gateway=phonepe" className="dash-link-btn">
+                    {directPct.toFixed(1)}% · View orders →
+                  </Link>
+                </div>
+              </div>
             </div>
-          )}
+
+            {latestSettlement ? (
+              <div className="dash-settlement-strip">
+                <div className="dash-settlement-info">
+                  <div className="dash-settlement-title">
+                    <span>Latest {formatGatewayName(latestSettlement.gateway)} payout</span>
+                    <span className="dash-settlement-amt">{formatMoney(latestSettlement.netAmount, 'INR')}</span>
+                  </div>
+                  <div className="dash-settlement-meta">
+                    Batch <span className="dash-mono-code">{latestSettlement.batchId}</span>
+                    {' · UTR '}
+                    <span className="dash-mono-code">{latestSettlement.bankUtr || 'Pending'}</span>
+                    {' · '}
+                    {fmtCount(latestSettlement.orderCount)} orders, {fmtCount(latestSettlement.refundCount)} refund
+                  </div>
+                </div>
+                <Button
+                  className="button-secondary button-small"
+                  onClick={() => setSettlementModalBatchId(latestSettlement.batchId)}
+                >
+                  Inspect batch
+                </Button>
+              </div>
+            ) : (
+              <div className="dash-routing-note dash-routing-empty">
+                <span>No gateway settlement batch synced yet.</span>
+                <Link to="/remittance" className="dash-link-btn">Open remittances →</Link>
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
-      {/* ─── 6. Top Destinations Strip ──────────────────────────── */}
+      {/* ─── 6. Top Destinations Ranked Leaderboard ─────────────── */}
       <section className="dash-card" aria-label="Top shipping destinations">
         <div className="dash-card-head">
           <div>
             <h2 className="dash-card-title">Top shipping destinations</h2>
             <p className="dash-card-subtitle">
-              Origin hub: {stats?.delhiveryStatus?.originCity || 'Surat'}, {stats?.delhiveryStatus?.originState || 'Gujarat'} ({stats?.delhiveryStatus?.originPincode || '395002'})
+              Origin hub: {stats?.delhiveryStatus?.originCity || 'Surat'}, {stats?.delhiveryStatus?.originState || 'Gujarat'} ({stats?.delhiveryStatus?.originPincode || '395002'}) · Bars scaled relative to top state volume
             </p>
           </div>
         </div>
 
         {topStates.length > 0 ? (
           <div className="dash-states-grid">
-            {topStates.map((item) => (
+            {topStates.map((item, idx) => (
               <div className="dash-state-row" key={item.state}>
                 <div className="dash-state-top">
                   <span className="dash-state-name">
+                    <span className="dash-state-rank">#{idx + 1}</span>
                     <Icon name="pin" size={12} />
-                    {item.state}
+                    <span>{item.state}</span>
                   </span>
                   <span className="dash-state-val">
-                    {item.orders} · <strong>{formatMoney(item.revenue, 'INR')}</strong>
+                    {fmtCount(item.orders)} · <strong>{formatMoney(item.revenue, 'INR')}</strong>
                   </span>
                 </div>
                 <div className="dash-state-track">
-                  <div className="dash-state-fill" style={{ width: `${Math.min(100, Math.round(item.percentage * 2.5))}%` }} />
+                  <div
+                    className="dash-state-fill"
+                    style={{ width: `${Math.max(4, Math.round((item.orders / maxStateOrders) * 100))}%` }}
+                  />
                 </div>
               </div>
             ))}
@@ -967,10 +1164,10 @@ export function Dashboard() {
         <div className="dash-card-head">
           <div>
             <h2 className="dash-card-title">Recent orders</h2>
-            <p className="dash-card-subtitle">Latest {recentOrders.length} orders matching selected window</p>
+            <p className="dash-card-subtitle">Latest {fmtCount(recentOrders.length)} orders matching selected window</p>
           </div>
           <Link to="/orders" className="dash-link-btn">
-            View all orders
+            View all orders →
           </Link>
         </div>
 
@@ -983,8 +1180,8 @@ export function Dashboard() {
                   <th>Customer</th>
                   <th>Destination</th>
                   <th>Channel</th>
-                  <th>Amount</th>
-                  <th>Est. Freight</th>
+                  <th style={{ textAlign: 'right' }}>Amount</th>
+                  <th style={{ textAlign: 'right' }}>Est. freight</th>
                   <th>Status</th>
                   <th>AWB</th>
                   <th style={{ textAlign: 'right' }}>Action</th>
@@ -1017,8 +1214,8 @@ export function Dashboard() {
                         {order.paymentGateway || order.paymentMethod}
                       </span>
                     </td>
-                    <td className="dash-num-cell">{formatMoney(order.totalAmount, order.currency)}</td>
-                    <td className="dash-num-cell">
+                    <td className="dash-num-cell" style={{ textAlign: 'right' }}>{formatMoney(order.totalAmount, order.currency)}</td>
+                    <td className="dash-num-cell" style={{ textAlign: 'right' }}>
                       {formatMoney(order.estimatedShippingCost ?? 0, 'INR')}
                       <span className="dash-cell-sub">
                         {order.shippingZoneCode ? `Zone ${order.shippingZoneCode}` : 'Surface'}
@@ -1034,8 +1231,7 @@ export function Dashboard() {
                           target="_blank"
                           rel="noreferrer"
                           onClick={(e) => e.stopPropagation()}
-                          className="dash-mono-code"
-                          style={{ color: 'var(--blue)' }}
+                          className="dash-mono-code dash-awb-link"
                         >
                           {order.waybillNumber} ↗
                         </a>
@@ -1062,7 +1258,7 @@ export function Dashboard() {
         ) : (
           <EmptyState
             title="No orders found in this period"
-            description="Switch time filter at the top right or click Sync Orders."
+            description="Switch time filter at the top right or click Sync orders."
           />
         )}
       </section>

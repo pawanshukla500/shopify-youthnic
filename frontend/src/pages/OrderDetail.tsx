@@ -727,7 +727,41 @@ export function OrderDetail() {
   }
   const closeMore = () => setMoreOpen(false)
 
+  const orderTab = classifyOrderTab(order)
+  const isRtoOrReturn =
+    ['RTO_INITIATED', 'RTO_DELIVERED'].includes(order.status) ||
+    order.shipment?.status === 'RTO' ||
+    orderTab === 'return'
+  const lifecycleSteps = [
+    'Order placed',
+    'Ready to dispatch',
+    'In transit',
+    isRtoOrReturn ? 'Returned / RTO' : 'Delivered',
+  ]
+  const lifecycleStage =
+    order.status === 'DELIVERED' ||
+    order.status === 'RTO_DELIVERED' ||
+    order.shipment?.status === 'DELIVERED' ||
+    orderTab === 'closed'
+      ? 3
+      : isRtoOrReturn ||
+          ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'SHIPPED'].includes(order.status) ||
+          ['IN_TRANSIT', 'OUT_FOR_DELIVERY', 'PICKED_UP'].includes(order.shipment?.status || '')
+        ? 2
+        : isDispatchNeeded || order.status === 'DISPATCH_PENDING' || order.status === 'DISPATCHED' || Boolean(hasWaybill)
+          ? 1
+          : 0
+  const tabIcons: Record<OrderSection, 'box' | 'truck' | 'creditCard' | 'return' | 'tag' | 'video'> = {
+    overview: 'box',
+    shipment: 'truck',
+    payments: 'creditCard',
+    returns: 'return',
+    details: 'tag',
+    'packing-video': 'video',
+  }
+
   return <div className="shopify-order-page order-workspace">
+    <div className="order-hero-card">
     <div className="shopify-order-top">
       <button type="button" className="shopify-back" onClick={() => navigate('/orders')}>
         <Icon name="arrow" size={16} />
@@ -825,60 +859,88 @@ export function OrderDetail() {
       </div>
     </div>
 
-    <div className="shopify-order-title">
-      <h1>{order.shopifyOrderName}</h1>
-      <button
-        type="button"
-        className="order-copy-chip"
-        title="Copy order name"
-        aria-label="Copy order name"
-        onClick={() => {
-          navigator.clipboard.writeText(order.shopifyOrderName)
-          toast.toast('success', `Order name ${order.shopifyOrderName} copied!`)
-        }}
-      >
-        <Icon name="copy" size={13} />
-      </button>
-      <span className="shopify-pill-cluster">
-        <span className={`shopify-pill ${paymentPill.tone}`}>{paymentPill.label}</span>
-        <span className={`shopify-pill ${fulfillmentPill.tone}`}>{fulfillmentPill.label}</span>
-        {hasConfirmedTagPill && (
-          <span className="shopify-pill shopify-pill-paid" title="Manually confirmed (#CONFIRMED tag on Shopify)">#CONFIRMED</span>
-        )}
-        {hasDispatchThisTagPill && isDispatchNeeded && (
-          <span className="shopify-pill shopify-pill-progress" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">#DISPATCH_THIS</span>
-        )}
-        <span className="shopify-order-stage" title={stageTab?.hint}>{stageTab?.label || labelize(order.status)}</span>
-        {(order.tags?.includes('EXCHANGE_FORWARD') || order.shopifyOrderName.includes('-EX-FWD')) && (
-          <span className="shopify-pill shopify-pill-progress">
-            Exchange replacement
-          </span>
-        )}
-        {order.hasUrgentSupport && (
-          <button type="button" className="shopify-pill shopify-pill-alert" onClick={() => navigate(`/support?search=${order.shopifyOrderName}`)}>
-            Support
+    <div className="order-hero-main">
+      <div className="order-hero-identity">
+        <div className="shopify-order-title">
+          <h1>{order.shopifyOrderName}</h1>
+          <button
+            type="button"
+            className="order-copy-chip"
+            title="Copy order name"
+            aria-label="Copy order name"
+            onClick={() => {
+              navigator.clipboard.writeText(order.shopifyOrderName)
+              toast.toast('success', `Order name ${order.shopifyOrderName} copied!`)
+            }}
+          >
+            <Icon name="copy" size={13} />
           </button>
-        )}
-      </span>
-    </div>
-    <div className="shopify-order-meta">
-      <span>{formatDate(order.shopifyCreatedAt || order.createdAt)}</span>
-      {parentTag && (
-        <>
-          <span className="meta-sep" aria-hidden="true">·</span>
-          <span>
-            Parent order: <Link to={`/orders?search=${encodeURIComponent(parentTag)}`} style={{ color: 'var(--tone-purple-fg)', fontWeight: 600 }}>{parentTag}</Link>
+          <span className="shopify-pill-cluster">
+            <span className={`shopify-pill ${paymentPill.tone}`}>{paymentPill.label}</span>
+            <span className={`shopify-pill ${fulfillmentPill.tone}`}>{fulfillmentPill.label}</span>
+            {hasConfirmedTagPill && (
+              <span className="shopify-pill shopify-pill-paid" title="Manually confirmed (#CONFIRMED tag on Shopify)">#CONFIRMED</span>
+            )}
+            {hasDispatchThisTagPill && isDispatchNeeded && (
+              <span className="shopify-pill shopify-pill-progress" title="Queued for dispatch (#DISPATCH_THIS tag on Shopify)">#DISPATCH_THIS</span>
+            )}
+            <span className="shopify-order-stage" title={stageTab?.hint}>{stageTab?.label || labelize(order.status)}</span>
+            {(order.tags?.includes('EXCHANGE_FORWARD') || order.shopifyOrderName.includes('-EX-FWD')) && (
+              <span className="shopify-pill shopify-pill-progress">
+                Exchange replacement
+              </span>
+            )}
+            {order.hasUrgentSupport && (
+              <button type="button" className="shopify-pill shopify-pill-alert" onClick={() => navigate(`/support?search=${order.shopifyOrderName}`)}>
+                Support
+              </button>
+            )}
           </span>
-        </>
-      )}
-      <span className="meta-sep" aria-hidden="true">·</span>
-      <span>via {order.salesChannel || 'Online Store'}</span>
-      {order.customerCity ? (
-        <>
+        </div>
+        <div className="shopify-order-meta">
+          <span>{formatDate(order.shopifyCreatedAt || order.createdAt)}</span>
+          {parentTag && (
+            <>
+              <span className="meta-sep" aria-hidden="true">·</span>
+              <span>
+                Parent order: <Link to={`/orders?search=${encodeURIComponent(parentTag)}`} style={{ color: 'var(--tone-purple-fg)', fontWeight: 600 }}>{parentTag}</Link>
+              </span>
+            </>
+          )}
           <span className="meta-sep" aria-hidden="true">·</span>
-          <span>{order.customerCity}, {order.customerState}</span>
-        </>
-      ) : ''}
+          <span>via {order.salesChannel || 'Online Store'}</span>
+          {order.customerCity ? (
+            <>
+              <span className="meta-sep" aria-hidden="true">·</span>
+              <span>{order.customerCity}, {order.customerState}</span>
+            </>
+          ) : ''}
+        </div>
+      </div>
+      <div className="order-hero-total">
+        <span className="order-hero-total-label">{order.paymentMethod || 'Order'} total</span>
+        <strong className="order-hero-total-val">{formatMoney(order.totalAmount, order.currency)}</strong>
+      </div>
+    </div>
+
+    <ol className="order-lifecycle-stepper" aria-label="Order progress">
+      {lifecycleSteps.map((lbl, idx) => {
+        const isCancelled = order.status === 'CANCELLED'
+        const isDone = !isCancelled && idx < lifecycleStage
+        const isCurrent = !isCancelled && idx === lifecycleStage
+        const state = isCancelled ? 'is-muted' : isDone ? 'is-done' : isCurrent ? 'is-current' : 'is-upcoming'
+        const stateText = isCancelled ? 'cancelled' : isDone ? 'completed' : isCurrent ? 'current' : 'upcoming'
+        return (
+          <li key={lbl} className={`order-step ${state}`} aria-current={isCurrent ? 'step' : undefined}>
+            <span className="order-step-dot" aria-hidden="true">{isDone ? '✓' : idx + 1}</span>
+            <span className="order-step-label">
+              {lbl}
+              <span className="sr-only"> ({stateText})</span>
+            </span>
+          </li>
+        )
+      })}
+    </ol>
     </div>
     <OrderNextStep
       order={order}
@@ -911,7 +973,7 @@ export function OrderDetail() {
               : (index + (event.key === 'ArrowRight' ? 1 : -1) + ORDER_SECTIONS.length) % ORDER_SECTIONS.length
             setSection(ORDER_SECTIONS[next].key)
             sectionRefs.current[next]?.focus()
-          }}>{tab.label}
+          }}><Icon name={tabIcons[tab.key]} size={15} /><span>{tab.label}</span>
             {tab.key === 'overview' && itemCount ? <span className="order-tab-count">{itemCount}</span> : null}
             {tab.key === 'returns' && order.returns?.length ? <span className="order-tab-count">{order.returns.length}</span> : null}
             {tab.key === 'packing-video' && order.packingVideos?.length ? <span className="order-tab-count">{order.packingVideos.length}</span> : null}
@@ -1036,7 +1098,7 @@ export function OrderDetail() {
                       <div className="payment-routing-flow">
                         {isPhonePe ? (
                           <div className="payment-routing-partner">
-                            <BrandLogo brand="phonepe" variant="logo" />
+                            <BrandLogo brand="phonepe" variant="logo" preferCdn={false} />
                             <div>
                               <strong>PhonePe Payment Gateway</strong>
                               <span className="is-success">
@@ -1047,7 +1109,7 @@ export function OrderDetail() {
                         ) : (
                           <>
                             <div className="payment-routing-partner">
-                              <BrandLogo brand="gokwik" variant="symbol" />
+                              <BrandLogo brand="gokwik" variant="symbol" preferCdn={false} />
                               <div>
                                 <strong>GoKwik Checkout</strong>
                                 <span>Order &amp; 1-click aggregator</span>
@@ -1055,7 +1117,7 @@ export function OrderDetail() {
                             </div>
                             <Icon name="arrow" size={14} />
                             <div className="payment-routing-partner">
-                              <BrandLogo brand={order.paymentProvider || 'easebuzz'} variant="logo" />
+                              <BrandLogo brand={order.paymentProvider || 'easebuzz'} variant="logo" preferCdn={false} />
                               <div>
                                 <strong>{order.paymentProvider || 'Easebuzz'}</strong>
                                 <span className="is-success">Acquiring payment partner</span>
@@ -1230,12 +1292,12 @@ export function OrderDetail() {
             title={
               isVelocityCourier(order.shipment?.courier, order.shipment?.waybillNumber) ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <BrandLogo brand="velocity" variant="logo" style={{ height: '14px', objectFit: 'contain' }} />
+                  <BrandLogo brand="velocity" variant="logo" preferCdn={false} style={{ height: '14px', objectFit: 'contain' }} />
                   <span>Velocity Aggregator Logistics</span>
                 </span>
               ) : order.shipment?.courier ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <BrandLogo brand={order.shipment.courier} variant="logo" style={{ height: '14px', objectFit: 'contain' }} />
+                  <BrandLogo brand={order.shipment.courier} variant="logo" preferCdn={false} style={{ height: '14px', objectFit: 'contain' }} />
                   <span>{order.shipment.courier.toLowerCase().includes('delhivery') ? 'Shipment details' : `${order.shipment.courier} Shipment Tracking`}</span>
                 </span>
               ) : (
@@ -1548,15 +1610,23 @@ export function OrderDetail() {
               )}
             </>
           ) : (
-            <EmptyState
-              title={order.fulfillmentStatus === 'fulfilled' ? 'Fulfilled externally' : 'Shipment not created'}
-              description={
-                order.fulfillmentStatus === 'fulfilled'
-                  ? 'This order has an external fulfillment record. Click "Get External AWB" to reconcile OMS Guru, Velocity, or Shopify tracking.'
-                  : 'Click "Get External AWB" to check OMS Guru, Velocity, Shopify, and Delhivery ONE, or dispatch this order.'
-              }
-              icon="route"
-            />
+            <div className="order-shipment-empty-wrap">
+              <ol className="order-carrier-mini-stepper" aria-label="Shipment milestones">
+                <li className="is-done"><span aria-hidden="true">✓</span>Order confirmed<span className="sr-only"> (completed)</span></li>
+                <li className="is-current" aria-current="step"><span aria-hidden="true">2</span>AWB pending</li>
+                <li><span aria-hidden="true">3</span>In transit<span className="sr-only"> (upcoming)</span></li>
+                <li><span aria-hidden="true">4</span>Delivered<span className="sr-only"> (upcoming)</span></li>
+              </ol>
+              <EmptyState
+                title={order.fulfillmentStatus === 'fulfilled' ? 'Fulfilled externally' : 'Shipment not created'}
+                description={
+                  order.fulfillmentStatus === 'fulfilled'
+                    ? 'This order has an external fulfillment record. Click "Get External AWB" to reconcile OMS Guru, Velocity, or Shopify tracking.'
+                    : 'Click "Get External AWB" to check OMS Guru, Velocity, Shopify, and Delhivery ONE, or dispatch this order.'
+                }
+                icon="route"
+              />
+            </div>
           )}
         </Panel>
 
@@ -1608,6 +1678,11 @@ export function OrderDetail() {
                   <span className={(order.deliverOrderCount || 0) >= 2 ? 'tone-ok' : 'tone-warn'}>
                     {order.deliverOrderCount ?? 0} prior deliveries
                   </span>
+                </div>
+                <div className={`rto-risk-gauge is-${rtoLevel.toLowerCase()}`} role="img" aria-label={`RTO risk level ${rtoLevel}`}>
+                  <span className="rto-seg is-low" aria-current={rtoLevel === 'LOW' ? 'true' : undefined}>Low</span>
+                  <span className="rto-seg is-medium" aria-current={rtoLevel === 'MEDIUM' ? 'true' : undefined}>Medium</span>
+                  <span className="rto-seg is-high" aria-current={rtoLevel === 'HIGH' ? 'true' : undefined}>High</span>
                 </div>
                 <p>
                   {order.rtoRiskReason ||
@@ -2830,12 +2905,23 @@ function ReturnForm({
 
   if (!allReturns.length && !delivered) return (
     <Panel className="order-return-eligibility" id="return-panel">
-      <PanelHeading title="Returns & reverse pickup" />
-      <div className="order-eligibility-message"><Icon name="return" size={24} /><div>
-        <h3>Customer delivery required</h3>
-        <p>A reverse pickup becomes available after the customer receives the parcel. In-transit and RTO shipments cannot start a customer return.</p>
-        {forwardAwb && <p>Forward AWB: <strong>{forwardAwb}</strong></p>}
-      </div></div>
+      <PanelHeading
+        title="Returns & reverse pickup"
+        action={<span className="shopify-pill shopify-pill-neutral">Locked until delivered</span>}
+      />
+      <div className="order-eligibility-message">
+        <span className="order-eligibility-icon" aria-hidden="true"><Icon name="return" size={20} /></span>
+        <div>
+          <h3>Customer delivery required</h3>
+          <p>A reverse pickup becomes available after the customer receives the parcel. In-transit and RTO shipments cannot start a customer return.</p>
+          {forwardAwb && <p>Forward AWB: <strong className="mono">{forwardAwb}</strong></p>}
+        </div>
+        <ul className="order-eligibility-checklist" aria-label="Return eligibility steps">
+          <li className="is-done"><span aria-hidden="true">✓</span>Order placed &amp; recorded</li>
+          <li className="is-pending"><span aria-hidden="true">2</span>Customer delivery confirmed (required)</li>
+          <li className="is-upcoming"><span aria-hidden="true">3</span>Within 7-day return window</li>
+        </ul>
+      </div>
     </Panel>
   )
 

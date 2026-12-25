@@ -186,11 +186,15 @@ export function OrderPackingVideo({ order, active }: { order: Order; active: boo
           icon="video"
         />
       ) : !activeVideo ? (
-        <EmptyState
-          title="No packing video recorded yet"
-          description={`No VMS recording matched order ${order.shopifyOrderName.replace(/^#/, '')}. Videos appear automatically after packing at the VMS station.`}
-          icon="video"
-        />
+        <div className="vms-empty-stage">
+          <span className="vms-empty-badge"><span className="vms-standby-dot" aria-hidden="true" />VMS Station · Standby</span>
+          <div className="vms-empty-center">
+            <span className="vms-empty-icon" aria-hidden="true"><Icon name="video" size={22} /></span>
+            <code className="vms-order-chip">{order.shopifyOrderName.replace(/^#/, '')}</code>
+            <h3>No packing video recorded yet</h3>
+            <p>No VMS recording matched order {order.shopifyOrderName.replace(/^#/, '')}. Videos appear automatically after packing at the VMS station.</p>
+          </div>
+        </div>
       ) : (
         <div className="packing-video-layout">
           {videosQuery.data?.syncError && (

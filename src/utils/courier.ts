@@ -176,7 +176,10 @@ export function getTrackingUrl(
   if (isDelhiveryCourier(courier, existingUrl, wb)) {
     return wb ? `https://www.delhivery.com/track/package/${encodeURIComponent(wb)}` : (existingUrl || undefined);
   }
-  if (existingUrl) return existingUrl;
+  const isLabelArtifact = Boolean(
+    existingUrl && /\.(?:pdf|png|jpe?g)(?:$|\?)|\/labels?\/|firebasestorage|amazonaws\.com/i.test(existingUrl)
+  );
+  if (existingUrl && !isLabelArtifact) return existingUrl;
   if (!wb) return undefined;
 
   const c = (courier || '').toLowerCase();

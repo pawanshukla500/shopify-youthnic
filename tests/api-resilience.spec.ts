@@ -58,6 +58,31 @@ describe('auth middleware — WhatsApp webhook stays public (CRM inbound)', () =
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  it('exempts GET/HEAD /communications/track/:id from Firebase auth', async () => {
+    const { requireAuth } = await import('../src/middleware/auth.middleware');
+    for (const method of ['GET', 'HEAD']) {
+      const next = vi.fn();
+      const res: any = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+      await requireAuth({ method, path: '/communications/track/6176', query: {}, headers: {} } as any, res, next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    }
+  });
+
+  it('still blocks POST or non-numeric /communications/track requests without token', async () => {
+    const { requireAuth } = await import('../src/middleware/auth.middleware');
+    for (const req of [
+      { method: 'POST', path: '/communications/track/6176' },
+      { method: 'GET', path: '/communications/track/abc' },
+    ]) {
+      const next = vi.fn();
+      const res: any = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+      await requireAuth({ ...req, query: {}, headers: {} } as any, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+    }
+  });
+
   it('still blocks /orders without token', async () => {
     const { requireAuth } = await import('../src/middleware/auth.middleware');
     const next = vi.fn();

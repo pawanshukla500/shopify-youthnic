@@ -944,11 +944,12 @@ const handle_post_settings_whatsapp_test = async (req: Request, res: Response): 
         Array.isArray(templateParams) ? templateParams : [customMessage || 'Test Customer', '#YN-TEST', '1499'],
         customMessage
       );
-      res.json({
+      res.status(result.success ? 200 : 502).json({
         success: result.success,
         mode: 'template',
         templateName,
         result,
+        ...(!result.success ? { error: result.error || 'WhatsApp template send failed.' } : {}),
       });
       return;
     }
@@ -981,10 +982,11 @@ const handle_post_settings_whatsapp_test = async (req: Request, res: Response): 
       ? 'Recipient has not messaged +91 79849 84563 in the last 24 hours. Under Meta WhatsApp policy, session messages are restricted. To send without template, the recipient should text the sender number first, or an approved Meta Utility template must be used.'
       : undefined;
 
-    res.json({
+    res.status(result.success ? 200 : 502).json({
       success: result.success,
       result,
       diagnosticAdvice,
+      ...(!result.success ? { error: result.error || 'WhatsApp provider did not accept the message.' } : {}),
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -1017,7 +1019,7 @@ const handle_post_orders_id_whatsapp_trigger = async (req: Request, res: Respons
 
     const result = await kwikengageService.sendCriticalTrigger(resolvedTrigger, order, {
       waybillNumber: order.shipment?.waybillNumber || undefined,
-      courierName: 'Delhivery',
+      courierName: order.shipment?.courier || undefined,
       ndrReason: order.shipment?.trackingStatus || undefined,
       customText,
     });

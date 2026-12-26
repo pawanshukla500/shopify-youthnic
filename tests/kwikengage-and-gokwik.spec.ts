@@ -230,6 +230,75 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
       expect(refundParams).toEqual(['Pawan Shukla', '#26YOU5752', '1499', 'Original Payment Method (GoKwik / Easebuzz)']);
     });
 
+    it('extracts message_id_attr from live KwikEngage v2 template responses', async () => {
+      clientPost.mockResolvedValueOnce({
+        data: { status: 'success', message_id_attr: '6b2f67945c6db7369d68d41e' },
+      });
+
+      const res = await kwikengageService.sendTemplateMessage(
+        '9426279142',
+        'youthnic_order_confirmed',
+        ['Pawan', '#26YOU7009', '1499', 'Surat']
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.messageId).toBe('6b2f67945c6db7369d68d41e');
+    });
+
+    it('sendCriticalTrigger sends approved template first without a failing session call', async () => {
+      clientPost.mockResolvedValueOnce({
+        data: { status: 'success', message_id_attr: 'tpl_live_001' },
+      });
+
+      const res = await kwikengageService.sendCriticalTrigger('ORDER_CONFIRMED', {
+        id: 0,
+        customerName: 'Pawan',
+        customerPhone: '9426279142',
+        shopifyOrderName: '#26YOU7009',
+        totalAmount: 1499,
+        customerCity: 'Surat',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.messageId).toBe('tpl_live_001');
+      expect(clientPost).toHaveBeenCalledTimes(1);
+      expect(clientPost).toHaveBeenCalledWith(
+        '',
+        expect.objectContaining({ type: 'template' }),
+        expect.any(Object)
+      );
+    });
+
+    it('sendCriticalTrigger falls back to session once when template is missing and reports both errors outside 24h', async () => {
+      clientPost
+        .mockRejectedValueOnce({
+          response: {
+            status: 404,
+            data: { message: "template 'youthnic_cod_confirmation' (language: en) does not exist" },
+          },
+        })
+        .mockRejectedValueOnce({
+          response: {
+            status: 400,
+            data: { message: "You can no longer reply directly to this user as it's been over 24 hours since their last message." },
+          },
+        });
+
+      const res = await kwikengageService.sendCriticalTrigger('COD_CONFIRMATION', {
+        id: 0,
+        customerName: 'Pawan',
+        customerPhone: '9426279142',
+        shopifyOrderName: '#26YOU7009',
+        totalAmount: 1499,
+      });
+
+      expect(clientPost).toHaveBeenCalledTimes(2);
+      expect(res.success).toBe(false);
+      expect(res.requiresTemplate).toBe(true);
+      expect(res.error).toContain('youthnic_cod_confirmation');
+      expect(res.error).toContain('outside 24-hour session window');
+    });
+
     it('falls back to simulation mode cleanly when API key is missing', async () => {
       config.kwikengage.apiKey = '';
 

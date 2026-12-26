@@ -2098,7 +2098,7 @@ export function OrderDetail() {
                 style={{ width: '100%' }}
               >
                 <option value="COD_CONFIRMATION">1. COD Confirmation (Prompt customer to reply '1' to verify & tag)</option>
-                <option value="ORDER_SHIPPED">2. Order Dispatched (Include Delhivery tracking link & AWB)</option>
+                <option value="ORDER_SHIPPED">2. Order Dispatched (Include live courier tracking link & AWB)</option>
                 <option value="OUT_FOR_DELIVERY">3. Out For Delivery (Notify customer to keep cash/UPI QR ready)</option>
                 <option value="NDR_ALERT">4. NDR Alert (Delivery exception notice & reschedule link)</option>
                 <option value="DELIVERED">5. Order Delivered (Confirmation & exchange/support link)</option>
@@ -2127,11 +2127,17 @@ export function OrderDetail() {
                     "Namaste {order.customerName}! Your COD order {order.shopifyOrderName} for {formatMoney(order.totalAmount, order.currency)} has been received. Reply '1' or 'CONFIRM' to verify your delivery address."
                   </div>
                 )}
-                {whatsAppTrigger === 'ORDER_SHIPPED' && (
-                  <div>
-                    "Namaste {order.customerName}! Good news! Your order {order.shopifyOrderName} has been handed over to Delhivery Courier. Track live: https://www.delhivery.com/track/package/{order.shipment?.waybillNumber || 'AWB'}."
-                  </div>
-                )}
+                {whatsAppTrigger === 'ORDER_SHIPPED' && (() => {
+                  const shipCourier = order.shipment?.courier || ''
+                  const isVel = isVelocityCourier(shipCourier, order.shipment?.labelUrl, order.shipment?.waybillNumber)
+                  const carrierLabel = isVel ? 'Velocity' : (shipCourier || 'Delhivery')
+                  const trackUrl = carrierTrackingUrl(isVel ? 'Velocity' : shipCourier, order.shipment?.waybillNumber || 'AWB')
+                  return (
+                    <div>
+                      "Namaste {order.customerName}! Good news! Your order {order.shopifyOrderName} has been handed over to {carrierLabel}. Track live: {trackUrl}."
+                    </div>
+                  )
+                })()}
                 {whatsAppTrigger === 'OUT_FOR_DELIVERY' && (
                   <div>
                     "Namaste {order.customerName}! Your parcel {order.shopifyOrderName} is Out For Delivery today. Please keep ₹{order.totalAmount} ready in Cash or UPI QR."
@@ -2139,7 +2145,7 @@ export function OrderDetail() {
                 )}
                 {whatsAppTrigger === 'NDR_ALERT' && (
                   <div>
-                    "Alert: We attempted to deliver your order {order.shopifyOrderName} today via Delhivery, but could not connect. Please update delivery instructions."
+                    "Alert: We attempted to deliver your order {order.shopifyOrderName} today via {isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber) ? 'Velocity' : (order.shipment?.courier || 'Delhivery')}, but could not connect. Please update delivery instructions."
                   </div>
                 )}
                 {whatsAppTrigger === 'DELIVERED' && (

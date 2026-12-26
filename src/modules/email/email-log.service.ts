@@ -131,14 +131,18 @@ class EmailLogService {
   /**
    * Track customer tracking link click and redirect
    */
-  async trackClick(id: number) {
+  async trackClick(id: number, recordClick = true) {
+    const fallbackStoreUrl = 'https://youthnic.com';
+    if (!Number.isInteger(id) || id <= 0) {
+      return fallbackStoreUrl;
+    }
     try {
       const log = await prisma.emailLog.findUnique({
         where: { id },
         include: { order: { include: { shipment: true } } },
       });
 
-      if (log) {
+      if (log && recordClick) {
         await prisma.emailLog.update({
           where: { id },
           data: {
@@ -151,16 +155,21 @@ class EmailLogService {
         });
       }
 
-      const waybill = log?.waybillNumber || log?.order?.shipment?.waybillNumber;
+      const forwardWaybill = log?.order?.shipment?.waybillNumber || '';
+      const waybill = log?.waybillNumber || forwardWaybill;
       if (waybill) {
-        const courier = log?.courier || log?.order?.shipment?.courier || (log?.order as any)?.courierPartner;
-        const labelUrl = log?.order?.shipment?.labelUrl;
-        return getTrackingUrl(courier, waybill, labelUrl) || `https://www.delhivery.com/track/package/${waybill}`;
+        const isForwardShipment = !log?.waybillNumber || (Boolean(forwardWaybill) && log.waybillNumber === forwardWaybill);
+        // Prefer the live shipment courier for forward shipments so older logs defaulted to 'Delhivery Express' still redirect Velocity AWBs properly.
+        const courier = isForwardShipment
+          ? (log?.order?.shipment?.courier || log?.courier || (log?.order as any)?.courierPartner)
+          : (log?.courier || (log?.order as any)?.courierPartner);
+        const hintUrl = isForwardShipment ? log?.order?.shipment?.labelUrl : null;
+        return getTrackingUrl(courier, waybill, hintUrl) || fallbackStoreUrl;
       }
-      return 'https://youthnic2024.myshopify.com';
+      return fallbackStoreUrl;
     } catch (error) {
       logger.error(`Failed to track click for email log #${id}:`, error);
-      return 'https://youthnic2024.myshopify.com';
+      return fallbackStoreUrl;
     }
   }
 

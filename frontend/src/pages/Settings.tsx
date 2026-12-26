@@ -66,7 +66,7 @@ export function Settings() {
   // WhatsApp Test Modal state
   const [isWhatsAppTestModalOpen, setIsWhatsAppTestModalOpen] = useState(false)
   const [testPhone, setTestPhone] = useState('9825012345')
-  const [testTrigger, setTestTrigger] = useState('COD_CONFIRMATION')
+  const [testTrigger, setTestTrigger] = useState('ORDER_CONFIRMED')
   const [testCustomMsg, setTestCustomMsg] = useState('')
 
   // KwikEngage Configuration Modal state
@@ -308,6 +308,10 @@ export function Settings() {
   const testWhatsAppMutation = useMutation({
     mutationFn: testWhatsAppNotification,
     onSuccess: (data) => {
+      if (!data.success) {
+        toast.toast('error', data.error || data.result?.error || data.diagnosticAdvice || 'WhatsApp trigger failed.')
+        return
+      }
       toast.toast('success', `Test WhatsApp trigger sent to ${data.result?.recipient || testPhone}!`)
       setIsWhatsAppTestModalOpen(false)
     },
@@ -1254,7 +1258,7 @@ export function Settings() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--line)' }}>
                       <span style={{ color: 'var(--muted)' }}>Authorization:</span>
                       <strong style={{ color: 'var(--ink)', fontSize: '12px' }}>
-                        {kwikEngageQuery.data?.apiKeyConfigured ? 'Bearer [CONFIGURED]' : 'Bearer ${env:KWIKENGAGE_API_KEY}'}
+                        {kwikEngageQuery.data?.apiKeyConfigured ? 'API Key [CONFIGURED]' : '${env:KWIKENGAGE_API_KEY}'}
                       </strong>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--line)' }}>
@@ -2088,12 +2092,14 @@ export function Settings() {
                   value={testTrigger}
                   onChange={(e) => setTestTrigger(e.target.value)}
                 >
-                  <option value="COD_CONFIRMATION">COD Confirmation (1-Click Customer Verification)</option>
-                  <option value="ORDER_SHIPPED">Delhivery Dispatched (Live AWB Tracking Link)</option>
-                  <option value="OUT_FOR_DELIVERY">Out for Delivery Alert (COD Cash Readiness)</option>
-                  <option value="NDR_ALERT">NDR Delivery Help (Urgent Reschedule to avoid RTO)</option>
-                  <option value="DELIVERED">Order Delivered (Feedback & Size Exchange)</option>
-                  <option value="CUSTOM">Custom Message Body</option>
+                  <option value="ORDER_CONFIRMED">Order Confirmed (Approved template)</option>
+                  <option value="ORDER_SHIPPED">Order Dispatched (Approved template · Live AWB link)</option>
+                  <option value="OUT_FOR_DELIVERY">Out for Delivery (Approved template · COD Cash Alert)</option>
+                  <option value="NDR_ALERT">NDR Delivery Help (Approved template · Reschedule)</option>
+                  <option value="DELIVERED">Order Delivered (Approved template)</option>
+                  <option value="REFUND_PROCESSED">Refund Processed (Approved template)</option>
+                  <option value="COD_CONFIRMATION">COD Confirmation (template not approved yet)</option>
+                  <option value="CUSTOM">Custom Message Body (24h session only)</option>
                 </select>
               </FormField>
 
@@ -2112,7 +2118,7 @@ export function Settings() {
               <div style={{ background: 'var(--canvas)', border: '1px solid var(--line)', borderRadius: '8px', padding: '12px', fontSize: '12px', color: 'var(--muted)' }}>
                 <div style={{ fontWeight: 700, color: 'var(--ink)', marginBottom: '4px' }}>📡 KwikEngage WhatsApp REST API:</div>
                 <div>Configured endpoint: <code>https://api.kwikengage.ai/send-message/v2</code></div>
-                <div style={{ marginTop: '2px' }}>Bearer Token: <code>&#36;{'{env:KWIKENGAGE_API_KEY}'}</code></div>
+                <div style={{ marginTop: '2px' }}>Auth Header: <code>Authorization: &#36;{'{env:KWIKENGAGE_API_KEY}'}</code> (raw key, no Bearer prefix)</div>
               </div>
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '10px', justifyContent: 'flex-end' }}>
@@ -2158,7 +2164,7 @@ export function Settings() {
           style={{ display: 'grid', gap: '14px' }}
         >
               <div className="form-field">
-                <label htmlFor="kwik-api-key" className="field-label">KwikEngage API Key (Bearer Token)</label>
+                <label htmlFor="kwik-api-key" className="field-label">KwikEngage API Key</label>
                 <input
                   id="kwik-api-key"
                   type="password"
@@ -2167,7 +2173,7 @@ export function Settings() {
                   onChange={(e) => setKwikEngageApiKey(e.target.value)}
                 />
                 <span style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '3px' }}>
-                  Supplied in Authorization header: <code>Bearer [YOUR_KEY]</code> and <code>x-api-key</code>.
+                  Sent in <code>Authorization: [YOUR_KEY]</code> (no Bearer prefix) and <code>x-api-key</code>.
                 </span>
               </div>
 

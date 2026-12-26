@@ -277,7 +277,8 @@ class ResendService {
     });
 
     // 2. Attach tracking link using log ID
-    const trackingRedirectUrl = `${config.appBaseUrl}/api/communications/track/${log.id}`;
+    const baseUrl = (config.appBaseUrl || '').replace(/\/+$/, '');
+    const trackingRedirectUrl = `${baseUrl}/api/communications/track/${log.id}`;
     data.trackingUrl = trackingRedirectUrl;
 
     // Re-render with tracking URL injected
@@ -484,7 +485,7 @@ class ResendService {
 
       await kwikengageService.sendCriticalTrigger(trigger, orderPayload, {
         waybillNumber: options.data.waybillNumber || order?.shipment?.waybillNumber,
-        courierName: options.data.courier || 'Delhivery Express',
+        courierName: options.data.courier || order?.shipment?.courier || undefined,
         currentLocation: options.data.currentLocation,
         delayReason: options.data.delayReason,
         newEstimatedDelivery: options.data.newEstimatedDelivery,

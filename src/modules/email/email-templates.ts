@@ -264,8 +264,11 @@ function baseEmailLayout(content: string, preheader: string = '', options: BaseL
  * Sent when a dispatched order is delayed in transit or has crossed expected delivery date.
  */
 export function renderTransitDelayEmail(data: EmailTemplateData): { subject: string; html: string } {
+  const { url: trackingUrl, isVelocity } = resolveTrackingLink(data);
+  const courierLabel = isVelocity ? 'Velocity' : 'Delhivery';
+  const courierFull = isVelocity ? 'Velocity Shipping Network' : 'Delhivery Express';
   const subject = `Logistics Notice: Delivery Delay Update for Order ${data.orderName}`;
-  const preheader = `Your Youthnic package ${data.orderName} is in safe transit with Delhivery Express. Here is your revised expected delivery.`;
+  const preheader = `Your Youthnic package ${data.orderName} is in safe transit with ${courierFull}. Here is your revised expected delivery.`;
 
   const content = `
     <!-- Amber Alert Notice matching media_1790339742746.png -->
@@ -276,7 +279,7 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
           <td style="padding-left: 8px;">
             <div style="font-size: 14.5px; font-weight: 800; color: #92400e; line-height: 1.3;">Logistics Routing Notice: In-Transit Delivery Delay</div>
             <div style="font-size: 12px; color: #92400e; margin-top: 3px; line-height: 1.45;">
-              Package in safe transit with Delhivery Express but delayed due to hub rescheduling.
+              Package in safe transit with ${courierFull} but delayed due to hub rescheduling.
             </div>
           </td>
         </tr>
@@ -288,7 +291,7 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
       Dear ${data.customerName || 'Valued Customer'},
     </p>
     <p style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #374151;">
-      Your order <strong>${data.orderName}</strong> is actively monitored. Our Surat dispatch team has escalated routing with Delhivery.
+      Your order <strong>${data.orderName}</strong> is actively monitored. Our Surat dispatch team has escalated routing with ${courierLabel}.
     </p>
 
     <!-- Telemetry Details Box matching media_1790339742746.png -->
@@ -298,7 +301,7 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
         <strong>AWB:</strong> <span style="font-family: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px;">${data.waybillNumber}</span>
       </div>` : ''}
       <div style="margin-bottom: 8px; font-size: 13px; color: #1e293b;">
-        <strong>Current Hub:</strong> <span>${data.currentLocation || 'Delhivery transit hub'}</span>
+        <strong>Current Hub:</strong> <span>${data.currentLocation || `${courierLabel} transit hub`}</span>
       </div>
       <div style="font-size: 13px; color: #1e293b;">
         <strong>Revised Expected Delivery:</strong> <span>${data.newEstimatedDelivery || 'We will confirm a revised date shortly'}</span>
@@ -307,11 +310,11 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
 
     <!-- Centered Blue CTA Button matching media_1790339742746.png -->
     <div style="text-align: center; margin: 24px 0 8px 0;">
-      <a href="${resolveTrackingLink(data).url}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13.5px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 8px; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25); font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
-        Track on ${resolveTrackingLink(data).isVelocity ? 'Velocity' : 'Delhivery'} →
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13.5px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 8px; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25); font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+        Track on ${courierLabel} →
       </a>
       <div style="font-size: 11px; color: #64748b; margin-top: 8px;">
-        Live tracking powered by ${resolveTrackingLink(data).isVelocity ? 'Velocity Shipping Network' : 'Delhivery Express'}
+        Live tracking powered by ${courierFull}
       </div>
     </div>
 
@@ -334,8 +337,11 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
  * Sent ONLY when a return is created by our side.
  */
 export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: string; html: string } {
+  const { isVelocity } = resolveTrackingLink(data);
+  const reverseCourier = data.courier || (isVelocity ? 'Velocity Reverse' : 'Delhivery Surface Reverse');
+  const reverseBrand = isVelocity ? 'Velocity' : 'Delhivery';
   const subject = `Return Pickup Scheduled for Order ${data.orderName} · Youthnic`;
-  const preheader = `Your return request for order ${data.orderName} has been approved. Reverse pickup is scheduled with Delhivery.`;
+  const preheader = `Your return request for order ${data.orderName} has been approved. Reverse pickup is scheduled with ${reverseBrand}.`;
 
   const content = `
     <!-- Purple Header Banner -->
@@ -346,7 +352,7 @@ export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: 
           <td>
             <div style="font-size: 14px; font-weight: 800; color: #5b21b6;">Return Approved & Reverse Pickup Scheduled</div>
             <div style="font-size: 12px; color: #7c3aed; margin-top: 2px;">
-              Delhivery Surface Reverse logistics pickup is booked for your doorstep.
+              ${reverseCourier} logistics pickup is booked for your doorstep.
             </div>
           </td>
         </tr>
@@ -358,7 +364,7 @@ export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: 
       Dear ${data.customerName || 'Valued Customer'},
     </h2>
     <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      We have approved and initiated your return request for order <strong>${data.orderName}</strong>. Our reverse logistics partner <strong>Delhivery Surface Reverse</strong> has been scheduled to collect the return parcel from your address within <strong>24-48 business hours</strong>.
+      We have approved and initiated your return request for order <strong>${data.orderName}</strong>. Our reverse logistics partner <strong>${reverseCourier}</strong> has been scheduled to collect the return parcel from your address within <strong>24-48 business hours</strong>.
     </p>
 
     <!-- Return Details Card -->
@@ -376,7 +382,7 @@ export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: 
         <tr>
           <td style="color: #64748b; padding-bottom: 12px;">Courier Partner:</td>
           <td align="right" style="font-weight: 700; color: #7c3aed; padding-bottom: 12px;">
-            ${data.courier || 'Delhivery Surface Reverse'}
+            ${reverseCourier}
           </td>
         </tr>
         <tr>
@@ -406,7 +412,7 @@ export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: 
         </tr>
         <tr>
           <td width="24" valign="top" style="font-weight: 700;">2.</td>
-          <td style="padding-bottom: 8px;"><strong>Executive Verification:</strong> The Delhivery pickup executive will verify the item and handover a physical or digital receipt.</td>
+          <td style="padding-bottom: 8px;"><strong>Executive Verification:</strong> The ${reverseBrand} pickup executive will verify the item and handover a physical or digital receipt.</td>
         </tr>
         <tr>
           <td width="24" valign="top" style="font-weight: 700;">3.</td>
@@ -1088,9 +1094,12 @@ export function renderInTransitEmail(data: EmailTemplateData): { subject: string
  * 8. OUT FOR DELIVERY
  */
 export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: string; html: string } {
+  const { url: trackingUrl, isVelocity } = resolveTrackingLink(data);
+  const courierLabel = isVelocity ? 'Velocity' : 'Delhivery';
+  const courierFull = isVelocity ? 'Velocity Shipping' : 'Delhivery Express';
   const isCod = data.paymentMethod?.toLowerCase().includes('cod');
   const subject = `🚚 Out for Delivery Today: Order ${data.orderName}`;
-  const preheader = `Your order is out for delivery today with Delhivery Express!`;
+  const preheader = `Your order is out for delivery today with ${courierFull}!`;
 
   const content = `
     <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px; text-align: center;">
@@ -1101,7 +1110,7 @@ export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: s
         Your Package is Out for Delivery!
       </h2>
       <div style="font-size: 13.5px; color: #047857; margin-top: 4px;">
-        The Delhivery delivery executive will arrive at your address today.
+        The ${courierLabel} delivery executive will arrive at your address today.
       </div>
     </div>
 
@@ -1126,7 +1135,7 @@ export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: s
     </div>
 
     <div style="text-align: center; margin-bottom: 28px;">
-      <a href="${resolveTrackingLink(data).url}" target="_blank" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
+      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
         View Delivery Agent Status →
       </a>
     </div>
@@ -1149,8 +1158,9 @@ export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: s
  * 9. NDR / RESCHEDULE
  */
 export function renderNdrEmail(data: EmailTemplateData): { subject: string; html: string } {
+  const { url: trackingUrl, courierName } = resolveTrackingLink(data);
   const subject = `⚠️ Delivery Attempt Unsuccessful: Order ${data.orderName}`;
-  const preheader = `${resolveTrackingLink(data).courierName} could not complete delivery today. Confirm your address to reschedule.`;
+  const preheader = `${courierName} could not complete delivery today. Confirm your address to reschedule.`;
 
   const content = `
     <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
@@ -1164,12 +1174,26 @@ export function renderNdrEmail(data: EmailTemplateData): { subject: string; html
     </div>
 
     <p style="font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 20px;">
-      Hi ${data.customerName || 'Customer'}, ${resolveTrackingLink(data).courierName} attempted to deliver your order <strong>${data.orderName}</strong> today but was unable to complete the handover.
+      Hi ${data.customerName || 'Customer'}, ${courierName} attempted to deliver your order <strong>${data.orderName}</strong> today but was unable to complete the handover.
       To prevent this order from being returned to our Surat warehouse, please verify your details or request a re-attempt.
     </p>
 
+    ${data.waybillNumber ? `
+    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; font-size: 13px;">
+      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+          <td style="color: #64748b; padding-bottom: 6px;">AWB Tracking:</td>
+          <td align="right" style="font-weight: 700; color: #0f172a; padding-bottom: 6px;">${data.waybillNumber}</td>
+        </tr>
+        <tr>
+          <td style="color: #64748b;">Courier:</td>
+          <td align="right" style="font-weight: 600; color: #0f172a;">${courierName}</td>
+        </tr>
+      </table>
+    </div>` : ''}
+
     <div style="text-align: center; margin-bottom: 24px;">
-      <a href="${data.actionUrl || resolveTrackingLink(data).url}" target="_blank" style="display: inline-block; background-color: #dc2626; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
+      <a href="${data.actionUrl || trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #dc2626; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
         Confirm Address & Request Re-Attempt →
       </a>
     </div>
@@ -1194,6 +1218,7 @@ export function renderNdrEmail(data: EmailTemplateData): { subject: string; html
  * 10. DELIVERED
  */
 export function renderDeliveredEmail(data: EmailTemplateData): { subject: string; html: string } {
+  const { courierName } = resolveTrackingLink(data);
   const subject = `🎉 Order Delivered: Enjoy Your Youthnic Wear! (${data.orderName})`;
   const preheader = `Your order ${data.orderName} has been delivered. Easy 7-day size exchange available.`;
 
@@ -1204,7 +1229,7 @@ export function renderDeliveredEmail(data: EmailTemplateData): { subject: string
         Your Package Has Arrived!
       </h2>
       <p style="margin: 8px 0 0 0; font-size: 14px; color: #64748b;">
-        Your order <strong>${data.orderName}</strong> was successfully delivered by Delhivery.
+        Your order <strong>${data.orderName}</strong> was successfully delivered by ${courierName}.
       </p>
     </div>
 

@@ -291,7 +291,7 @@ class NotificationEngine {
    * Dispatches WhatsApp return notice + Email return notice.
    */
   async notifyReturnInitiated(order: Order, returnRecord: Return): Promise<void> {
-    const isVel = isVelocityCourier(returnRecord.carrier, returnRecord.returnWaybillNumber);
+    const isVel = isVelocityCourier(returnRecord.carrier, null, returnRecord.returnWaybillNumber);
     const courierLabel = isVel ? 'Velocity Reverse' : (returnRecord.carrier || 'Delhivery Surface Reverse');
     try {
       await kwikengageService.sendCriticalTrigger('RETURN_INITIATED', order, {

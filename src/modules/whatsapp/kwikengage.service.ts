@@ -99,6 +99,29 @@ export class KwikEngageService {
   }
 
   /**
+   * Extract provider message ID across KwikEngage v2 response shapes.
+   * Live v2 template responses return `{ status: 'success', message_id_attr: '...' }`.
+   */
+  private extractMessageId(data: any): string | undefined {
+    return (
+      data?.message_id_attr ||
+      data?.messageId ||
+      data?.message_id ||
+      data?.id ||
+      data?.data?.message_id_attr ||
+      data?.data?.messageId ||
+      undefined
+    );
+  }
+
+  private isApiFailureResponse(data: any): boolean {
+    if (!data || typeof data !== 'object') return false;
+    if (data.success === false) return true;
+    const status = String(data.status || '').toLowerCase();
+    return status === 'error' || status === 'failed';
+  }
+
+  /**
    * Normalize an Indian phone number to standard format (e.g. 919825012345).
    */
   normalizePhoneNumber(phone: string): string {
@@ -155,7 +178,7 @@ export class KwikEngageService {
         wabaId: config.kwikengage.wabaId,
         apiKeyConfigured: true,
         merchantIdConfigured,
-        message: 'Connected to KwikEngage WhatsApp API (api.kwikengage.ai)',
+        message: 'KwikEngage API endpoint reachable (note: /health returns 403 even for valid keys; send a template trigger to verify credentials).',
       };
     } catch (err: any) {
       const isAuth = err.response?.status === 401 || err.response?.status === 403;
@@ -285,12 +308,17 @@ export class KwikEngageService {
         headers: this.getHeaders(),
       });
 
-      const messageId =
-        response.data?.messageId ||
-        response.data?.message_id ||
-        response.data?.id ||
-        response.data?.data?.messageId ||
-        `kwikengage_${Date.now()}`;
+      if (this.isApiFailureResponse(response.data)) {
+        return {
+          success: false,
+          provider: 'KWIKENGAGE_WHATSAPP',
+          recipient,
+          error: response.data?.message || response.data?.error || 'KwikEngage rejected session message',
+          previewText: message,
+        };
+      }
+
+      const messageId = this.extractMessageId(response.data) || `kwikengage_${Date.now()}`;
 
       logger.info('KwikEngage WhatsApp text message dispatched successfully', {
         recipient,
@@ -384,7 +412,7 @@ export class KwikEngageService {
         headers: this.getHeaders(),
       });
 
-      const messageId = response.data?.messageId || response.data?.id || `kwikengage_${Date.now()}`;
+      const messageId = this.extractMessageId(response.data) || `kwikengage_${Date.now()}`;
       return {
         success: true,
         provider: 'KWIKENGAGE_WHATSAPP',
@@ -429,6 +457,7 @@ export class KwikEngageService {
       language?: string;
       components?: any[];
       fallbackText?: string;
+      skipSessionFallback?: boolean;
     } | string
   ): Promise<KwikEngageSendResult> {
     const recipient = this.normalizePhoneNumber(to);
@@ -442,6 +471,7 @@ export class KwikEngageService {
     }
 
     const fallbackText = typeof options === 'string' ? options : options?.fallbackText;
+    const skipSessionFallback = typeof options === 'object' ? Boolean(options?.skipSessionFallback) : false;
     const language = typeof options === 'object' && options?.language ? options.language : 'en';
     const components = typeof options === 'object' ? options?.components : undefined;
 
@@ -484,12 +514,11 @@ export class KwikEngageService {
         headers: this.getHeaders(),
       });
 
-      const messageId =
-        response.data?.messageId ||
-        response.data?.message_id ||
-        response.data?.id ||
-        response.data?.data?.messageId ||
-        `kwikengage_${Date.now()}`;
+      if (this.isApiFailureResponse(response.data)) {
+        throw new Error(response.data?.message || response.data?.error || 'KwikEngage rejected template message');
+      }
+
+      const messageId = this.extractMessageId(response.data) || `kwikengage_${Date.now()}`;
 
       logger.info('KwikEngage template message dispatched successfully', {
         recipient,
@@ -513,7 +542,7 @@ export class KwikEngageService {
         error: errDetails,
       });
 
-      if (fallbackText) {
+      if (fallbackText && !skipSessionFallback) {
         logger.info('Attempting session fallback text message for recipient', { recipient });
         const fallbackRes = await this.sendTextMessage(to, fallbackText);
         if (fallbackRes.success) {
@@ -673,7 +702,7 @@ export class KwikEngageService {
         return (
           `📦 *Return Request Initiated*\n\n` +
           `Hi *${customer}*,\n` +
-          `Your return request for order *${orderNo}* has been accepted. A Delhivery courier partner will pick up the package within 24-48 hours.\n\n` +
+          `Your return request for order *${orderNo}* has been accepted. A ${carrierLabel} courier partner will pick up the package within 24-48 hours.\n\n` +
           (waybill ? `🏷️ *Return AWB:* \`${waybill}\`\n\n` : '') +
           `Please keep the items in original packaging with tags intact.`
         );
@@ -738,8 +767,8 @@ export class KwikEngageService {
     const customer = order.customerName || 'Valued Customer';
     const orderNo = order.shopifyOrderName || 'Order';
     const amount = Math.round(order.totalAmount || 0).toString();
-    const waybill = extra?.waybillNumber || '';
-    const isVelocity = isVelocityCourier(extra?.courierName, null, waybill);
+    const waybill = extra?.waybillNumber || 'N/A';
+    const isVelocity = isVelocityCourier(extra?.courierName, null, extra?.waybillNumber);
     const courier = extra?.courierName || (isVelocity ? 'Velocity' : 'Delhivery Express');
     const city = order.customerCity || order.customerState || 'your address';
 
@@ -864,42 +893,52 @@ export class KwikEngageService {
       logger.warn('Failed to pre-insert notification record in DB', { dbErr });
     }
 
-    // 2. Dispatch via KwikEngage: try session text first
-    let result = await this.sendTextMessage(order.customerPhone, message);
+    // 2. Dispatch via KwikEngage: prefer approved Meta template (works both inside and outside 24h window).
+    const templateMap: Partial<Record<KwikEngageTriggerType, string | undefined>> = {
+      ORDER_CONFIRMED: config.kwikengage.templates.orderConfirmed,
+      COD_CONFIRMATION: config.kwikengage.templates.codConfirmation,
+      ORDER_SHIPPED: config.kwikengage.templates.orderDispatched,
+      IN_TRANSIT: config.kwikengage.templates.inTransit,
+      TRANSIT_DELAY: config.kwikengage.templates.transitDelay,
+      DISPATCH_DELAY: config.kwikengage.templates.dispatchDelay,
+      OUT_FOR_DELIVERY: config.kwikengage.templates.outForDelivery,
+      DELIVERED: config.kwikengage.templates.delivered,
+      NDR_ALERT: config.kwikengage.templates.ndrAttempt,
+      RTO_INITIATED: config.kwikengage.templates.rtoInitiated,
+      RETURN_INITIATED: config.kwikengage.templates.returnInitiated,
+      RETURN_RECEIVED: config.kwikengage.templates.returnReceived,
+      REFUND_PROCESSED: config.kwikengage.templates.refundProcessed,
+      SUPPORT_REPLY: config.kwikengage.templates.supportReply,
+    };
 
-    // 3. If outside 24h session window, try approved template if configured
-    if (!result.success && result.requiresTemplate) {
-      const templateMap: Partial<Record<KwikEngageTriggerType, string | undefined>> = {
-        ORDER_CONFIRMED: config.kwikengage.templates.orderConfirmed,
-        COD_CONFIRMATION: config.kwikengage.templates.codConfirmation,
-        ORDER_SHIPPED: config.kwikengage.templates.orderDispatched,
-        IN_TRANSIT: config.kwikengage.templates.inTransit,
-        TRANSIT_DELAY: config.kwikengage.templates.transitDelay,
-        DISPATCH_DELAY: config.kwikengage.templates.dispatchDelay,
-        OUT_FOR_DELIVERY: config.kwikengage.templates.outForDelivery,
-        DELIVERED: config.kwikengage.templates.delivered,
-        NDR_ALERT: config.kwikengage.templates.ndrAttempt,
-        RTO_INITIATED: config.kwikengage.templates.rtoInitiated,
-        RETURN_INITIATED: config.kwikengage.templates.returnInitiated,
-        RETURN_RECEIVED: config.kwikengage.templates.returnReceived,
-        REFUND_PROCESSED: config.kwikengage.templates.refundProcessed,
-        SUPPORT_REPLY: config.kwikengage.templates.supportReply,
-      };
+    const configuredTemplate = templateMap[trigger];
+    let result: KwikEngageSendResult;
 
-      const configuredTemplate = templateMap[trigger];
-      if (configuredTemplate) {
-        logger.info(`Recipient ${recipient} is outside 24h window; attempting configured template: ${configuredTemplate}`);
-        const templateParams = this.buildTriggerTemplateParams(trigger, order, extra);
-        const templateResult = await this.sendTemplateMessage(
-          order.customerPhone,
-          configuredTemplate,
-          templateParams,
-          { fallbackText: message }
-        );
-        if (templateResult.success) {
-          result = templateResult;
-        }
+    if (configuredTemplate) {
+      const templateParams = this.buildTriggerTemplateParams(trigger, order, extra);
+      result = await this.sendTemplateMessage(
+        order.customerPhone,
+        configuredTemplate,
+        templateParams,
+        { fallbackText: message, skipSessionFallback: true }
+      );
+      if (!result.success) {
+        const templateError = result.error;
+        logger.info(`Template '${configuredTemplate}' failed for ${recipient}; attempting session text fallback`, {
+          templateError,
+        });
+        const sessionRes = await this.sendTextMessage(order.customerPhone, message);
+        result = sessionRes.success
+          ? sessionRes
+          : {
+              ...sessionRes,
+              error: templateError
+                ? `Template '${configuredTemplate}' failed (${templateError}). Session fallback failed: ${sessionRes.error}`
+                : sessionRes.error,
+            };
       }
+    } else {
+      result = await this.sendTextMessage(order.customerPhone, message);
     }
 
     // 4. Update notification status in DB

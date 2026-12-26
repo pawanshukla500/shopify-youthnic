@@ -10,7 +10,7 @@ import productService from '../modules/products/product.service';
 import resendService, { EmailTemplateType } from '../modules/email/resend.service';
 import emailLogService from '../modules/email/email-log.service';
 import firebaseService from '../modules/firebase/firebase.service';
-import { getTrackingUrl } from '../utils/courier';
+import { getTrackingUrl, isVelocityCourier } from '../utils/courier';
 import { analyticsService } from '../modules/analytics/analytics.service';
 
 // ─── Shopify Products & Listings Management (A-to-Z) ──────
@@ -253,7 +253,11 @@ const handle_post_communications_send = async (req: Request, res: Response): Pro
       customerName: targetName || 'Customer',
       recipientEmail: targetEmail,
       waybillNumber: orderData?.shipment?.waybillNumber || undefined,
-      courier: orderData?.shipment?.courier || 'Delhivery Express',
+      courier:
+        orderData?.shipment?.courier ||
+        (isVelocityCourier(orderData?.shipment?.courier, orderData?.shipment?.labelUrl, orderData?.shipment?.waybillNumber)
+          ? 'Velocity'
+          : 'Delhivery Express'),
       currentLocation: currentLocation || orderData?.shipment?.trackingLocation || 'In Transit Regional Hub',
       delayReason: delayReason || 'High seasonal transit volume & network rescheduling',
       newEstimatedDelivery: newEstimatedDelivery || 'Expected in 2-3 Business Days',
@@ -362,7 +366,11 @@ const handle_get_communications_delayed_in_transit = async (req: Request, res: R
           customerPhone: order.customerPhone,
           totalAmount: order.totalAmount,
           waybillNumber: shipment.waybillNumber,
-          courier: shipment.courier || 'Delhivery Express',
+          courier:
+            shipment.courier ||
+            (isVelocityCourier(shipment.courier, shipment.labelUrl, shipment.waybillNumber)
+              ? 'Velocity'
+              : 'Delhivery Express'),
           currentLocation: shipment.trackingLocation || 'In Transit Regional Hub',
           status: shipment.status,
           latestRemark,
@@ -371,7 +379,7 @@ const handle_get_communications_delayed_in_transit = async (req: Request, res: R
           flaggedReason: isPastExpectedDate
             ? 'Past expected delivery date'
             : isCourierReportedDelay
-            ? 'Delhivery reported a route delay or exception'
+            ? `${isVelocityCourier(shipment.courier, shipment.labelUrl, shipment.waybillNumber) ? 'Velocity' : 'Delhivery'} reported a route delay or exception`
             : `In transit for ${daysInTransit} days`,
           expectedDeliveryDate,
           dispatchedAt: dispatchedDate,
@@ -440,12 +448,14 @@ const handle_post_communications_notify_delayed_transit = async (req: Request, r
         Math.floor((Date.now() - new Date(dispatchedDate).getTime()) / (1000 * 60 * 60 * 24))
       );
 
+      const isVel = isVelocityCourier(shipment?.courier || (order as any).courierPartner, shipment?.labelUrl, shipment?.waybillNumber);
+      const resolvedCourier = shipment?.courier || (isVel ? 'Velocity' : 'Delhivery Express');
       const templateData = {
         orderName: order.shopifyOrderName,
         customerName: order.customerName,
         recipientEmail: order.customerEmail,
         waybillNumber: shipment?.waybillNumber || undefined,
-        courier: shipment?.courier || 'Delhivery Express',
+        courier: resolvedCourier,
         currentLocation: shipment?.trackingLocation || 'In Transit Regional Hub',
         daysInTransit,
         delayReason: delayReason || 'Regional sorting hub congestion & linehaul schedule realignment',
@@ -460,7 +470,7 @@ const handle_post_communications_notify_delayed_transit = async (req: Request, r
         totalAmount: order.totalAmount,
         customMessage,
         trackingUrl: shipment?.waybillNumber
-          ? (getTrackingUrl(shipment?.courier || (order as any).courierPartner, shipment.waybillNumber, shipment?.labelUrl) || `https://www.delhivery.com/track/package/${shipment.waybillNumber}`)
+          ? getTrackingUrl(resolvedCourier, shipment.waybillNumber, shipment?.labelUrl)
           : undefined,
       };
 
@@ -480,7 +490,7 @@ const handle_post_communications_notify_delayed_transit = async (req: Request, r
         type: 'OUTBOUND_EMAIL',
         channel: 'EMAIL',
         title: `In-Transit Delay Notice: Order ${order.shopifyOrderName}`,
-        description: `Shipment delayed in transit. Revised ETA: ${templateData.newEstimatedDelivery}. Delhivery AWB: ${shipment?.waybillNumber || 'N/A'}.`,
+        description: `Shipment delayed in transit. Revised ETA: ${templateData.newEstimatedDelivery}. ${resolvedCourier} AWB: ${shipment?.waybillNumber || 'N/A'}.`,
         timestamp: new Date().toISOString(),
         sender: config.resend.fromEmail,
         recipient: order.customerEmail,
@@ -526,13 +536,18 @@ const handle_post_communications_id_convert = async (req: Request, res: Response
   }
 };
 
-// GET /api/communications/track/:id — Tracking link click redirect & conversion recorder
+// GET /api/communications/track/:id — Public tracking link click redirect & conversion recorder
 const handle_get_communications_track_id = async (req: Request, res: Response): Promise<void> => {
   try {
-    const redirectUrl = await emailLogService.trackClick(Number(req.params.id));
-    res.redirect(redirectUrl);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.redirect(302, 'https://youthnic.com');
+      return;
+    }
+    const redirectUrl = await emailLogService.trackClick(id, req.method === 'GET');
+    res.redirect(302, redirectUrl);
   } catch (error: any) {
-    res.redirect('https://youthnic2024.myshopify.com');
+    res.redirect(302, 'https://youthnic.com');
   }
 };
 

@@ -579,6 +579,8 @@ export async function testWhatsAppNotification(payload: {
 }): Promise<{
   success: boolean
   result: any
+  error?: string
+  diagnosticAdvice?: string
 }> {
   const response = await api.post('/api/settings/whatsapp/test', payload)
   return response.data

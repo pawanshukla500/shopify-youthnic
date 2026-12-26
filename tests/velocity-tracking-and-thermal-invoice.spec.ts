@@ -1,11 +1,19 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { getTrackingUrl, isVelocityCourier, normalizeCourierName } from '../src/utils/courier';
+import prisma from '../src/database/prisma';
 import invoiceService from '../src/modules/invoice/invoice.service';
 import { create4x6InvoicePdf } from '../src/modules/shipping/pdf-merger';
 import { PDFDocument } from 'pdf-lib';
 import shippingLabelService from '../src/modules/delhivery/shipping-label.service';
 import kwikengageService from '../src/modules/whatsapp/kwikengage.service';
-import { renderTransitDelayEmail, renderInTransitEmail, renderNdrEmail } from '../src/modules/email/email-templates';
+import {
+  renderTransitDelayEmail,
+  renderInTransitEmail,
+  renderNdrEmail,
+  renderOutForDeliveryEmail,
+  renderDeliveredEmail,
+  renderReturnInitiatedEmail,
+} from '../src/modules/email/email-templates';
 import emailLogService from '../src/modules/email/email-log.service';
 import { carrierTrackingUrl } from '../frontend/src/shared/lib';
 
@@ -79,6 +87,75 @@ describe('Velocity Tracking URL & Customer Notification Synchronization', () => 
     const ndr = renderNdrEmail(emailData);
     expect(ndr.html).toContain(`https://www.velocityshipping.in/track/${velocityAwb}`);
     expect(ndr.html).toContain('Velocity attempted to deliver your order');
+    expect(ndr.html).toContain(velocityAwb);
+
+    const ofd = renderOutForDeliveryEmail(emailData);
+    expect(ofd.html).toContain('Velocity Shipping');
+    expect(ofd.html).not.toContain('Delhivery');
+
+    const delivered = renderDeliveredEmail(emailData);
+    expect(delivered.html).toContain('delivered by Velocity');
+    expect(delivered.html).not.toContain('Delhivery');
+
+    const returnInitiated = renderReturnInitiatedEmail({ ...emailData, courier: 'Velocity Reverse' });
+    expect(returnInitiated.html).toContain('Velocity Reverse');
+    expect(returnInitiated.html).not.toContain('Delhivery');
+
+    const returnMsg = kwikengageService.buildTriggerMessage('RETURN_INITIATED', {
+      customerName: 'Priya Verma',
+      shopifyOrderName: '#26YOU6001',
+      totalAmount: 1299,
+    }, { waybillNumber: 'R2757220019VEO', courierName: 'Velocity Reverse' });
+    expect(returnMsg).toContain('Velocity');
+    expect(returnMsg).not.toContain('Delhivery');
+  });
+
+  it('emailLogService.trackClick redirects Velocity AWBs even when log.courier defaulted to Delhivery Express and skips label PDFs', async () => {
+    const findSpy = vi.spyOn(prisma.emailLog, 'findUnique').mockResolvedValueOnce({
+      id: 6176,
+      waybillNumber: '376312623641',
+      courier: 'Delhivery Express',
+      conversionAt: null,
+      order: {
+        courierPartner: 'Velocity',
+        shipment: {
+          waybillNumber: '376312623641',
+          courier: 'Velocity',
+          labelUrl: 'https://storage.googleapis.com/shopify-134b9.firebasestorage.app/labels/376312623641.pdf',
+        },
+      },
+    } as any);
+    const updateSpy = vi.spyOn(prisma.emailLog, 'update').mockResolvedValueOnce({} as any);
+
+    const url = await emailLogService.trackClick(6176, true);
+    expect(url).toBe('https://www.velocityshipping.in/track/376312623641');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    // HEAD preview checks must not inflate clickCount
+    findSpy.mockResolvedValueOnce({
+      id: 6176,
+      waybillNumber: '376312623641',
+      courier: 'Velocity',
+      order: { shipment: { waybillNumber: '376312623641', courier: 'Velocity', labelUrl: null } },
+    } as any);
+    expect(await emailLogService.trackClick(6176, false)).toBe('https://www.velocityshipping.in/track/376312623641');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    // Return AWB that differs from forward shipment uses log.courier, not forward shipment courier
+    findSpy.mockResolvedValueOnce({
+      id: 6177,
+      waybillNumber: '30100810012345',
+      courier: 'Delhivery Surface Reverse',
+      order: { shipment: { waybillNumber: '376312623641', courier: 'Velocity', labelUrl: 'https://labels.velocityshipping.in/376312623641.pdf' } },
+    } as any);
+    expect(await emailLogService.trackClick(6177, false)).toBe('https://www.delhivery.com/track/package/30100810012345');
+
+    // Never redirect to a shipping label PDF URL for an unknown courier
+    expect(getTrackingUrl('OtherCourier', 'ABC123', 'https://storage.googleapis.com/bucket/labels/abc.pdf')).toBeUndefined();
+    expect(await emailLogService.trackClick(0)).toBe('https://youthnic.com');
+
+    findSpy.mockRestore();
+    updateSpy.mockRestore();
   });
 
   it('frontend carrierTrackingUrl produces Velocity tracking links', () => {

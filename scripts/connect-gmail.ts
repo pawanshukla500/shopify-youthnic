@@ -12,6 +12,7 @@
  */
 
 import http from 'http';
+import crypto from 'crypto';
 import url from 'url';
 import fs from 'fs';
 import path from 'path';
@@ -21,12 +22,18 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const SUPPORT_MODE = process.argv.includes('--support');
 const PORT = 3456;
 const REDIRECT_URI = `http://localhost:${PORT}/oauth2callback`;
-const SCOPES = [
-  'https://www.googleapis.com/auth/gmail.modify',
-  'https://www.googleapis.com/auth/userinfo.email',
-].join(' ');
+const SCOPES = (
+  SUPPORT_MODE
+    ? ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/userinfo.email']
+    : ['https://www.googleapis.com/auth/gmail.modify', 'https://www.googleapis.com/auth/userinfo.email']
+).join(' ');
+
+function escapeHtml(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 function askQuestion(query: string): Promise<string> {
   const rl = readline.createInterface({
@@ -60,7 +67,11 @@ function updateEnvFile(updates: Record<string, string>): void {
 
 async function main() {
   console.log('====================================================');
-  console.log('  Youthnic OMS - Gmail Settlement Automated Connect');
+  console.log(
+    SUPPORT_MODE
+      ? '  Youthnic OMS - Support Gmail Connect (Read-Only)'
+      : '  Youthnic OMS - Gmail Settlement Automated Connect'
+  );
   console.log('====================================================\n');
 
   let clientId = process.env.GMAIL_CLIENT_ID || '';
@@ -85,6 +96,8 @@ async function main() {
     process.exit(1);
   }
 
+  const oauthState = crypto.randomBytes(16).toString('hex');
+  const loginHint = SUPPORT_MODE ? `&login_hint=${encodeURIComponent('contact@youthnic.com')}` : '';
   const authUrl =
     `https://accounts.google.com/o/oauth2/v2/auth?` +
     `client_id=${encodeURIComponent(clientId)}&` +
@@ -92,7 +105,8 @@ async function main() {
     `response_type=code&` +
     `scope=${encodeURIComponent(SCOPES)}&` +
     `access_type=offline&` +
-    `prompt=consent`;
+    `prompt=consent&` +
+    `state=${encodeURIComponent(oauthState)}${loginHint}`;
 
   console.log('\n----------------------------------------------------');
   console.log('Please open this URL in your browser to sign in:');
@@ -107,10 +121,19 @@ async function main() {
     if (reqUrl.pathname === '/oauth2callback') {
       const code = reqUrl.query.code as string;
       const error = reqUrl.query.error as string;
+      const state = reqUrl.query.state as string;
+
+      if (state !== oauthState) {
+        res.writeHead(400, { 'Content-Type': 'text/html' });
+        res.end('<h2>Invalid OAuth state</h2>');
+        console.error('OAuth state mismatch.');
+        server.close();
+        process.exit(1);
+      }
 
       if (error) {
         res.writeHead(400, { 'Content-Type': 'text/html' });
-        res.end(`<h2>Authentication Failed</h2><p>${error}</p>`);
+        res.end(`<h2>Authentication Failed</h2><p>${escapeHtml(String(error))}</p>`);
         console.error('âŒ Google Auth Error:', error);
         server.close();
         process.exit(1);
@@ -150,6 +173,41 @@ async function main() {
         });
         const userEmail = profileRes.data.emailAddress;
         console.log(`âœ… Connected as: ${userEmail}`);
+
+        if (SUPPORT_MODE) {
+          if (!refresh_token) {
+            throw new Error('Google did not return a refresh_token. Retry with prompt=consent.');
+          }
+          const inboxRes = await axios.get(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent('in:inbox')}&maxResults=5`,
+            { headers: { Authorization: `Bearer ${access_token}` } }
+          );
+          const count = inboxRes.data.resultSizeEstimate || (inboxRes.data.messages || []).length;
+          console.log(`Support inbox accessible (~${count} recent inbox messages).`);
+
+          updateEnvFile({
+            SUPPORT_GMAIL_REFRESH_TOKEN: refresh_token,
+            SUPPORT_GMAIL_USER_EMAIL: userEmail,
+          });
+
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(`
+            <div style="font-family: sans-serif; text-align: center; margin-top: 50px;">
+              <h1 style="color: #10b981;">Support Gmail Connected!</h1>
+              <p>Signed in as: <strong>${escapeHtml(String(userEmail))}</strong></p>
+              <p>Scope: Read-only (<code>gmail.readonly</code>)</p>
+              <p>Saved <code>SUPPORT_GMAIL_REFRESH_TOKEN</code> and <code>SUPPORT_GMAIL_USER_EMAIL</code> to <code>.env</code> (settlement Gmail left untouched).</p>
+              <p style="color: #6b7280;">You can close this tab and return to your assistant.</p>
+            </div>
+          `);
+
+          console.log('\nSUPPORT GMAIL SETUP COMPLETE (SUPPORT_GMAIL_REFRESH_TOKEN saved to .env).\n');
+          setTimeout(() => {
+            server.close();
+            process.exit(0);
+          }, 1500);
+          return;
+        }
 
         // Check for Easebuzz label & settlement emails
         const labelQuery = 'from:info@easebuzz.com "Settlement Report" has:attachment';
@@ -194,7 +252,7 @@ async function main() {
         const errorMsg = err.response?.data?.error_description || err.response?.data?.error || err.message;
         console.error('âŒ Token exchange failed:', errorMsg);
         res.writeHead(500, { 'Content-Type': 'text/html' });
-        res.end(`<h2>Error connecting Gmail</h2><p>${errorMsg}</p>`);
+        res.end(`<h2>Error connecting Gmail</h2><p>${escapeHtml(String(errorMsg))}</p>`);
         server.close();
         process.exit(1);
       }

@@ -30,8 +30,8 @@ vi.mock('../src/config', () => ({
   config: {
     resend: {
       apiKey: 'test',
-      fromEmail: 'Youthnic <support@youthnic.com>',
-      replyToEmail: 'support@youthnic.com',
+      fromEmail: 'Youthnic <contact@youthnic.com>',
+      replyToEmail: 'contact@youthnic.com',
       apiUrl: 'https://api.resend.com',
     },
     brand: {
@@ -79,11 +79,11 @@ describe('Youthnic email brand identity', () => {
     expect(logoMatch, `${ctx}: <img> tag present`).not.toBeNull();
     expect(logoMatch![0], `${ctx}: width attr`).toMatch(/width=/);
     expect(logoMatch![0], `${ctx}: height attr`).toMatch(/height=/);
-    // Unified support@youthnic.com + removed verbose desk footer.
-    expect(html, `${ctx}: support@youthnic.com present`).toContain('support@youthnic.com');
+    // Unified contact@youthnic.com + removed verbose desk footer.
+    expect(html, `${ctx}: contact@youthnic.com present`).toContain('contact@youthnic.com');
     expect(html, `${ctx}: no removed Customer Care block`).not.toContain('Youthnic Customer Care & Logistics Center');
     expect(html, `${ctx}: no removed full street address`).not.toContain('Hi-tech Textile Centre');
-    expect(html, `${ctx}: no legacy desk emails`).not.toMatch(/(?:delivery|returns|refunds|return|refund|contact)@youthnic\.com/i);
+    expect(html, `${ctx}: no legacy desk emails`).not.toMatch(/(?:delivery|returns|refunds|return|refund|support)@youthnic\.com/i);
     // Verified storefront social links.
     expect(html, `${ctx}: instagram`).toContain('https://www.instagram.com/youthnic.in');
     expect(html, `${ctx}: facebook`).toContain('https://facebook.com/youthnic.in/');
@@ -106,7 +106,7 @@ describe('Youthnic email brand identity', () => {
   it('uses the current WhatsApp helpline and support email in the clean social footer', () => {
     const { html } = renderTransitDelay(baseData);
     expect(html).toContain('https://wa.me/917984984563');
-    expect(html).toContain('mailto:support@youthnic.com');
+    expect(html).toContain('mailto:contact@youthnic.com');
     expect(html).not.toContain('88661 54721');
   });
 
@@ -200,7 +200,7 @@ describe('Youthnic email brand identity', () => {
     }
   });
 
-  it('all templates send from unified Youthnic <support@youthnic.com>', () => {
+  it('all templates send from unified Youthnic <contact@youthnic.com>', () => {
     for (const tpl of [
       'RETURN_INITIATED',
       'RETURN_REFUND',
@@ -212,8 +212,8 @@ describe('Youthnic email brand identity', () => {
       'DELIVERED',
     ] as const) {
       expect(senderForTemplate(tpl)).toEqual({
-        from: 'Youthnic <support@youthnic.com>',
-        replyTo: 'support@youthnic.com',
+        from: 'Youthnic <contact@youthnic.com>',
+        replyTo: 'contact@youthnic.com',
       });
     }
   });

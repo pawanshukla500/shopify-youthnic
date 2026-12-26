@@ -67,7 +67,7 @@ export interface EmailTemplateData {
 const BRAND_NAME = 'Youthnic';
 const BRAND_NAVY = '#06162f';
 const BRAND_YELLOW = '#ede700';
-const SUPPORT_EMAIL = 'support@youthnic.com';
+const SUPPORT_EMAIL = 'contact@youthnic.com';
 const SUPPORT_PHONE = '+91 79849 84563';
 const STORE_URL = 'https://youthnic.com';
 

@@ -281,11 +281,11 @@ export const config = {
     packHoldEmails: optional('ACCOUNTS_PACK_HOLD_EMAILS', 'returnorders@vbexports.co.in'),
   },
 
-  // Resend Email API — all outbound emails send from Youthnic <support@youthnic.com>.
+  // Resend Email API — all outbound emails send from Youthnic <contact@youthnic.com>.
   resend: {
     apiKey: optional('RESEND_API_KEY', ''),
-    fromEmail: optional('RESEND_FROM_EMAIL', 'Youthnic <support@youthnic.com>'),
-    replyToEmail: optional('RESEND_REPLY_TO_EMAIL', 'support@youthnic.com'),
+    fromEmail: optional('RESEND_FROM_EMAIL', 'Youthnic <contact@youthnic.com>'),
+    replyToEmail: optional('RESEND_REPLY_TO_EMAIL', 'contact@youthnic.com'),
     apiUrl: optional('RESEND_API_URL', 'https://api.resend.com'),
   },
 

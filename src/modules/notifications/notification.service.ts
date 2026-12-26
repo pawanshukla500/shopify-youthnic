@@ -410,7 +410,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text), waybillNumber: returnRecord.returnWaybillNumber || undefined, ...(link ? { actionUrl: link } : {}) },
-      { replyTo: 'support@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
+      { replyTo: 'contact@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -433,7 +433,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text), actionUrl: link },
-      { replyTo: 'support@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
+      { replyTo: 'contact@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -469,7 +469,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text) },
-      { replyTo: 'support@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
+      { replyTo: 'contact@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -630,8 +630,8 @@ class NotificationEngine {
         items: emailItems,
       },
       {
-        fromEmail: 'Youthnic <support@youthnic.com>',
-        replyTo: 'support@youthnic.com',
+        fromEmail: 'Youthnic <contact@youthnic.com>',
+        replyTo: 'contact@youthnic.com',
         force: options.forceEmail,
       }
     );
@@ -652,7 +652,7 @@ class NotificationEngine {
           title: `Refund Processed: ₹${refundAmount.toFixed(2)} for Order ${order.shopifyOrderName}`,
           description: `Source: ${customerSource}${refSuffix}.`,
           timestamp: new Date().toISOString(),
-          sender: 'Youthnic <support@youthnic.com>',
+          sender: 'Youthnic <contact@youthnic.com>',
           recipient: order.customerEmail,
           orderId: order.id,
           shopifyOrderName: order.shopifyOrderName,
@@ -752,8 +752,8 @@ class NotificationEngine {
         items: emailItems,
       },
       {
-        fromEmail: 'Youthnic <support@youthnic.com>',
-        replyTo: 'support@youthnic.com',
+        fromEmail: 'Youthnic <contact@youthnic.com>',
+        replyTo: 'contact@youthnic.com',
       }
     );
 
@@ -783,7 +783,7 @@ class NotificationEngine {
           title: `Refund Credited (${refLabel}) · Order ${order.shopifyOrderName}`,
           description: `₹${amount.toFixed(2)} credited to ${customerSource}. ${refLabel}.`,
           timestamp: new Date().toISOString(),
-          sender: 'Youthnic <support@youthnic.com>',
+          sender: 'Youthnic <contact@youthnic.com>',
           recipient: to,
           orderId: order.id,
           shopifyOrderName: order.shopifyOrderName,

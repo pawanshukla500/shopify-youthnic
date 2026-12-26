@@ -166,7 +166,7 @@ function PortalShell({ children }: { children: React.ReactNode }) {
     <main className="portal-page">
       <header className="portal-brand">youthnic</header>
       <div className="portal-stack">{children}</div>
-      <footer className="portal-footer">Need help? Reply to our WhatsApp message or write to support@youthnic.com</footer>
+      <footer className="portal-footer">Need help? Reply to our WhatsApp message or write to contact@youthnic.com</footer>
     </main>
   )
 }

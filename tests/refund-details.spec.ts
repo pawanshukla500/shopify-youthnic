@@ -56,8 +56,8 @@ vi.mock('../src/config', () => ({
     },
     resend: {
       apiKey: 're_test_key',
-      fromEmail: 'Youthnic <support@youthnic.com>',
-      replyToEmail: 'support@youthnic.com',
+      fromEmail: 'Youthnic <contact@youthnic.com>',
+      replyToEmail: 'contact@youthnic.com',
       apiUrl: 'https://api.resend.com',
     },
     brand: {
@@ -359,8 +359,8 @@ describe('Refund customer email templates & delivery deduplication', () => {
     expect(html).not.toContain('Passed & Approved');
   });
 
-  it('renders REFUND_RRN_UPDATE email with prominent Bank RRN and sends from support@youthnic.com', () => {
-    expect(senderForTemplate('REFUND_RRN_UPDATE').from).toBe('Youthnic <support@youthnic.com>');
+  it('renders REFUND_RRN_UPDATE email with prominent Bank RRN and sends from contact@youthnic.com', () => {
+    expect(senderForTemplate('REFUND_RRN_UPDATE').from).toBe('Youthnic <contact@youthnic.com>');
     const { subject, html } = renderRefundRrnUpdateEmail({
       orderName: '#26YOU6197',
       customerName: 'Tanisha',

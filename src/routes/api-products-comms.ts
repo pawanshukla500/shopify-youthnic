@@ -407,7 +407,7 @@ const handle_get_communications_delayed_in_transit = async (req: Request, res: R
   }
 };
 
-// POST /api/communications/notify-delayed-transit — Send in-transit delay notification from support@youthnic.com
+// POST /api/communications/notify-delayed-transit — Send in-transit delay notification from contact@youthnic.com
 const handle_post_communications_notify_delayed_transit = async (req: Request, res: Response): Promise<void> => {
   try {
     const { orderId, orderIds, revisedDelivery, delayReason, customMessage } = req.body;
@@ -480,7 +480,7 @@ const handle_post_communications_notify_delayed_transit = async (req: Request, r
         // Use the configured fromEmail so a one-line .env change updates
         // every code path that sends a transit-delay email.
         fromEmail: config.resend.fromEmail,
-        replyTo: 'support@youthnic.com',
+        replyTo: 'contact@youthnic.com',
         orderId: order.id,
         data: templateData,
       });

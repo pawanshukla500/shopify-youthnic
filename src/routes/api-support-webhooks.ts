@@ -87,7 +87,7 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
       },
       resend: {
         ...resendStatus,
-        senderDefault: 'support@youthnic.com',
+        senderDefault: 'contact@youthnic.com',
       },
       metaLlm: {
         ...metaLlmStatus,
@@ -185,7 +185,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
 // POST /api/support/inbound — Ingest customer email, analyze with Muse Spark 1.3, flag order, sync to Firebase RTDB
 const handle_post_support_inbound = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { fromEmail, fromName, subject, bodyText, toEmail = 'support@youthnic.com', orderNumber } = req.body;
+    const { fromEmail, fromName, subject, bodyText, toEmail = 'contact@youthnic.com', orderNumber } = req.body;
     if (!fromEmail || !subject || !bodyText) {
       res.status(400).json({ success: false, error: 'fromEmail, subject, and bodyText are required.' });
       return;
@@ -319,7 +319,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
   }
 };
 
-// POST /api/support/emails/:id/reply — Send response from Youthnic <support@youthnic.com>
+// POST /api/support/emails/:id/reply — Send response from Youthnic <contact@youthnic.com>
 const handle_post_support_emails_id_reply = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id, 10);
@@ -340,9 +340,9 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       return;
     }
 
-    // All customer replies send from unified Youthnic <support@youthnic.com>.
-    const effectiveSender = 'Youthnic <support@youthnic.com>';
-    const effectiveReplyTo = 'support@youthnic.com';
+    // All customer replies send from unified Youthnic <contact@youthnic.com>.
+    const effectiveSender = 'Youthnic <contact@youthnic.com>';
+    const effectiveReplyTo = 'contact@youthnic.com';
 
     // 1. Dispatch email via Resend
     const subject = customSubject || `Re: ${ticket.subject}`;

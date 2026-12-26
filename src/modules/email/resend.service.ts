@@ -313,7 +313,7 @@ class ResendService {
       };
     }
 
-    // All customer emails send from Youthnic <support@youthnic.com>.
+    // All customer emails send from Youthnic <contact@youthnic.com>.
     const sender = senderForTemplate(templateType);
     const effectiveFrom = sender.from;
     const effectiveReplyTo = config.resend.replyToEmail || replyTo || sender.replyTo;
@@ -504,7 +504,7 @@ class ResendService {
  * All outbound transactional emails send from the unified Youthnic support identity.
  */
 export function senderForTemplate(_templateType: EmailTemplateType): { from: string; replyTo: string } {
-  return { from: 'Youthnic <support@youthnic.com>', replyTo: 'support@youthnic.com' };
+  return { from: 'Youthnic <contact@youthnic.com>', replyTo: 'contact@youthnic.com' };
 }
 
 export const resendService = new ResendService();

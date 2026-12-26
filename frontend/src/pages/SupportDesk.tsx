@@ -38,7 +38,7 @@ export function SupportDesk() {
   // Reply Composer State
   const [replyText, setReplyText] = useState('')
   const [replySubject, setReplySubject] = useState('')
-  const senderEmail = 'support@youthnic.com'
+  const senderEmail = 'contact@youthnic.com'
   const [learnPatternToggle, setLearnPatternToggle] = useState(true)
   const [markResolvedToggle, setMarkResolvedToggle] = useState(false)
 
@@ -242,7 +242,7 @@ export function SupportDesk() {
         <PageIntro
           eyebrow="Support Desk · AI-Powered Triage"
           title="Customer Inbound & Returns Mail Hub"
-          description="Automated triage using Muse Spark 1.3 Contributor model, order urgency flagging, zero-token resolution patterns, and official dispatch from support@youthnic.com."
+          description="Automated triage using Muse Spark 1.3 Contributor model, order urgency flagging, zero-token resolution patterns, and official dispatch from contact@youthnic.com."
         />
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -265,9 +265,9 @@ export function SupportDesk() {
           </span>
 
           {/* Resend Diagnostic */}
-          <span className="tone-chip tone-chip--info" title="Sender: Youthnic <support@youthnic.com>">
+          <span className="tone-chip tone-chip--info" title="Sender: Youthnic <contact@youthnic.com>">
             <span className="status-dot" />
-            <span>Resend: support@youthnic.com</span>
+            <span>Resend: contact@youthnic.com</span>
           </span>
 
           {/* Meta Model API Diagnostic */}
@@ -578,7 +578,7 @@ export function SupportDesk() {
                   Customer Message: "{activeTicket.subject}"
                 </span>
                 <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                  Sent to: <code>support@youthnic.com</code>
+                  Sent to: <code>contact@youthnic.com</code>
                 </span>
               </div>
               <div style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '14px', fontSize: '13px', lineHeight: '1.6', color: 'var(--ink)', whiteSpace: 'pre-wrap' }}>
@@ -736,7 +736,7 @@ export function SupportDesk() {
               </Panel>
             )}
 
-            {/* 4. Official Reply Composer (support@youthnic.com) */}
+            {/* 4. Official Reply Composer (contact@youthnic.com) */}
             <Panel style={{ padding: '16px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                 <div>
@@ -744,7 +744,7 @@ export function SupportDesk() {
                     Official Reply Composer
                   </h4>
                   <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                    Sender configured as: <strong style={{ color: 'var(--tone-info-fg)' }}>Youthnic &lt;support@youthnic.com&gt;</strong>
+                    Sender configured as: <strong style={{ color: 'var(--tone-info-fg)' }}>Youthnic &lt;contact@youthnic.com&gt;</strong>
                   </span>
                 </div>
 
@@ -958,7 +958,7 @@ export function SupportDesk() {
                   subject: simSubject,
                   bodyText: simBody,
                   orderNumber: simOrderNumber || undefined,
-                  toEmail: 'support@youthnic.com',
+                  toEmail: 'contact@youthnic.com',
                 })
               }}
               style={{ display: 'grid', gap: '12px' }}
@@ -996,7 +996,7 @@ export function SupportDesk() {
                   <label className="field-label">Destination Inbox</label>
                   <input
                     disabled
-                    value="support@youthnic.com"
+                    value="contact@youthnic.com"
                     style={{ background: 'var(--canvas)' }}
                   />
                 </div>

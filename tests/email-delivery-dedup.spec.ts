@@ -21,8 +21,8 @@ vi.mock('../src/config', () => ({
     appBaseUrl: 'https://oms.youthnic.com',
     resend: {
       apiKey: 'test-key',
-      fromEmail: 'Youthnic <support@youthnic.com>',
-      replyToEmail: 'support@youthnic.com',
+      fromEmail: 'Youthnic <contact@youthnic.com>',
+      replyToEmail: 'contact@youthnic.com',
       apiUrl: 'https://api.resend.com',
     },
     brand: {
@@ -57,7 +57,7 @@ describe('Resend customer email idempotency', () => {
     expect(axiosPost).not.toHaveBeenCalled();
   });
 
-  it('sets outbound sender and reply address to support@youthnic.com', async () => {
+  it('sets outbound sender and reply address to contact@youthnic.com', async () => {
     emailLogStub.findDeliveredNotification.mockResolvedValue(null);
     emailLogStub.createLog.mockResolvedValue({ id: 45 });
     emailLogStub.updateStatus.mockResolvedValue({ id: 45, resendId: 'res_45' });
@@ -73,8 +73,8 @@ describe('Resend customer email idempotency', () => {
     expect(axiosPost).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
-        from: 'Youthnic <support@youthnic.com>',
-        reply_to: 'support@youthnic.com',
+        from: 'Youthnic <contact@youthnic.com>',
+        reply_to: 'contact@youthnic.com',
         text: expect.stringContaining('#1002'),
       }),
       expect.any(Object)

@@ -33,84 +33,84 @@ const TEMPLATE_PREVIEWS: Record<
     icon: 'clock',
     description: 'Notifies customer of route delay, current hub location & revised ETA',
     color: '#d97706',
-    sender: 'delivery@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   RETURN_INITIATED: {
     label: 'Return Pickup Scheduled',
     icon: 'refresh',
-    description: 'Official reverse pickup confirmation with Delhivery AWB & guidelines',
+    description: 'Official reverse pickup confirmation with item photo, AWB & handover checklist',
     color: '#7c3aed',
-    sender: 'return@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   RETURN_REFUND: {
     label: 'Refund Processed Receipt',
     icon: 'check',
-    description: 'Settlement receipt with Refund ID, gateway rail, and credit timeline',
+    description: 'Settlement receipt with Refund ID, RRN/ARN, item photo & credit timeline',
     color: '#059669',
-    sender: 'refund@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   SUPPORT_REPLY: {
     label: 'Customer Support Reply',
     icon: 'message',
     description: 'Official customer care reply with ticket context & tracking quick-link',
     color: '#2563eb',
-    sender: 'contact@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   RETURN_RECEIVED: {
     label: 'Return Item Received',
     icon: 'package',
     description: 'Surat hub arrival notice and quality inspection check-in update',
     color: '#0d9488',
-    sender: 'return@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   DISPATCH_DELAY: {
     label: 'Dispatch SLA Delay',
     icon: 'package',
     description: 'Explains quality check / packaging delay at Surat hub before dispatch',
     color: '#7c3aed',
-    sender: 'delivery@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   IN_TRANSIT: {
     label: 'In-Transit Regular Update',
     icon: 'truck',
     description: 'Active courier tracking update with latest transit hub location',
     color: '#2563eb',
-    sender: 'delivery@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   OUT_FOR_DELIVERY: {
     label: 'Out for Delivery Today',
     icon: 'check',
-    description: 'Arriving today alert with prominent COD cash readiness reminder',
+    description: 'Arriving today alert with prominent pay-on-delivery reminder',
     color: '#059669',
-    sender: 'delivery@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   NDR_ALERT: {
     label: 'NDR Reschedule Needed',
     icon: 'alert',
-    description: 'Urgent address/time confirmation to avoid RTO after failed attempt',
+    description: 'Address/time confirmation to avoid RTO after failed delivery attempt',
     color: '#dc2626',
-    sender: 'delivery@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   DELIVERED: {
     label: 'Delivered & Exchange',
     icon: 'gift',
-    description: 'Delivery confirmation with 7-day hassle-free WhatsApp size exchange',
+    description: 'Delivery confirmation with 7-day WhatsApp size exchange',
     color: '#059669',
-    sender: 'orders@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   ORDER_CONFIRMED: {
     label: 'Order Confirmed',
     icon: 'file',
-    description: 'Itemized invoice receipt and estimated dispatch window',
+    description: 'Itemized order confirmation with product photos and dispatch details',
     color: '#475569',
-    sender: 'orders@youthnic.com',
+    sender: 'support@youthnic.com',
   },
   CUSTOM: {
     label: 'Custom Announcement',
     icon: 'message',
-    description: 'Custom message body with Youthnic brand banner and button CTA',
+    description: 'Custom message body with Youthnic brand header and button CTA',
     color: '#334155',
-    sender: 'contact@youthnic.com',
+    sender: 'support@youthnic.com',
   },
 }
 
@@ -194,7 +194,7 @@ export function Communications() {
     onSuccess: (data: { successfulCount: number }) => {
       toast.toast(
         'success',
-        `In-transit delay notice sent to ${data.successfulCount} customer(s) from delivery@youthnic.com!`
+        `In-transit delay notice sent to ${data.successfulCount} customer(s) from support@youthnic.com!`
       )
       queryClient.invalidateQueries({ queryKey: ['delayed-in-transit-shipments'] })
       queryClient.invalidateQueries({ queryKey: ['email-logs'] })
@@ -531,7 +531,7 @@ export function Communications() {
               </span>
             </div>
             <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--muted)' }}>
-              Packages exceeding expected delivery date or experiencing prolonged regional routing. Dispatches official delay notice from <strong>delivery@youthnic.com</strong>.
+              Packages exceeding expected delivery date or experiencing prolonged regional routing. Dispatches official delay notice from <strong>support@youthnic.com</strong>.
             </p>
           </div>
 
@@ -651,7 +651,7 @@ export function Communications() {
                     <td>
                       {shipment.alreadyNotified ? (
                         <span style={{ background: 'var(--tone-success-bg)', color: 'var(--tone-success-fg)', border: '1px solid var(--tone-success-border)', padding: '3px 8px', borderRadius: '4px', fontSize: '12px', fontWeight: 700 }}>
-                          ✓ Notified (delivery@youthnic.com)
+                          ✓ Notified (support@youthnic.com)
                         </span>
                       ) : (
                         <span style={{ background: 'var(--tone-danger-bg)', color: 'var(--tone-danger-fg)', border: '1px solid var(--tone-danger-border)', padding: '3px 8px', borderRadius: '4px', fontSize: '12px', fontWeight: 700 }}>
@@ -1244,7 +1244,7 @@ function getSampleHtmlForPreview(type: EmailTemplateType): string {
         <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Ethnic Elegance · Surat Fulfillment Center</div>
       </div>
       <span style="font-size: 10.5px; font-weight: 700; padding: 4px 10px; border-radius: 20px; background: #f1f5f9; color: #475569; text-transform: uppercase;">
-        ${TEMPLATE_PREVIEWS[type]?.sender || 'contact@youthnic.com'}
+        ${TEMPLATE_PREVIEWS[type]?.sender || 'support@youthnic.com'}
       </span>
     </div>
     <div class="content">
@@ -1260,7 +1260,7 @@ function getSampleHtmlForPreview(type: EmailTemplateType): string {
         <div class="status-card">
           <div><strong>Return Waybill:</strong> ${data.waybillNumber}</div>
           <div style="margin-top: 4px;"><strong>Courier:</strong> Delhivery Surface Reverse</div>
-          <div style="margin-top: 4px;"><strong>Refund Note:</strong> Disbursed immediately once inspected via refund@youthnic.com.</div>
+          <div style="margin-top: 4px;"><strong>Refund Note:</strong> Disbursed once inspected via support@youthnic.com.</div>
         </div>
         <div style="text-align: center;"><a href="#" class="btn btn-purple">Track Return Progress →</a></div>
       `
@@ -1285,13 +1285,13 @@ function getSampleHtmlForPreview(type: EmailTemplateType): string {
           ? `
         <div class="alert-blue">
           <strong>💬 Official Response from Youthnic Support Desk</strong><br>
-          <span style="font-size: 12px;">From: contact@youthnic.com · Regarding order ${data.orderName}</span>
+          <span style="font-size: 12px;">From: support@youthnic.com · Regarding order ${data.orderName}</span>
         </div>
         <p>Dear ${data.customerName},</p>
         <div style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 16px; margin: 16px 0; font-size: 13.5px; line-height: 1.6;">
           ${data.customMessage}
         </div>
-        <p style="font-size: 12px; color: #64748b;">Simply reply directly to this email at contact@youthnic.com or reach WhatsApp +91 79849 84563.</p>
+        <p style="font-size: 12px; color: #64748b;">Simply reply directly to this email at support@youthnic.com or reach WhatsApp +91 79849 84563.</p>
       `
           : `
         <div class="alert-amber">
@@ -1309,9 +1309,9 @@ function getSampleHtmlForPreview(type: EmailTemplateType): string {
       `
       }
     </div>
-    <div class="footer">
-      Youthnic Surat Fulfillment Center: 7004, Hi-tech Textile Centre, Anjana Farm, Surat, Gujarat 395002<br>
-      Returns: return@youthnic.com · Refunds: refund@youthnic.com · Inquiries: contact@youthnic.com
+    <div class="footer" style="text-align: center;">
+      Surat, Gujarat · V B Export<br>
+      Facebook · Instagram · Pinterest · WhatsApp · support@youthnic.com
     </div>
   </div>
 </body>

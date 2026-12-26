@@ -87,7 +87,7 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
       },
       resend: {
         ...resendStatus,
-        senderDefault: 'delivery@youthnic.com',
+        senderDefault: 'support@youthnic.com',
       },
       metaLlm: {
         ...metaLlmStatus,
@@ -185,7 +185,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
 // POST /api/support/inbound — Ingest customer email, analyze with Muse Spark 1.3, flag order, sync to Firebase RTDB
 const handle_post_support_inbound = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { fromEmail, fromName, subject, bodyText, toEmail = 'contact@youthnic.com', orderNumber } = req.body;
+    const { fromEmail, fromName, subject, bodyText, toEmail = 'support@youthnic.com', orderNumber } = req.body;
     if (!fromEmail || !subject || !bodyText) {
       res.status(400).json({ success: false, error: 'fromEmail, subject, and bodyText are required.' });
       return;
@@ -319,11 +319,11 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
   }
 };
 
-// POST /api/support/emails/:id/reply — Send response from Youthnic Support <support@youthnic.com> (or returns@youthnic.com)
+// POST /api/support/emails/:id/reply — Send response from Youthnic <support@youthnic.com>
 const handle_post_support_emails_id_reply = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id, 10);
-    const { replyText, customSubject, fromEmail, resolved = false, learnPattern = false, patternKey } = req.body;
+    const { replyText, customSubject, resolved = false, learnPattern = false, patternKey } = req.body;
 
     if (!replyText) {
       res.status(400).json({ success: false, error: 'Reply text is required.' });
@@ -340,15 +340,9 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       return;
     }
 
-    // Determine sender address: default to Youthnic Support <support@youthnic.com>,
-    // or Youthnic Returns <returns@youthnic.com> if return category or requested
-    const isReturnTicket = ticket.category === 'RETURN' || ticket.subject?.toLowerCase().includes('return') || fromEmail?.includes('returns@youthnic.com');
-    const effectiveSender = fromEmail
-      ? fromEmail
-      : isReturnTicket
-      ? 'Youthnic Returns <returns@youthnic.com>'
-      : 'Youthnic Support <support@youthnic.com>';
-    const effectiveReplyTo = isReturnTicket ? 'returns@youthnic.com' : 'support@youthnic.com';
+    // All customer replies send from unified Youthnic <support@youthnic.com>.
+    const effectiveSender = 'Youthnic <support@youthnic.com>';
+    const effectiveReplyTo = 'support@youthnic.com';
 
     // 1. Dispatch email via Resend
     const subject = customSubject || `Re: ${ticket.subject}`;

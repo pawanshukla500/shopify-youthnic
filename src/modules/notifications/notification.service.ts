@@ -287,10 +287,77 @@ class NotificationEngine {
   }
 
   /**
-   * Return initiated — sent when a return request is created.
-   * Dispatches WhatsApp return notice + Email return notice.
+   * Resolve items (including product imageUrl) for return/exchange emails.
+   * Falls back to DB lookup when callers pass a return/order without included items.
    */
-  async notifyReturnInitiated(order: Order, returnRecord: Return): Promise<void> {
+  private async resolveReturnEmailItems(
+    order: Order & { items?: any[] },
+    returnRecord?: (Return & { items?: any[] }) | null
+  ): Promise<EmailTemplateData['items']> {
+    if (Array.isArray(returnRecord?.items) && returnRecord.items.length > 0) {
+      return returnRecord.items.map((ri: any) => ({
+        title: ri.orderItem?.title || 'Returned Item',
+        variantTitle: ri.orderItem?.variantTitle || null,
+        quantity: ri.quantity || 1,
+        price: ri.orderItem?.price || 0,
+        imageUrl: ri.orderItem?.imageUrl || null,
+      }));
+    }
+    if (returnRecord?.id && typeof (prisma as any)?.returnItem?.findMany === 'function') {
+      try {
+        const dbReturnItems = await prisma.returnItem.findMany({
+          where: { returnId: returnRecord.id },
+          include: { orderItem: true },
+        });
+        if (dbReturnItems.length > 0) {
+          return dbReturnItems.map((ri: any) => ({
+            title: ri.orderItem?.title || 'Returned Item',
+            variantTitle: ri.orderItem?.variantTitle || null,
+            quantity: ri.quantity || 1,
+            price: ri.orderItem?.price || 0,
+            imageUrl: ri.orderItem?.imageUrl || null,
+          }));
+        }
+      } catch {
+        // Non-fatal fallback below
+      }
+    }
+    if (Array.isArray(order.items) && order.items.length > 0) {
+      return order.items.map((i: any) => ({
+        title: i.title,
+        variantTitle: i.variantTitle || null,
+        quantity: i.quantity || 1,
+        price: i.price || 0,
+        imageUrl: i.imageUrl || null,
+      }));
+    }
+    if (order.id && typeof (prisma as any)?.orderItem?.findMany === 'function') {
+      try {
+        const dbItems = await prisma.orderItem.findMany({ where: { orderId: order.id } });
+        if (dbItems.length > 0) {
+          return dbItems.map((i: any) => ({
+            title: i.title,
+            variantTitle: i.variantTitle || null,
+            quantity: i.quantity,
+            price: i.price,
+            imageUrl: i.imageUrl || null,
+          }));
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Return initiated — sent when a return or exchange request is created.
+   * Dispatches WhatsApp return notice + Email return notice with product images.
+   */
+  async notifyReturnInitiated(
+    order: Order & { items?: any[] },
+    returnRecord: Return & { items?: any[] }
+  ): Promise<void> {
     const isVel = isVelocityCourier(returnRecord.carrier, null, returnRecord.returnWaybillNumber);
     const courierLabel = isVel ? 'Velocity Reverse' : (returnRecord.carrier || 'Delhivery Surface Reverse');
     try {
@@ -302,10 +369,16 @@ class NotificationEngine {
     } catch (err) {
       logger.warn('KwikEngage send failed for RETURN_INITIATED', { err });
     }
+    const items = await this.resolveReturnEmailItems(order, returnRecord);
     await this.sendLifecycleEmail(order, 'RETURN_INITIATED', {
       waybillNumber: returnRecord.returnWaybillNumber || undefined,
       returnReason: returnRecord.returnReason,
       courier: courierLabel,
+      isExchange: Boolean((returnRecord as any).isExchange),
+      exchangeTitle: (returnRecord as any).exchangeTitle || undefined,
+      exchangeSku: (returnRecord as any).exchangeSku || undefined,
+      items,
+      totalAmount: returnRecord.refundAmount ?? order.totalAmount,
     });
   }
 
@@ -337,7 +410,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text), waybillNumber: returnRecord.returnWaybillNumber || undefined, ...(link ? { actionUrl: link } : {}) },
-      { replyTo: 'returns@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
+      { replyTo: 'support@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -360,7 +433,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text), actionUrl: link },
-      { replyTo: 'refunds@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
+      { replyTo: 'support@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -396,7 +469,7 @@ class NotificationEngine {
       order,
       'CUSTOM',
       { customMessage: escapeEmailHtml(text) },
-      { replyTo: 'returns@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
+      { replyTo: 'support@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
     );
   }
 
@@ -404,13 +477,14 @@ class NotificationEngine {
    * Return received at warehouse — sent when returned goods are scanned.
    * Dispatches WhatsApp return received notice + Email return received notice.
    */
-  async notifyReturnReceived(order: Order): Promise<void> {
+  async notifyReturnReceived(order: Order & { items?: any[] }): Promise<void> {
     try {
       await kwikengageService.sendCriticalTrigger('RETURN_RECEIVED', order);
     } catch (err) {
       logger.warn('KwikEngage send failed for RETURN_RECEIVED', { err });
     }
-    await this.sendLifecycleEmail(order, 'RETURN_RECEIVED');
+    const items = await this.resolveReturnEmailItems(order, null);
+    await this.sendLifecycleEmail(order, 'RETURN_RECEIVED', { items });
   }
 
   /**
@@ -556,8 +630,8 @@ class NotificationEngine {
         items: emailItems,
       },
       {
-        fromEmail: 'Youthnic Refunds <refunds@youthnic.com>',
-        replyTo: 'refunds@youthnic.com',
+        fromEmail: 'Youthnic <support@youthnic.com>',
+        replyTo: 'support@youthnic.com',
         force: options.forceEmail,
       }
     );
@@ -578,7 +652,7 @@ class NotificationEngine {
           title: `Refund Processed: ₹${refundAmount.toFixed(2)} for Order ${order.shopifyOrderName}`,
           description: `Source: ${customerSource}${refSuffix}.`,
           timestamp: new Date().toISOString(),
-          sender: 'Youthnic Refunds <refunds@youthnic.com>',
+          sender: 'Youthnic <support@youthnic.com>',
           recipient: order.customerEmail,
           orderId: order.id,
           shopifyOrderName: order.shopifyOrderName,
@@ -678,8 +752,8 @@ class NotificationEngine {
         items: emailItems,
       },
       {
-        fromEmail: 'Youthnic Refunds <refunds@youthnic.com>',
-        replyTo: 'refunds@youthnic.com',
+        fromEmail: 'Youthnic <support@youthnic.com>',
+        replyTo: 'support@youthnic.com',
       }
     );
 
@@ -709,7 +783,7 @@ class NotificationEngine {
           title: `Refund Credited (${refLabel}) · Order ${order.shopifyOrderName}`,
           description: `₹${amount.toFixed(2)} credited to ${customerSource}. ${refLabel}.`,
           timestamp: new Date().toISOString(),
-          sender: 'Youthnic Refunds <refunds@youthnic.com>',
+          sender: 'Youthnic <support@youthnic.com>',
           recipient: to,
           orderId: order.id,
           shopifyOrderName: order.shopifyOrderName,

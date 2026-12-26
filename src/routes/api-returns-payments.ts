@@ -192,7 +192,7 @@ const handle_post_orders_id_returns = async (req: AuthenticatedRequest, res: Res
           title: `Return Pickup Scheduled: Order ${order.shopifyOrderName}`,
           description: `Reverse pickup waybill ${result.returnWaybill} scheduled via ${resolvedCarrier}.`,
           timestamp: new Date().toISOString(),
-          sender: 'Youthnic Returns <returns@youthnic.com>',
+          sender: 'Youthnic <support@youthnic.com>',
           recipient: order.customerEmail,
           orderId: order.id,
           shopifyOrderName: order.shopifyOrderName,
@@ -253,7 +253,7 @@ const handle_post_orders_id_refund = async (req: AuthenticatedRequest, res: Resp
  *   1. Marks the return as received
  *   2. Runs QC
  *   3. Auto-processes refund on Shopify if QC passes (no issue)
- *   4. Automatically notifies consumer from refunds@youthnic.com with Refund ID, RRN, ARN & Source
+ *   4. Automatically notifies consumer from support@youthnic.com with Refund ID, RRN, ARN & Source
  *
  * Body: { waybillNumber, qcStatus: 'APPROVED'|'REJECTED'|'PARTIAL', qcRemark? }
  */
@@ -281,7 +281,7 @@ const handle_post_returns_scan = async (req: AuthenticatedRequest, res: Response
       message: result.message || (result.refundProcessed
         ? result.moneyMoved === false
           ? 'Return received and QC passed. Shopify recorded the refund, but this order has no online payment (COD): pay the customer by UPI/bank transfer.'
-          : 'Return received, QC passed (no issue), refund processed and details emailed to consumer from refunds@youthnic.com'
+          : 'Return received, QC passed (no issue), refund processed and details emailed to consumer from support@youthnic.com'
         : result.alreadyRefunded
           ? 'Return received and QC recorded. This return was already refunded, so no second refund was issued.'
           : result.refundError

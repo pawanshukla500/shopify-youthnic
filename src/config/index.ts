@@ -281,17 +281,11 @@ export const config = {
     packHoldEmails: optional('ACCOUNTS_PACK_HOLD_EMAILS', 'returnorders@vbexports.co.in'),
   },
 
-  // Resend Email API
+  // Resend Email API — all outbound emails send from Youthnic <support@youthnic.com>.
   resend: {
     apiKey: optional('RESEND_API_KEY', ''),
-    // Display name uses uppercase "Youthnic" for branding; the email address
-    // itself is lowercase (RFC-compliant) and routed by SendGrid/Resend/Postmark
-    // to delivery@youthnic.com mailbox. Override via RESEND_FROM_EMAIL in .env
-    // once the youthnic.com domain is verified in Resend.
-    fromEmail: optional('RESEND_FROM_EMAIL', 'Youthnic <delivery@youthnic.com>'),
-    // Every outbound Resend email directs customer replies to the monitored
-    // Google Workspace support inbox, irrespective of its sender desk.
-    replyToEmail: optional('RESEND_REPLY_TO_EMAIL', 'contact@youthnic.com'),
+    fromEmail: optional('RESEND_FROM_EMAIL', 'Youthnic <support@youthnic.com>'),
+    replyToEmail: optional('RESEND_REPLY_TO_EMAIL', 'support@youthnic.com'),
     apiUrl: optional('RESEND_API_URL', 'https://api.resend.com'),
   },
 

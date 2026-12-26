@@ -18,6 +18,7 @@ import {
   renderRefundRrnUpdateEmail,
   renderSupportReplyEmail,
   renderCustomEmail,
+  htmlToPlainText,
   EmailTemplateData,
 } from './email-templates';
 
@@ -312,17 +313,10 @@ class ResendService {
       };
     }
 
-    // Sender must match the lowercase desk printed on the template badge.
-    // Resend verifies the youthnic.com domain, so these local-parts deliver.
+    // All customer emails send from Youthnic <support@youthnic.com>.
     const sender = senderForTemplate(templateType);
-    let effectiveFrom = options.fromEmail || sender.from;
-    let defaultReplyTo: string | undefined = options.fromEmail ? undefined : sender.replyTo;
-
-    // Customer replies must reach the monitored Google Workspace mailbox,
-    // even when a delivery, returns, or refunds desk sent the original email.
-    // This keeps every conversation in contact@youthnic.com rather than
-    // relying on separate receiving mailboxes for each sender identity.
-    const effectiveReplyTo = config.resend.replyToEmail || replyTo || defaultReplyTo;
+    const effectiveFrom = sender.from;
+    const effectiveReplyTo = config.resend.replyToEmail || replyTo || sender.replyTo;
 
     try {
       const payload: any = {
@@ -330,6 +324,7 @@ class ResendService {
         to: [to],
         subject: finalSubject,
         html: renderedWithTracking.html,
+        text: htmlToPlainText(renderedWithTracking.html),
         tags: [
           { name: 'order_name', value: (data.orderName || 'general').replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 50) },
           { name: 'template', value: templateType.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 50) },
@@ -506,30 +501,10 @@ class ResendService {
 }
 
 /**
- * Official Youthnic desk addresses. The From header and the badge in the
- * HTML template must name the same mailbox.
+ * All outbound transactional emails send from the unified Youthnic support identity.
  */
-export function senderForTemplate(templateType: EmailTemplateType): { from: string; replyTo: string } {
-  switch (templateType) {
-    case 'RETURN_INITIATED':
-    case 'RETURN_RECEIVED':
-      return { from: 'Youthnic Returns <returns@youthnic.com>', replyTo: 'returns@youthnic.com' };
-    case 'RETURN_REFUND':
-    case 'REFUND_RRN_UPDATE':
-      return { from: 'Youthnic Refunds <refunds@youthnic.com>', replyTo: 'refunds@youthnic.com' };
-    case 'SUPPORT_REPLY':
-    case 'ORDER_CONFIRMED':
-      return { from: 'Youthnic Support <support@youthnic.com>', replyTo: 'support@youthnic.com' };
-    case 'TRANSIT_DELAY':
-    case 'DISPATCH_DELAY':
-    case 'IN_TRANSIT':
-    case 'OUT_FOR_DELIVERY':
-    case 'NDR_ALERT':
-    case 'DELIVERED':
-    case 'CUSTOM':
-    default:
-      return { from: 'Youthnic Logistics <delivery@youthnic.com>', replyTo: 'delivery@youthnic.com' };
-  }
+export function senderForTemplate(_templateType: EmailTemplateType): { from: string; replyTo: string } {
+  return { from: 'Youthnic <support@youthnic.com>', replyTo: 'support@youthnic.com' };
 }
 
 export const resendService = new ResendService();

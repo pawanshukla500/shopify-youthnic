@@ -38,7 +38,7 @@ export function SupportDesk() {
   // Reply Composer State
   const [replyText, setReplyText] = useState('')
   const [replySubject, setReplySubject] = useState('')
-  const [senderEmail, setSenderEmail] = useState<'contact@youthnic.com' | 'return@youthnic.com'>('contact@youthnic.com')
+  const senderEmail = 'support@youthnic.com'
   const [learnPatternToggle, setLearnPatternToggle] = useState(true)
   const [markResolvedToggle, setMarkResolvedToggle] = useState(false)
 
@@ -139,11 +139,6 @@ export function SupportDesk() {
       }
       setReplySubject(`Re: ${activeTicket.subject}`)
       setReplyText(activeTicket.replyText || activeTicket.suggestedReply || '')
-      if (activeTicket.category === 'RETURN_REQUEST' || activeTicket.category === 'EXCHANGE_REQUEST') {
-        setSenderEmail('return@youthnic.com')
-      } else {
-        setSenderEmail('contact@youthnic.com')
-      }
     }
   }, [activeTicket?.id])
 
@@ -157,8 +152,8 @@ export function SupportDesk() {
         resolved: variables.resolved,
         learnPattern: variables.learnPattern,
       }),
-    onSuccess: (data, variables) => {
-      toast.toast('success', `Reply dispatched from ${variables.fromEmail || 'contact@youthnic.com'} to ${data.ticket.fromEmail}!`)
+    onSuccess: (data) => {
+      toast.toast('success', `Reply dispatched from Youthnic <${senderEmail}> to ${data.ticket.fromEmail}!`)
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
       queryClient.invalidateQueries({ queryKey: ['customer-history'] })
@@ -247,7 +242,7 @@ export function SupportDesk() {
         <PageIntro
           eyebrow="Support Desk · AI-Powered Triage"
           title="Customer Inbound & Returns Mail Hub"
-          description="Automated triage using Muse Spark 1.3 Contributor model, order urgency flagging, zero-token resolution patterns, and official dispatch from return@youthnic.com."
+          description="Automated triage using Muse Spark 1.3 Contributor model, order urgency flagging, zero-token resolution patterns, and official dispatch from support@youthnic.com."
         />
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -270,9 +265,9 @@ export function SupportDesk() {
           </span>
 
           {/* Resend Diagnostic */}
-          <span className="tone-chip tone-chip--info" title="Sender: return@youthnic.com">
+          <span className="tone-chip tone-chip--info" title="Sender: Youthnic <support@youthnic.com>">
             <span className="status-dot" />
-            <span>Resend: return@youthnic.com</span>
+            <span>Resend: support@youthnic.com</span>
           </span>
 
           {/* Meta Model API Diagnostic */}
@@ -583,7 +578,7 @@ export function SupportDesk() {
                   Customer Message: "{activeTicket.subject}"
                 </span>
                 <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                  Sent to: <code>return@youthnic.com</code>
+                  Sent to: <code>support@youthnic.com</code>
                 </span>
               </div>
               <div style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border-strong)', borderRadius: '8px', padding: '14px', fontSize: '13px', lineHeight: '1.6', color: 'var(--ink)', whiteSpace: 'pre-wrap' }}>
@@ -741,7 +736,7 @@ export function SupportDesk() {
               </Panel>
             )}
 
-            {/* 4. Official Reply Composer (return@youthnic.com) */}
+            {/* 4. Official Reply Composer (support@youthnic.com) */}
             <Panel style={{ padding: '16px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                 <div>
@@ -749,7 +744,7 @@ export function SupportDesk() {
                     Official Reply Composer
                   </h4>
                   <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                    Sender configured as: <strong style={{ color: 'var(--tone-purple-fg)' }}>Youthnic &lt;return@youthnic.com&gt;</strong>
+                    Sender configured as: <strong style={{ color: 'var(--tone-info-fg)' }}>Youthnic &lt;support@youthnic.com&gt;</strong>
                   </span>
                 </div>
 
@@ -764,31 +759,14 @@ export function SupportDesk() {
               </div>
 
               <div style={{ display: 'grid', gap: '12px' }}>
-                {/* Official Sender Selection */}
+                {/* Unified Official Sender */}
                 <div style={{ background: 'var(--canvas)', border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                   <span style={{ fontSize: '12px', color: 'var(--muted)', fontWeight: 750 }}>
                     Dispatch Channel:
                   </span>
-                  <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', fontWeight: senderEmail === 'contact@youthnic.com' ? 700 : 500, color: senderEmail === 'contact@youthnic.com' ? 'var(--tone-info-fg)' : 'var(--muted)' }}>
-                      <input
-                        type="radio"
-                        name="senderChoice"
-                        checked={senderEmail === 'contact@youthnic.com'}
-                        onChange={() => setSenderEmail('contact@youthnic.com')}
-                      />
-                      <span>Youthnic Support &lt;contact@youthnic.com&gt;</span>
-                    </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', fontWeight: senderEmail === 'return@youthnic.com' ? 700 : 500, color: senderEmail === 'return@youthnic.com' ? 'var(--tone-purple-fg)' : 'var(--muted)' }}>
-                      <input
-                        type="radio"
-                        name="senderChoice"
-                        checked={senderEmail === 'return@youthnic.com'}
-                        onChange={() => setSenderEmail('return@youthnic.com')}
-                      />
-                      <span>Youthnic Returns &lt;return@youthnic.com&gt;</span>
-                    </label>
-                  </div>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--tone-info-fg)' }}>
+                    Youthnic &lt;{senderEmail}&gt;
+                  </span>
                 </div>
 
                 <div className="form-field">
@@ -833,7 +811,7 @@ export function SupportDesk() {
                   <button
                     type="button"
                     className="button button-primary"
-                    style={{ background: senderEmail === 'return@youthnic.com' ? '#7c3aed' : '#2563eb', borderColor: senderEmail === 'return@youthnic.com' ? '#6d28d9' : '#1d4ed8' }}
+                    style={{ background: '#06162f', borderColor: '#06162f' }}
                     disabled={replyMutation.isPending || !replyText.trim()}
                     onClick={() =>
                       replyMutation.mutate({
@@ -980,7 +958,7 @@ export function SupportDesk() {
                   subject: simSubject,
                   bodyText: simBody,
                   orderNumber: simOrderNumber || undefined,
-                  toEmail: 'return@youthnic.com',
+                  toEmail: 'support@youthnic.com',
                 })
               }}
               style={{ display: 'grid', gap: '12px' }}
@@ -1018,7 +996,7 @@ export function SupportDesk() {
                   <label className="field-label">Destination Inbox</label>
                   <input
                     disabled
-                    value="return@youthnic.com"
+                    value="support@youthnic.com"
                     style={{ background: 'var(--canvas)' }}
                   />
                 </div>

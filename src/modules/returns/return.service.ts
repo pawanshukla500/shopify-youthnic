@@ -385,6 +385,7 @@ class ReturnService {
           ],
         },
       },
+      include: { items: { include: { orderItem: true } } },
     });
 
     // Update order status to EXCHANGE_REQUESTED
@@ -1012,6 +1013,7 @@ class ReturnService {
           })),
         },
       },
+      include: { items: { include: { orderItem: true } } },
     });
 
     // Update order status

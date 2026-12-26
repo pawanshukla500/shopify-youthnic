@@ -1,22 +1,22 @@
 /**
- * 21st.dev Inspired Logistics & Brand Email Templates for Youthnic
- * High-polish, mobile-responsive HTML templates compatible with all major email clients.
- * Official Youthnic Black Logo hosted on Firebase Storage (see config.brand.logoUrl).
+ * Youthnic Transactional Email Design System
+ * Built following email-template-builder standards:
+ * - 600px table-based layout (Outlook Windows / Gmail / Apple Mail compatible)
+ * - 100% inline styles + mobile breakpoint + prefers-color-scheme: dark support
+ * - Hidden preheader, explicit img width/height & alt text, zero flex/grid/vars
+ * - Plain-text companion generator for stronger deliverability
+ * - Verified Youthnic storefront palette (#06162f navy, #ede700 accent) & socials
  */
 
 import { config } from '../../config';
 import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
 
-function resolveTrackingLink(data: any): { url: string; courierName: string; isVelocity: boolean } {
-  const d: Partial<EmailTemplateData> = (data && typeof data === 'object') ? data : {};
-  const isVel = isVelocityCourier(d.courier, d.trackingUrl, d.waybillNumber);
-  const fallbackUrl = getTrackingUrl(d.courier, d.waybillNumber, d.trackingUrl) ||
-    (isVel && d.waybillNumber
-      ? `https://www.velocityshipping.in/track/${encodeURIComponent(d.waybillNumber)}`
-      : `https://www.delhivery.com/track/package/${encodeURIComponent(d.waybillNumber || '')}`);
-  const url = d.trackingUrl || fallbackUrl;
-  const courierName = isVel ? 'Velocity' : (d.courier || 'Delhivery');
-  return { url, courierName, isVelocity: isVel };
+export interface EmailTemplateItem {
+  title: string;
+  variantTitle?: string | null;
+  quantity: number;
+  price: number;
+  imageUrl?: string | null;
 }
 
 export interface EmailTemplateData {
@@ -31,20 +31,17 @@ export interface EmailTemplateData {
   originalEstimatedDelivery?: string;
   daysInTransit?: number;
   trackingUrl?: string;
-  items?: Array<{
-    title: string;
-    variantTitle?: string | null;
-    quantity: number;
-    price: number;
-    imageUrl?: string | null;
-  }>;
+  items?: EmailTemplateItem[];
   totalAmount?: number;
   paymentMethod?: string;
   customerAddress?: string;
   customMessage?: string;
   customHtml?: string;
   actionUrl?: string;
-  // Specific return & refund fields
+  // Specific return, exchange & refund fields
+  isExchange?: boolean;
+  exchangeTitle?: string;
+  exchangeSku?: string;
   refundId?: string;
   refundRrn?: string;
   refundArn?: string;
@@ -66,6 +63,52 @@ export interface EmailTemplateData {
   badgeText?: string;
 }
 
+// ─── Brand Constants (verified against live youthnic.com) ────────
+const BRAND_NAME = 'Youthnic';
+const BRAND_NAVY = '#06162f';
+const BRAND_YELLOW = '#ede700';
+const SUPPORT_EMAIL = 'support@youthnic.com';
+const SUPPORT_PHONE = '+91 79849 84563';
+const STORE_URL = 'https://youthnic.com';
+
+const YOUTHNIC_LOGO_BLACK_URL = config.brand.logoUrl;
+const DARK_LOGO_FILTER = 'filter: invert(1) hue-rotate(180deg) saturate(0.6) brightness(1.05);';
+
+const ICON_BASE = 'https://storage.googleapis.com/shopify-134b9.firebasestorage.app/public/email-icons';
+export const YOUTHNIC_SOCIALS = [
+  {
+    name: 'Facebook',
+    url: 'https://facebook.com/youthnic.in/',
+    icon: `${ICON_BASE}/facebook.png`,
+    alt: 'Youthnic on Facebook',
+  },
+  {
+    name: 'Instagram',
+    url: 'https://www.instagram.com/youthnic.in',
+    icon: `${ICON_BASE}/instagram.png`,
+    alt: 'Youthnic on Instagram',
+  },
+  {
+    name: 'Pinterest',
+    url: 'https://in.pinterest.com/youthnic/',
+    icon: `${ICON_BASE}/pinterest.png`,
+    alt: 'Youthnic on Pinterest',
+  },
+  {
+    name: 'WhatsApp',
+    url: 'https://wa.me/917984984563',
+    icon: `${ICON_BASE}/whatsapp.png`,
+    alt: 'Chat with Youthnic on WhatsApp',
+  },
+  {
+    name: 'Email',
+    url: `mailto:${SUPPORT_EMAIL}`,
+    icon: `${ICON_BASE}/email.png`,
+    alt: `Email ${SUPPORT_EMAIL}`,
+  },
+] as const;
+
+// ─── Helpers ─────────────────────────────────────────────────────
 export function escapeEmailHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -75,12 +118,31 @@ export function escapeEmailHtml(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+function safeHttpUrl(url: unknown): string | null {
+  const raw = String(url ?? '').trim();
+  if (!/^https?:\/\//i.test(raw)) return null;
+  return escapeEmailHtml(raw);
+}
+
 function formatInrAmount(amount: number): string {
   const n = Number.isFinite(amount) ? amount : 0;
   return n.toLocaleString('en-IN', {
     minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
     maximumFractionDigits: 2,
   });
+}
+
+function resolveTrackingLink(data: any): { url: string; courierName: string; isVelocity: boolean } {
+  const d: Partial<EmailTemplateData> = data && typeof data === 'object' ? data : {};
+  const isVel = isVelocityCourier(d.courier, d.trackingUrl, d.waybillNumber);
+  const fallbackUrl =
+    getTrackingUrl(d.courier, d.waybillNumber, d.trackingUrl) ||
+    (isVel && d.waybillNumber
+      ? `https://www.velocityshipping.in/track/${encodeURIComponent(d.waybillNumber)}`
+      : `https://www.delhivery.com/track/package/${encodeURIComponent(d.waybillNumber || '')}`);
+  const url = d.trackingUrl || fallbackUrl;
+  const courierName = isVel ? 'Velocity' : d.courier || 'Delhivery';
+  return { url, courierName, isVelocity: isVel };
 }
 
 function resolveRefundCreditTimeline(source: string): string {
@@ -95,36 +157,221 @@ function resolveRefundCreditTimeline(source: string): string {
   return 'UPI: Instant to 2 hrs · Cards/NetBanking: 2–5 business days';
 }
 
-const BRAND_NAME = 'Youthnic';
-const BRAND_TAGLINE = config.brand.tagline;
-const SUPPORT_PHONE = '+91 79849 84563';
-const CONTACT_EMAIL = 'support@youthnic.com';
-const RETURN_EMAIL = 'returns@youthnic.com';
-const REFUND_EMAIL = 'refunds@youthnic.com';
-const DELIVERY_EMAIL = 'delivery@youthnic.com';
+function formatDateIst(value?: string): string {
+  const date = value && !Number.isNaN(Date.parse(value)) ? new Date(value) : new Date();
+  return date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
+}
 
-// Public HTTPS URL to the Youthnic wordmark logo hosted on Firebase Storage.
-// Many email clients (Outlook desktop, older Outlook for Mac) silently refuse to
-// render base64 inline images, so the logo MUST live on a public URL.
-const YOUTHNIC_LOGO_BLACK_URL = config.brand.logoUrl;
-// For dark-mode clients (Apple Mail, iOS Mail) we apply CSS filter on the same
-// hosted PNG. This avoids shipping a second PNG asset.
-const DARK_LOGO_FILTER = 'filter: invert(1) hue-rotate(180deg) saturate(0.6) brightness(1.05);';
+/** Generate clean plain-text companion body for multipart deliverability. */
+export function htmlToPlainText(html: string): string {
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const body = bodyMatch ? bodyMatch[1] : html;
+  return body
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<div[^>]*class="preheader"[^>]*>[\s\S]*?<\/div>/gi, '')
+    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+      const cleanLabel = label.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      return cleanLabel && href.startsWith('http') ? `${cleanLabel} (${href})` : cleanLabel;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h1|h2|h3|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
-
-
+// ─── Layout Primitives (table-based, 600px, dark-mode safe) ──────
 interface BaseLayoutOptions {
   badgeText?: string;
   badgeBg?: string;
   badgeColor?: string;
   badgeBorder?: string;
+  accentColor?: string;
 }
 
-function baseEmailLayout(content: string, preheader: string = '', options: BaseLayoutOptions = {}): string {
-  const badgeText = options.badgeText || 'Official Logistics Update';
-  const badgeBg = options.badgeBg || '#f8fafc';
-  const badgeColor = options.badgeColor || '#334155';
+function toneClassForBg(bg: string): 'green' | 'purple' | 'amber' | 'blue' | 'red' | 'slate' {
+  const low = bg.toLowerCase();
+  if (low === '#ecfdf5' || low === '#f0fdf4') return 'green';
+  if (low === '#f5f3ff' || low === '#faf5ff') return 'purple';
+  if (low === '#fffbeb') return 'amber';
+  if (low === '#eff6ff') return 'blue';
+  if (low === '#fef2f2') return 'red';
+  return 'slate';
+}
+
+function highlightClassForColor(color?: string): string {
+  const low = String(color || '').toLowerCase();
+  if (low === '#059669' || low === '#065f46' || low === '#047857') return 'email-hl-green';
+  if (low === '#5b21b6' || low === '#6d28d9') return 'email-hl-purple';
+  if (low === '#92400e' || low === '#b45309') return 'email-hl-amber';
+  if (low === '#1d4ed8' || low === '#1e3a8a') return 'email-hl-blue';
+  return 'email-text';
+}
+
+function renderPrimaryButton(label: string, href: string, bg = BRAND_NAVY): string {
+  const safeHref = safeHttpUrl(href) || escapeEmailHtml(href);
+  const isNavy = bg.toLowerCase() === BRAND_NAVY;
+  const tdClass = isNavy ? ' class="email-cta-navy"' : '';
+  const aClass = isNavy ? ' class="email-cta-navy-link"' : '';
+  return `
+  <table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto;">
+    <tr>
+      <td${tdClass} align="center" bgcolor="${bg}" style="border-radius: 8px; background-color: ${bg};">
+        <a${aClass} href="${safeHref}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 13px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 8px; line-height: 1.2;">
+          ${label}
+        </a>
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderStatusBanner(opts: {
+  eyebrow: string;
+  title: string;
+  subtitle?: string;
+  bg: string;
+  border: string;
+  eyebrowColor: string;
+  titleColor: string;
+  subColor: string;
+  center?: boolean;
+}): string {
+  const align = opts.center ? 'center' : 'left';
+  const tone = toneClassForBg(opts.bg);
+  return `
+  <table role="presentation" class="email-tone-${tone}" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: ${opts.bg}; border: 1px solid ${opts.border}; border-radius: 10px; margin-bottom: 22px;">
+    <tr>
+      <td align="${align}" style="padding: 16px 20px;">
+        <div class="email-tone-${tone}-sub" style="font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: ${opts.eyebrowColor}; margin-bottom: 4px;">
+          ${opts.eyebrow}
+        </div>
+        <div class="hero-title email-tone-${tone}-title" style="font-size: 20px; font-weight: 800; color: ${opts.titleColor}; line-height: 1.25;">
+          ${opts.title}
+        </div>
+        ${
+          opts.subtitle
+            ? `<div class="email-tone-${tone}-sub" style="font-size: 13px; color: ${opts.subColor}; line-height: 1.5; margin-top: 6px;">${opts.subtitle}</div>`
+            : ''
+        }
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderKeyValueRows(rows: Array<{ label: string; value: string; mono?: boolean; highlight?: string }>): string {
+  const filtered = rows.filter((r) => r.value !== '');
+  return filtered
+    .map((row, idx) => {
+      const border = idx < filtered.length - 1 ? 'border-bottom: 1px solid #eef2f6;' : '';
+      const borderCls = idx < filtered.length - 1 ? ' email-row-border' : '';
+      const font = row.mono
+        ? "font-family: 'SFMono-Regular', Menlo, Consolas, monospace; font-size: 12.5px;"
+        : 'font-size: 13px;';
+      const color = row.highlight || '#0f172a';
+      const valCls = highlightClassForColor(row.highlight);
+      return `
+      <tr>
+        <td class="email-muted${borderCls}" style="padding: 10px 0; ${border} font-size: 12.5px; color: #64748b; vertical-align: top;">
+          ${row.label}
+        </td>
+        <td class="${valCls}${borderCls}" align="right" style="padding: 10px 0 10px 12px; ${border} ${font} font-weight: 700; color: ${color}; vertical-align: top;">
+          ${row.value}
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+function renderDetailCard(title: string, rows: Array<{ label: string; value: string; mono?: boolean; highlight?: string }>, borderColor = '#e5e7eb'): string {
+  return `
+  <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; border: 1px solid ${borderColor}; border-radius: 10px; margin-bottom: 22px;">
+    <tr>
+      <td style="padding: 16px 20px;">
+        <div class="email-muted" style="font-size: 11px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">
+          ${title}
+        </div>
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
+          ${renderKeyValueRows(rows)}
+        </table>
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderStepProgress(steps: Array<{ label: string; state: 'done' | 'active' | 'pending' }>): string {
+  const widthPct = Math.floor(100 / Math.max(1, steps.length));
+  const cells = steps
+    .map((s, idx) => {
+      const circleBg = s.state === 'done' ? '#059669' : s.state === 'active' ? BRAND_NAVY : '#e2e8f0';
+      const circleFg = s.state === 'pending' ? '#64748b' : '#ffffff';
+      const circleCls = s.state === 'active' ? ' class="email-step-active"' : '';
+      const textColor = s.state === 'pending' ? '#94a3b8' : BRAND_NAVY;
+      const textCls = s.state === 'pending' ? 'email-muted' : 'email-text';
+      const weight = s.state === 'active' ? '700' : '600';
+      const mark = s.state === 'done' ? '&#10003;' : String(idx + 1);
+      return `
+      <td width="${widthPct}%" align="center" valign="top" style="padding: 0 4px;">
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto 6px auto;">
+          <tr>
+            <td${circleCls} width="24" height="24" align="center" valign="middle" bgcolor="${circleBg}" style="width: 24px; height: 24px; border-radius: 12px; background-color: ${circleBg}; color: ${circleFg}; font-size: 11px; font-weight: 700; line-height: 24px;">
+              ${mark}
+            </td>
+          </tr>
+        </table>
+        <div class="${textCls}" style="font-size: 11px; font-weight: ${weight}; color: ${textColor}; line-height: 1.3;">
+          ${s.label}
+        </div>
+      </td>`;
+    })
+    .join('');
+
+  return `
+  <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px; margin-bottom: 22px;">
+    <tr>
+      <td style="padding: 16px 12px;">
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
+          <tr>${cells}</tr>
+        </table>
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderSocialFooterIcons(): string {
+  const cells = YOUTHNIC_SOCIALS.map(
+    (s) => `
+    <td align="center" valign="middle" style="padding: 0 6px;">
+      <a href="${s.url}" target="_blank" rel="noopener noreferrer" title="${s.name}" style="text-decoration: none; display: inline-block;">
+        <img src="${s.icon}" alt="${s.alt}" width="36" height="36" style="width: 36px; height: 36px; display: block; border: 0; outline: none; border-radius: 18px;" />
+      </a>
+    </td>`
+  ).join('');
+
+  return `
+  <table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto;">
+    <tr>${cells}</tr>
+  </table>`;
+}
+
+function baseEmailLayout(content: string, preheader = '', options: BaseLayoutOptions = {}): string {
+  const badgeText = options.badgeText || 'Order Update';
+  const badgeBg = options.badgeBg || '#f1f5f9';
+  const badgeColor = options.badgeColor || BRAND_NAVY;
   const badgeBorder = options.badgeBorder || '#e2e8f0';
+  const safePreheader = escapeEmailHtml(preheader);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -134,73 +381,96 @@ function baseEmailLayout(content: string, preheader: string = '', options: BaseL
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
-  <title>${BRAND_NAME} Logistics Notification</title>
+  <title>${BRAND_NAME}</title>
   <!--[if mso]>
   <style type="text/css">
     body, table, td { font-family: Arial, sans-serif !important; }
   </style>
   <![endif]-->
   <style>
-    :root {
-      color-scheme: light dark;
-      supported-color-schemes: light dark;
-    }
     @media only screen and (max-width: 600px) {
-      .container { width: 100% !important; padding: 12px !important; }
-      .mobile-stack { display: block !important; width: 100% !important; }
-      .mobile-center { text-align: center !important; }
-      .hero-title { font-size: 20px !important; }
+      .outer-pad { padding: 12px 8px !important; }
+      .email-container { width: 100% !important; border-radius: 10px !important; }
       .brand-header-td { padding: 18px 20px !important; }
-      .body-td { padding: 20px 18px !important; }
+      .body-td { padding: 22px 20px !important; }
+      .footer-td { padding: 22px 20px !important; }
+      .hero-title { font-size: 18px !important; }
     }
     @media (prefers-color-scheme: dark) {
+      .email-body { background-color: #0b1120 !important; }
+      .email-container { background-color: #111827 !important; border-color: #1f2937 !important; }
+      .brand-header-td { background-color: #111827 !important; border-bottom-color: #1f2937 !important; }
+      .email-subcard { background-color: #1f2937 !important; border-color: #374151 !important; }
+      .email-text { color: #f1f5f9 !important; }
+      .email-muted { color: #94a3b8 !important; }
+      .email-link { color: #93c5fd !important; }
+      .email-row-border { border-bottom-color: #374151 !important; }
+      .email-section-top { border-top-color: #374151 !important; }
+      .email-step-active { background-color: #f1f5f9 !important; color: #06162f !important; }
+      .email-cta-navy { background-color: #f8fafc !important; }
+      .email-cta-navy-link { color: #06162f !important; }
+      .email-hl-green { color: #6ee7b7 !important; }
+      .email-hl-purple { color: #c4b5fd !important; }
+      .email-hl-amber { color: #fcd34d !important; }
+      .email-hl-blue { color: #93c5fd !important; }
+      .email-tone-green { background-color: #052e16 !important; border-color: #047857 !important; }
+      .email-tone-green-title { color: #6ee7b7 !important; }
+      .email-tone-green-sub { color: #a7f3d0 !important; }
+      .email-tone-purple { background-color: #1e1b4b !important; border-color: #5b21b6 !important; }
+      .email-tone-purple-title { color: #ddd6fe !important; }
+      .email-tone-purple-sub { color: #c4b5fd !important; }
+      .email-tone-amber { background-color: #422006 !important; border-color: #a16207 !important; }
+      .email-tone-amber-title { color: #fde68a !important; }
+      .email-tone-amber-sub { color: #fcd34d !important; }
+      .email-tone-blue { background-color: #172554 !important; border-color: #1d4ed8 !important; }
+      .email-tone-blue-title { color: #bfdbfe !important; }
+      .email-tone-blue-sub { color: #93c5fd !important; }
+      .email-tone-red { background-color: #450a0a !important; border-color: #b91c1c !important; }
+      .email-tone-red-title { color: #fecaca !important; }
+      .email-tone-red-sub { color: #fca5a5 !important; }
+      .email-tone-slate { background-color: #1f2937 !important; border-color: #374151 !important; }
+      .email-tone-slate-title { color: #f1f5f9 !important; }
+      .email-tone-slate-sub { color: #cbd5e1 !important; }
+      .footer-td { background-color: #0f172a !important; border-top-color: #1f2937 !important; }
       .light-logo { display: none !important; }
       .dark-logo-wrap { display: block !important; }
-      .brand-header-td { background-color: #0f172a !important; border-bottom: 1px solid #1e293b !important; }
-      .container { background-color: #0f172a !important; border-color: #334155 !important; }
-      .brand-tagline { color: #94a3b8 !important; }
-      .footer-td { background-color: #1e293b !important; border-top: 1px solid #334155 !important; }
     }
   </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1e293b;">
-  <span style="display: none !important; visibility: hidden; mso-hide: all; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden;">
-    ${preheader}
-  </span>
-  
-  <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; padding: 28px 0;">
+<body class="email-body" style="margin: 0; padding: 0; background-color: #f4f5f7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; -webkit-font-smoothing: antialiased;">
+  <div class="preheader" style="display: none !important; visibility: hidden; mso-hide: all; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden;">
+    ${safePreheader}
+  </div>
+
+  <table role="presentation" class="email-body" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f4f5f7;">
     <tr>
-      <td align="center">
-        <!-- Main Card (21st.dev Modern Container) -->
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="620" class="container" style="max-width: 620px; width: 100%; background-color: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 25px rgba(0, 0, 0, 0.05);">
-          
-          <!-- Brand Header Card with Full Youthnic Logo & Sender Desk Pill (Auto-adjusting responsive wordmark) -->
+      <td class="outer-pad" align="center" style="padding: 28px 12px;">
+        <table role="presentation" class="email-container" border="0" cellpadding="0" cellspacing="0" width="600" style="width: 600px; max-width: 600px; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden;">
+          <!-- Signature Youthnic accent stripe -->
           <tr>
-            <td class="brand-header-td" style="background-color: #ffffff; padding: 22px 32px; border-bottom: 1px solid #f1f5f9; text-align: left;">
+            <td bgcolor="${BRAND_NAVY}" style="background-color: ${BRAND_NAVY}; height: 4px; font-size: 1px; line-height: 4px; padding: 0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td bgcolor="${BRAND_YELLOW}" style="background-color: ${BRAND_YELLOW}; height: 3px; font-size: 1px; line-height: 3px; padding: 0;">&nbsp;</td>
+          </tr>
+
+          <!-- Minimal Brand Header -->
+          <tr>
+            <td class="brand-header-td" style="background-color: #ffffff; padding: 20px 28px; border-bottom: 1px solid #eef2f6;">
               <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
                 <tr>
-                  <td valign="middle">
-                    <div style="line-height: 1;">
-                      <!-- Light Mode: Youthnic wordmark logo. Hosted URL so it
-                           renders in Outlook desktop / Mac (base64 inline
-                           images are silently dropped by many email clients). -->
-                      <img class="light-logo" src="${YOUTHNIC_LOGO_BLACK_URL}" alt="Youthnic" width="210" height="42" style="max-width: 210px; width: 100%; height: auto; display: block; border: 0; outline: none; text-decoration: none;" />
-                      <!-- Dark Mode: same hosted URL but apply CSS filter so it
-                           inverts to white on dark backgrounds. We ship one
-                           asset and filter it instead of maintaining two. -->
+                  <td valign="middle" align="left">
+                    <a href="${STORE_URL}" target="_blank" rel="noopener noreferrer" style="text-decoration: none; display: inline-block;">
+                      <img class="light-logo" src="${YOUTHNIC_LOGO_BLACK_URL}" alt="Youthnic" width="156" height="31" style="width: 156px; height: 31px; display: block; border: 0; outline: none;" />
                       <!--[if !mso]><!-->
                       <div class="dark-logo-wrap" style="display: none; mso-hide: all;">
-                        <img class="dark-logo" src="${YOUTHNIC_LOGO_BLACK_URL}" alt="Youthnic" width="210" height="42" style="max-width: 210px; width: 100%; height: auto; display: block; border: 0; outline: none; text-decoration: none; ${DARK_LOGO_FILTER}" />
+                        <img src="${YOUTHNIC_LOGO_BLACK_URL}" alt="Youthnic" width="156" height="31" style="width: 156px; height: 31px; display: block; border: 0; outline: none; ${DARK_LOGO_FILTER}" />
                       </div>
                       <!--<![endif]-->
-                      <div class="brand-tagline" style="font-size: 11px; color: #64748b; margin-top: 6px; letter-spacing: 0.3px; font-weight: 500;">
-                        ${BRAND_TAGLINE}
-                      </div>
-                    </div>
+                    </a>
                   </td>
-                  <td align="right" valign="top">
-                    <!-- Right-aligned sender desk pill badge (lowercase, small) -->
-                    <span style="display: inline-block; padding: 4px 10px; background-color: ${badgeBg}; border: 1px solid ${badgeBorder}; border-radius: 6px; font-size: 10.5px; font-weight: 500; color: ${badgeColor}; letter-spacing: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; mso-line-height-rule: exactly; line-height: 14px;">
+                  <td valign="middle" align="right">
+                    <span style="display: inline-block; padding: 5px 10px; background-color: ${badgeBg}; border: 1px solid ${badgeBorder}; border-radius: 20px; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: ${badgeColor}; line-height: 12px;">
                       ${badgeText}
                     </span>
                   </td>
@@ -209,49 +479,30 @@ function baseEmailLayout(content: string, preheader: string = '', options: BaseL
             </td>
           </tr>
 
-          <!-- Dynamic Body Content -->
+          <!-- Body -->
           <tr>
-            <td class="body-td" style="padding: 32px;">
+            <td class="body-td" style="padding: 28px;">
               ${content}
             </td>
           </tr>
 
-          <!-- 21st.dev Support & Fulfillment Center Footer -->
+          <!-- Clean Theme-Matched Social Footer -->
           <tr>
-            <td style="background-color: #f8fafc; padding: 24px 32px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; line-height: 1.6;">
-              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-                <tr>
-                  <td>
-                    <div style="font-size: 13px; font-weight: 800; color: #0f172a; margin-bottom: 6px;">Youthnic Customer Care & Logistics Center</div>
-                    <div style="font-size: 12px; color: #475569; margin-bottom: 6px; line-height: 1.7;">
-                      • Official Website: <a href="https://youthnic.com" style="color: #2563eb; text-decoration: none; font-weight: 600;">youthnic.com</a><br>
-                      • General Support: <a href="mailto:${CONTACT_EMAIL}" style="color: #2563eb; text-decoration: none; font-weight: 600;">${CONTACT_EMAIL}</a><br>
-                      • Returns Desk: <a href="mailto:${RETURN_EMAIL}" style="color: #7c3aed; text-decoration: none; font-weight: 600;">${RETURN_EMAIL}</a><br>
-                      • Refunds Desk: <a href="mailto:${REFUND_EMAIL}" style="color: #059669; text-decoration: none; font-weight: 600;">${REFUND_EMAIL}</a><br>
-                      • Dispatch Desk: <a href="mailto:${DELIVERY_EMAIL}" style="color: #d97706; text-decoration: none; font-weight: 600;">${DELIVERY_EMAIL}</a><br>
-                      • WhatsApp Helpline: <a href="https://wa.me/917984984563" style="color: #059669; text-decoration: none; font-weight: 700;">${SUPPORT_PHONE}</a> (Mon-Sat, 10 AM - 7 PM IST)
-                    </div>
-                    <div style="margin-top: 8px; font-size: 11px; color: #94a3b8; border-top: 1px dashed #e2e8f0; padding-top: 8px;">
-                      Surat Fulfillment Center: 7004, Hi-tech Textile Centre, Anjana Farm, Near Raghukul Market, Surat, Gujarat 395002
-                    </div>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-        </table>
-        
-        <!-- Legal & Signature Remark Note -->
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="620" class="container" style="max-width: 620px; width: 100%; margin-top: 16px;">
-          <tr>
-            <td align="center" style="font-size: 11px; color: #94a3b8; line-height: 1.5;">
-              You received this official notification regarding your order on <a href="https://youthnic.com" style="color: #64748b; text-decoration: underline;">youthnic.com</a>.<br>
-              © ${new Date().getFullYear()} <a href="https://youthnic.com" style="color: #64748b; text-decoration: none; font-weight: 600;">youthnic.com</a> · All rights reserved. Surat Fulfillment Center, Gujarat, India.
+            <td class="footer-td" align="center" style="background-color: #f8fafc; padding: 26px 28px; border-top: 1px solid #eef2f6;">
+              <div class="email-text" style="font-size: 12.5px; font-weight: 600; color: ${BRAND_NAVY}; margin-bottom: 10px;">
+                Surat, Gujarat &middot; V B Export
+              </div>
+              <div class="email-muted" style="font-size: 11px; color: #64748b; margin-bottom: 12px;">
+                Connect with us
+              </div>
+              ${renderSocialFooterIcons()}
+              <div class="email-muted" style="font-size: 11px; color: #94a3b8; line-height: 1.6; margin-top: 16px;">
+                Need help? Reply to <a class="email-link" href="mailto:${SUPPORT_EMAIL}" style="color: ${BRAND_NAVY}; text-decoration: underline; font-weight: 600;">${SUPPORT_EMAIL}</a><br>
+                &copy; ${new Date().getFullYear()} <a class="email-muted" href="${STORE_URL}" target="_blank" rel="noopener noreferrer" style="color: #64748b; text-decoration: none; font-weight: 600;">youthnic.com</a> &middot; All rights reserved.
+              </div>
             </td>
           </tr>
         </table>
-
       </td>
     </tr>
   </table>
@@ -259,61 +510,118 @@ function baseEmailLayout(content: string, preheader: string = '', options: BaseL
 </html>`;
 }
 
-/**
- * 1. IN-TRANSIT DELAY EMAIL TEMPLATE (From: delivery@youthnic.com)
- * Sent when a dispatched order is delayed in transit or has crossed expected delivery date.
- */
+// ─── Item Summary With Product Thumbnails ────────────────────────
+function renderItemsSummary(
+  items?: EmailTemplateItem[],
+  totalAmount?: number,
+  options: { heading?: string; totalLabel?: string } = {}
+): string {
+  if (!items || items.length === 0) return '';
+  const heading = options.heading || 'Order Items';
+  const totalLabel = options.totalLabel || 'Total';
+
+  const rows = items
+    .map((item) => {
+      const safeTitle = escapeEmailHtml(item.title);
+      const safeVariant = item.variantTitle ? escapeEmailHtml(item.variantTitle) : '';
+      const imgUrl = safeHttpUrl(item.imageUrl);
+      const lineTotal = (Number(item.price) || 0) * (Number(item.quantity) || 1);
+
+      const thumb = imgUrl
+        ? `<img src="${imgUrl}" alt="${safeTitle}" width="64" height="80" style="width: 64px; height: 80px; object-fit: cover; display: block; border: 1px solid #e5e7eb; border-radius: 8px; background-color: #f4f5f7;" />`
+        : `<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="64" style="width: 64px;"><tr><td width="64" height="80" align="center" valign="middle" bgcolor="#f1f5f9" style="width: 64px; height: 80px; border: 1px solid #e2e8f0; border-radius: 8px; background-color: #f1f5f9; font-size: 10px; font-weight: 700; color: #64748b; letter-spacing: 0.5px;">ITEM</td></tr></table>`;
+
+      return `
+      <tr>
+        <td class="email-row-border" width="76" valign="top" style="padding: 12px 12px 12px 0; border-bottom: 1px solid #eef2f6;">
+          ${thumb}
+        </td>
+        <td class="email-row-border" valign="middle" style="padding: 12px 8px 12px 0; border-bottom: 1px solid #eef2f6;">
+          <div class="email-text" style="font-size: 13px; font-weight: 700; color: #0f172a; line-height: 1.4;">
+            ${safeTitle}
+          </div>
+          ${safeVariant ? `<div class="email-muted" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">${safeVariant}</div>` : ''}
+          <div class="email-muted" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">
+            Qty: ${Number(item.quantity) || 1}
+          </div>
+        </td>
+        <td class="email-text email-row-border" valign="middle" align="right" style="padding: 12px 0; border-bottom: 1px solid #eef2f6; font-size: 13px; font-weight: 700; color: #0f172a; white-space: nowrap;">
+          &#8377;${formatInrAmount(lineTotal)}
+        </td>
+      </tr>`;
+    })
+    .join('');
+
+  return `
+  <table role="presentation" class="email-section-top" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-top: 6px; border-top: 1px solid #e5e7eb;">
+    <tr>
+      <td style="padding-top: 18px;">
+        <div class="email-muted" style="font-size: 11px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #64748b; margin-bottom: 4px;">
+          ${heading}
+        </div>
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
+          ${rows}
+          ${
+            totalAmount !== undefined
+              ? `
+          <tr>
+            <td colspan="2" class="email-text" style="padding-top: 14px; font-size: 13.5px; font-weight: 700; color: ${BRAND_NAVY};">
+              ${totalLabel}
+            </td>
+            <td align="right" class="email-text" style="padding-top: 14px; font-size: 15px; font-weight: 800; color: ${BRAND_NAVY}; white-space: nowrap;">
+              &#8377;${formatInrAmount(totalAmount)}
+            </td>
+          </tr>`
+              : ''
+          }
+        </table>
+      </td>
+    </tr>
+  </table>`;
+}
+
+// ─── Templates ───────────────────────────────────────────────────
+
+/** 1. IN-TRANSIT DELAY */
 export function renderTransitDelayEmail(data: EmailTemplateData): { subject: string; html: string } {
   const { url: trackingUrl, isVelocity } = resolveTrackingLink(data);
   const courierLabel = isVelocity ? 'Velocity' : 'Delhivery';
   const courierFull = isVelocity ? 'Velocity Shipping Network' : 'Delhivery Express';
-  const subject = `Logistics Notice: Delivery Delay Update for Order ${data.orderName}`;
-  const preheader = `Your Youthnic package ${data.orderName} is in safe transit with ${courierFull}. Here is your revised expected delivery.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Valued Customer');
+
+  const subject = `Delivery Delay Update · Order ${data.orderName}`;
+  const preheader = `Order ${data.orderName} is delayed in transit with ${courierFull}. Here is your revised delivery window.`;
 
   const content = `
-    <!-- Amber Alert Notice matching media_1790339742746.png -->
-    <div style="background-color: #fefce8; border: 1.5px solid #fef08a; border-radius: 10px; padding: 14px 18px; margin-bottom: 22px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="28" valign="top" style="font-size: 20px; line-height: 1.2;">⚠️</td>
-          <td style="padding-left: 8px;">
-            <div style="font-size: 14.5px; font-weight: 800; color: #92400e; line-height: 1.3;">Logistics Routing Notice: In-Transit Delivery Delay</div>
-            <div style="font-size: 12px; color: #92400e; margin-top: 3px; line-height: 1.45;">
-              Package in safe transit with ${courierFull} but delayed due to hub rescheduling.
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Transit Update',
+      title: 'Brief Delivery Delay',
+      subtitle: `Your parcel is in safe transit with ${courierFull} and actively monitored.`,
+      bg: '#fffbeb',
+      border: '#fde68a',
+      eyebrowColor: '#92400e',
+      titleColor: '#78350f',
+      subColor: '#92400e',
+    })}
 
-    <!-- Salutation & Dispatch Notice matching media_1790339742746.png -->
-    <p style="margin: 0 0 12px 0; font-size: 15px; font-weight: 700; color: #111827;">
-      Dear ${data.customerName || 'Valued Customer'},
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
     </p>
-    <p style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #374151;">
-      Your order <strong>${data.orderName}</strong> is actively monitored. Our Surat dispatch team has escalated routing with ${courierLabel}.
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Your order <strong>${safeOrderName}</strong> is experiencing a brief routing delay. Our Surat team has escalated the shipment with ${courierLabel} to prioritize delivery.
     </p>
 
-    <!-- Telemetry Details Box matching media_1790339742746.png -->
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px 20px; margin-bottom: 24px;">
-      ${data.waybillNumber ? `
-      <div style="margin-bottom: 8px; font-size: 13px; color: #1e293b;">
-        <strong>AWB:</strong> <span style="font-family: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px;">${data.waybillNumber}</span>
-      </div>` : ''}
-      <div style="margin-bottom: 8px; font-size: 13px; color: #1e293b;">
-        <strong>Current Hub:</strong> <span>${data.currentLocation || `${courierLabel} transit hub`}</span>
-      </div>
-      <div style="font-size: 13px; color: #1e293b;">
-        <strong>Revised Expected Delivery:</strong> <span>${data.newEstimatedDelivery || 'We will confirm a revised date shortly'}</span>
-      </div>
-    </div>
+    ${renderDetailCard('Shipment Status', [
+      { label: 'AWB Tracking', value: data.waybillNumber ? escapeEmailHtml(data.waybillNumber) : '', mono: true },
+      { label: 'Courier Partner', value: courierLabel },
+      { label: 'Current Hub', value: escapeEmailHtml(data.currentLocation || `${courierLabel} transit hub`) },
+      { label: 'Revised Delivery', value: escapeEmailHtml(data.newEstimatedDelivery || 'Expected in 2–3 business days'), highlight: '#92400e' },
+    ])}
 
-    <!-- Centered Blue CTA Button matching media_1790339742746.png -->
-    <div style="text-align: center; margin: 24px 0 8px 0;">
-      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13.5px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 8px; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25); font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
-        Track on ${courierLabel} →
-      </a>
-      <div style="font-size: 11px; color: #64748b; margin-top: 8px;">
+    <div style="text-align: center; margin: 22px 0 20px 0;">
+      ${renderPrimaryButton(`Track on ${courierLabel} →`, trackingUrl, BRAND_NAVY)}
+      <div class="email-muted" style="font-size: 11px; color: #64748b; margin-top: 8px;">
         Live tracking powered by ${courierFull}
       </div>
     </div>
@@ -324,134 +632,120 @@ export function renderTransitDelayEmail(data: EmailTemplateData): { subject: str
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
-      badgeBg: '#f1f5f9',
-      badgeColor: '#475569',
-      badgeBorder: '#e2e8f0',
+      badgeText: 'Delivery Delay',
+      badgeBg: '#fffbeb',
+      badgeColor: '#92400e',
+      badgeBorder: '#fde68a',
     }),
   };
 }
 
-/**
- * 2. RETURN INITIATED EMAIL TEMPLATE (From: returns@youthnic.com)
- * Sent ONLY when a return is created by our side.
- */
+/** 2. RETURN / EXCHANGE CREATED (includes product thumbnail images) */
 export function renderReturnInitiatedEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const { isVelocity } = resolveTrackingLink(data);
+  const { url: trackingUrl, isVelocity } = resolveTrackingLink(data);
   const reverseCourier = data.courier || (isVelocity ? 'Velocity Reverse' : 'Delhivery Surface Reverse');
   const reverseBrand = isVelocity ? 'Velocity' : 'Delhivery';
-  const subject = `Return Pickup Scheduled for Order ${data.orderName} · Youthnic`;
-  const preheader = `Your return request for order ${data.orderName} has been approved. Reverse pickup is scheduled with ${reverseBrand}.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Valued Customer');
+  const isExchange = Boolean(data.isExchange);
+  const actionNoun = isExchange ? 'Exchange' : 'Return';
+
+  const subject = `${actionNoun} Pickup Scheduled · Order ${data.orderName}`;
+  const preheader = `Your ${actionNoun.toLowerCase()} for order ${data.orderName} is approved. ${reverseBrand} pickup is scheduled.`;
+
+  const detailRows: Array<{ label: string; value: string; mono?: boolean; highlight?: string }> = [
+    { label: 'Return AWB', value: escapeEmailHtml(data.waybillNumber || 'Assigned at pickup'), mono: true },
+    { label: 'Courier Partner', value: escapeEmailHtml(reverseCourier), highlight: '#5b21b6' },
+    { label: `${actionNoun} Reason`, value: escapeEmailHtml(data.returnReason || 'Size / Return Request') },
+  ];
+  if (isExchange && (data.exchangeTitle || data.exchangeSku)) {
+    detailRows.push({
+      label: 'Replacement Item',
+      value: escapeEmailHtml([data.exchangeTitle, data.exchangeSku ? `(${data.exchangeSku})` : ''].filter(Boolean).join(' ')),
+    });
+  }
+  detailRows.push({
+    label: 'Pickup Address',
+    value: escapeEmailHtml(data.customerAddress || 'Your registered delivery address'),
+  });
 
   const content = `
-    <!-- Purple Header Banner -->
-    <div style="background-color: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="36" valign="middle" style="font-size: 24px;">🔄</td>
-          <td>
-            <div style="font-size: 14px; font-weight: 800; color: #5b21b6;">Return Approved & Reverse Pickup Scheduled</div>
-            <div style="font-size: 12px; color: #7c3aed; margin-top: 2px;">
-              ${reverseCourier} logistics pickup is booked for your doorstep.
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: `${actionNoun} Confirmed`,
+      title: `${actionNoun} Pickup Scheduled`,
+      subtitle: `${reverseCourier} will collect your parcel within 24–48 business hours.`,
+      bg: '#f5f3ff',
+      border: '#ddd6fe',
+      eyebrowColor: '#6d28d9',
+      titleColor: '#4c1d95',
+      subColor: '#5b21b6',
+    })}
 
-    <!-- Salutation -->
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${data.customerName || 'Valued Customer'},
-    </h2>
-    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      We have approved and initiated your return request for order <strong>${data.orderName}</strong>. Our reverse logistics partner <strong>${reverseCourier}</strong> has been scheduled to collect the return parcel from your address within <strong>24-48 business hours</strong>.
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Your ${actionNoun.toLowerCase()} request for order <strong>${safeOrderName}</strong> has been created and approved. Here are the reverse pickup details and the item scheduled for collection.
     </p>
 
-    <!-- Return Details Card -->
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 22px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-      <div style="font-size: 11.5px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 14px;">
-        Reverse Logistics Details
-      </div>
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 13px;">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Return Waybill (AWB):</td>
-          <td align="right" style="font-weight: 700; color: #0f172a; padding-bottom: 12px;">
-            <code style="background: #e2e8f0; padding: 3px 8px; border-radius: 5px; font-size: 12.5px; font-family: monospace;">${data.waybillNumber || 'Will be assigned at pickup'}</code>
-          </td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Courier Partner:</td>
-          <td align="right" style="font-weight: 700; color: #7c3aed; padding-bottom: 12px;">
-            ${reverseCourier}
-          </td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Reason for Return:</td>
-          <td align="right" style="font-weight: 600; color: #334155; padding-bottom: 12px;">
-            ${data.returnReason || 'Customer Exchange / Return Request'}
-          </td>
-        </tr>
-        <tr style="border-top: 1px dashed #cbd5e1;">
-          <td style="color: #0f172a; font-weight: 750; padding-top: 12px;">Pickup Address:</td>
-          <td align="right" style="font-weight: 600; color: #334155; padding-top: 12px; font-size: 12.5px; line-height: 1.4;">
-            ${data.customerAddress || 'Your registered delivery address'}
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStepProgress([
+      { label: 'Pickup Scheduled', state: 'active' },
+      { label: 'Quality Check', state: 'pending' },
+      { label: isExchange ? 'Replacement Sent' : 'Refund Issued', state: 'pending' },
+    ])}
 
-    <!-- 21st.dev Style Reverse Pickup Guidelines Checklist -->
-    <div style="background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
-      <div style="font-size: 13px; font-weight: 800; color: #6b21a8; margin-bottom: 10px;">
-        Reverse Pickup Checklist for Handover:
-      </div>
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 12.5px; color: #4c1d95; line-height: 1.6;">
-        <tr>
-          <td width="24" valign="top" style="font-weight: 700;">1.</td>
-          <td style="padding-bottom: 8px;"><strong>Original Packing:</strong> Keep the garment folded neatly in its original polybag with all brand tags and labels intact.</td>
-        </tr>
-        <tr>
-          <td width="24" valign="top" style="font-weight: 700;">2.</td>
-          <td style="padding-bottom: 8px;"><strong>Executive Verification:</strong> The ${reverseBrand} pickup executive will verify the item and handover a physical or digital receipt.</td>
-        </tr>
-        <tr>
-          <td width="24" valign="top" style="font-weight: 700;">3.</td>
-          <td style="padding-bottom: 8px;"><strong>Direct Refund:</strong> Once the parcel reaches our Surat warehouse and clears inspection, your 100% refund is initiated immediately via <strong>refunds@youthnic.com</strong>.</td>
-        </tr>
-      </table>
-    </div>
+    ${renderDetailCard('Reverse Pickup Details', detailRows, '#ddd6fe')}
+
+    ${renderItemsSummary(data.items, data.totalAmount, {
+      heading: isExchange ? 'Item Being Returned for Exchange' : 'Returned Item(s)',
+      totalLabel: isExchange ? 'Order Value' : 'Estimated Refund Value',
+    })}
+
+    <table role="presentation" class="email-tone-purple" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #faf5ff; border: 1px solid #e9d5ff; border-radius: 10px; margin: 22px 0;">
+      <tr>
+        <td style="padding: 16px 20px;">
+          <div class="email-tone-purple-title" style="font-size: 12px; font-weight: 700; color: #5b21b6; margin-bottom: 8px;">
+            Quick Handover Checklist
+          </div>
+          <table role="presentation" class="email-tone-purple-sub" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 12.5px; color: #4c1d95; line-height: 1.55;">
+            <tr>
+              <td width="20" valign="top" style="font-weight: 700; padding-bottom: 6px;">1.</td>
+              <td style="padding-bottom: 6px;">Keep the garment neatly folded in its original polybag with all brand tags attached.</td>
+            </tr>
+            <tr>
+              <td width="20" valign="top" style="font-weight: 700; padding-bottom: 6px;">2.</td>
+              <td style="padding-bottom: 6px;">The ${reverseBrand} executive will scan the item and provide a pickup confirmation receipt.</td>
+            </tr>
+            <tr>
+              <td width="20" valign="top" style="font-weight: 700;">3.</td>
+              <td>Once received and checked at our Surat hub, your ${isExchange ? 'replacement order is dispatched promptly' : 'refund is initiated to your original payment source'}.</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
 
     ${
-      data.trackingUrl
-        ? `
-    <div style="text-align: center; margin-bottom: 28px;">
-      <a href="${data.trackingUrl}" target="_blank" style="display: inline-block; background-color: #7c3aed; color: #ffffff; font-size: 14px; font-weight: 750; text-decoration: none; padding: 14px 30px; border-radius: 8px; box-shadow: 0 4px 14px rgba(124, 58, 237, 0.25);">
-        Track Reverse Pickup Progress →
-      </a>
-    </div>
-    `
+      data.trackingUrl || data.waybillNumber
+        ? `<div style="text-align: center; margin: 22px 0 4px 0;">
+            ${renderPrimaryButton(`Track ${actionNoun} Pickup →`, trackingUrl, BRAND_NAVY)}
+          </div>`
         : ''
     }
-
-    ${renderItemsSummary(data.items, data.totalAmount)}
   `;
 
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'returns@youthnic.com',
+      badgeText: `${actionNoun} Scheduled`,
       badgeBg: '#f5f3ff',
-      badgeColor: '#6d28d9',
+      badgeColor: '#5b21b6',
       badgeBorder: '#ddd6fe',
     }),
   };
 }
 
-/**
- * 3. RETURN REFUND EMAIL TEMPLATE (From: refunds@youthnic.com)
- * Sent when a return, RTO, order, or manual COD refund is processed.
- * Highlights exact Refund RRN, Gateway Refund ARN, Shopify Refund ID, and Refund Source.
- */
+/** 3. REFUND PROCESSED RECEIPT (with Bank RRN/ARN, Source & Product Images) */
 export function renderReturnRefundEmail(data: EmailTemplateData): { subject: string; html: string } {
   const numericAmount = data.refundAmount ?? data.totalAmount ?? 0;
   const refundFormatted = formatInrAmount(numericAmount);
@@ -463,23 +757,22 @@ export function renderReturnRefundEmail(data: EmailTemplateData): { subject: str
   const resolvedSource =
     data.refundSource ||
     data.settlementGateway ||
-    (data.paymentMethod && !/^(cod|cash)/i.test(data.paymentMethod) ? `Original Payment Method (${data.paymentMethod})` : 'Original Payment Method');
+    (data.paymentMethod && !/^(cod|cash)/i.test(data.paymentMethod)
+      ? `Original Payment Method (${data.paymentMethod})`
+      : 'Original Payment Method');
   const safeSource = escapeEmailHtml(resolvedSource);
   const safeWaybill = escapeEmailHtml(data.returnWaybill || data.waybillNumber || '');
   const context = data.refundContext || 'RETURN';
   const isManualCod = context === 'MANUAL_COD' || data.refundGatewayStatus === 'MANUAL_RECORDED';
-  const hasBankRef = Boolean(safeRrn || safeArn);
   const isCredited =
-    hasBankRef ||
+    Boolean(safeRrn || safeArn) ||
     ['CREDITED', 'SETTLED', 'MANUAL_RECORDED'].includes(String(data.refundGatewayStatus || '').toUpperCase());
 
-  const dateDisplay = data.refundProcessedAt && !Number.isNaN(Date.parse(data.refundProcessedAt))
-    ? new Date(data.refundProcessedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
-    : new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  const dateDisplay = formatDateIst(data.refundProcessedAt);
 
   const subject = safeRrn
-    ? `Refund Processed: ₹${refundFormatted} (RRN ${data.refundRrn}) · Order ${data.orderName} · Youthnic`
-    : `Refund Processed: ₹${refundFormatted} for Order ${data.orderName} · Youthnic`;
+    ? `Refund Processed: ₹${refundFormatted} (RRN ${data.refundRrn}) · Order ${data.orderName}`
+    : `Refund Processed: ₹${refundFormatted} · Order ${data.orderName}`;
 
   const primaryRefLabel = safeRrn
     ? `Refund RRN: ${safeRrn}`
@@ -488,31 +781,30 @@ export function renderReturnRefundEmail(data: EmailTemplateData): { subject: str
       : safeRefundId
         ? `Refund ID: ${safeRefundId}`
         : `Order ${safeOrderName}`;
-  const preheader = `Your refund of ₹${refundFormatted} for order ${safeOrderName} has been processed to ${safeSource}. ${primaryRefLabel}.`;
+  const preheader = `Refund of ₹${refundFormatted} for order ${safeOrderName} sent to ${safeSource}. ${primaryRefLabel}.`;
 
   const bannerTitle = isCredited
     ? isManualCod
-      ? 'COD Refund Transferred & Confirmed'
-      : 'Refund Processed & Reference Confirmed'
-    : 'Refund Initiated & Sent to Payment Gateway';
-
+      ? 'COD Refund Transferred'
+      : 'Refund Processed & Confirmed'
+    : 'Refund Initiated';
   const bannerSub =
     context === 'RTO'
-      ? 'Undelivered parcel arrived back at our Surat hub. Funds have been released to your payment source.'
+      ? 'Your undelivered parcel arrived back at our Surat hub. Funds have been released.'
       : context === 'MANUAL_COD'
-        ? 'Your manual COD refund has been remitted directly to your bank / UPI account.'
+        ? 'Your manual refund has been remitted directly to your bank or UPI account.'
         : context === 'ORDER'
-          ? 'Your refund has been processed and routed directly to your original payment source.'
-          : 'Returned item passed quality inspection at our Surat hub. Funds have been released to your payment source.';
+          ? 'Your refund has been routed to your original payment source.'
+          : 'Your returned item cleared quality inspection. Funds have been released.';
 
-  const introParagraph =
+  const introText =
     context === 'RTO'
-      ? `Your undelivered package for order <strong>${safeOrderName}</strong> has safely returned to our Surat fulfillment center. We have processed a refund of <strong>₹${refundFormatted}</strong> back to <strong>${safeSource}</strong>.`
+      ? `Your undelivered package for order <strong>${safeOrderName}</strong> returned to our Surat hub. We have processed your refund of <strong>&#8377;${refundFormatted}</strong> to <strong>${safeSource}</strong>.`
       : context === 'MANUAL_COD'
-        ? `We have transferred your refund of <strong>₹${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> via <strong>${safeSource}</strong>. Please find your official transaction reference below.`
+        ? `We have transferred your refund of <strong>&#8377;${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> via <strong>${safeSource}</strong>. Please keep the reference below for your records.`
         : context === 'ORDER'
-          ? `We have processed a refund of <strong>₹${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> back to <strong>${safeSource}</strong>. Please find your official refund details below.`
-          : `Great news! Your returned package for order <strong>${safeOrderName}</strong> has arrived safely at our Surat fulfillment center and cleared quality inspection. We have processed your refund of <strong>₹${refundFormatted}</strong> to <strong>${safeSource}</strong>.`;
+          ? `We have processed a refund of <strong>&#8377;${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> back to <strong>${safeSource}</strong>.`
+          : `Your return for order <strong>${safeOrderName}</strong> arrived safely at our Surat hub and cleared quality inspection. We have processed your refund of <strong>&#8377;${refundFormatted}</strong> to <strong>${safeSource}</strong>.`;
 
   const statusText = isManualCod
     ? 'Transferred Directly'
@@ -520,218 +812,96 @@ export function renderReturnRefundEmail(data: EmailTemplateData): { subject: str
       ? 'Credited / Confirmed by Gateway'
       : 'Initiated (Bank RRN Generating)';
 
+  const refHighlightBox =
+    safeRrn || safeArn
+      ? `
+      <table role="presentation" class="email-tone-green" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f0fdf4; border: 1.5px solid #34d399; border-radius: 10px; margin-bottom: 20px;">
+        <tr>
+          <td style="padding: 14px 18px;">
+            <div class="email-tone-green-title" style="font-size: 11px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #047857; margin-bottom: 6px;">
+              Bank / Gateway Tracking Reference
+            </div>
+            <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
+              ${renderKeyValueRows([
+                ...(safeRrn ? [{ label: isManualCod ? 'Bank UTR / UPI RRN' : 'Bank / UPI Refund RRN', value: safeRrn, mono: true, highlight: '#065f46' }] : []),
+                ...(safeArn ? [{ label: 'Gateway Refund ARN', value: safeArn, mono: true, highlight: '#0f172a' }] : []),
+              ])}
+            </table>
+          </td>
+        </tr>
+      </table>`
+      : '';
+
+  const receiptRows: Array<{ label: string; value: string; mono?: boolean; highlight?: string }> = [
+    { label: 'Refunded Amount', value: `&#8377;${refundFormatted}`, highlight: '#059669' },
+    { label: 'Credited To', value: safeSource, highlight: BRAND_NAVY },
+    { label: 'Refund Status', value: statusText, highlight: '#065f46' },
+    ...(safeRrn
+      ? [{ label: isManualCod ? 'Bank UTR / RRN' : 'Refund RRN', value: safeRrn, mono: true, highlight: '#065f46' }]
+      : !isManualCod
+        ? [{ label: 'Refund RRN', value: 'Generating via bank network (emailed once confirmed)', highlight: '#92400e' }]
+        : []),
+    ...(safeArn ? [{ label: 'Gateway Refund ARN', value: safeArn, mono: true }] : []),
+    ...(safeRefundId ? [{ label: 'Shopify Refund ID', value: safeRefundId, mono: true }] : []),
+    ...(safeWaybill ? [{ label: 'Return AWB', value: safeWaybill, mono: true }] : []),
+    ...(context === 'RETURN'
+      ? [{ label: 'Quality Check', value: data.qcStatus === 'PARTIAL' ? 'Approved (Partial Return)' : 'Passed & Approved', highlight: '#065f46' }]
+      : []),
+    { label: 'Refund Date', value: dateDisplay },
+    { label: 'Credit Timeline', value: escapeEmailHtml(data.settlementTimeline || resolveRefundCreditTimeline(resolvedSource)), highlight: '#047857' },
+  ];
+
   const quoteParts: string[] = [];
   if (safeRrn) quoteParts.push(`<strong>${isManualCod ? 'Bank UTR / RRN' : 'Refund RRN'}: ${safeRrn}</strong>`);
   if (safeArn) quoteParts.push(`<strong>Refund ARN: ${safeArn}</strong>`);
   if (safeRefundId) quoteParts.push(`<strong>Refund ID: ${safeRefundId}</strong>`);
-  const quoteSummary = quoteParts.length > 0 ? quoteParts.join(' · ') : `<strong>Order ${safeOrderName}</strong>`;
+  const quoteSummary = quoteParts.length > 0 ? quoteParts.join(' &middot; ') : `<strong>Order ${safeOrderName}</strong>`;
 
   const content = `
-    <!-- Emerald Success Banner -->
-    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="38" valign="middle" style="font-size: 24px;">✓</td>
-          <td>
-            <div style="font-size: 14.5px; font-weight: 800; color: #065f46;">${bannerTitle}</div>
-            <div style="font-size: 12px; color: #047857; margin-top: 2px;">
-              ${bannerSub}
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Refund Receipt',
+      title: bannerTitle,
+      subtitle: bannerSub,
+      bg: '#ecfdf5',
+      border: '#a7f3d0',
+      eyebrowColor: '#047857',
+      titleColor: '#065f46',
+      subColor: '#047857',
+    })}
 
-    <!-- Salutation -->
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${safeCustomerName},
-    </h2>
-    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      ${introParagraph}
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      ${introText}
     </p>
 
-    ${
-      safeRrn || safeArn
-        ? `
-    <!-- Highlighted Bank Tracking Reference Box -->
-    <div style="background-color: #f0fdf4; border: 1.5px solid #34d399; border-radius: 12px; padding: 16px 20px; margin-bottom: 20px;">
-      <div style="font-size: 11px; font-weight: 800; color: #047857; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 8px;">
-        Bank / Gateway Tracking Reference
-      </div>
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        ${
-          safeRrn
-            ? `
-        <tr>
-          <td style="font-size: 12.5px; color: #065f46; font-weight: 600; padding-bottom: ${safeArn ? '8px' : '0'};">
-            ${isManualCod ? 'Bank UTR / UPI RRN' : 'Bank / UPI Refund RRN'}
-          </td>
-          <td align="right" style="padding-bottom: ${safeArn ? '8px' : '0'};">
-            <code style="background: #ffffff; border: 1px solid #6ee7b7; padding: 5px 12px; border-radius: 6px; font-weight: 800; color: #065f46; font-size: 14px; letter-spacing: 0.4px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeRrn}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-        ${
-          safeArn
-            ? `
-        <tr>
-          <td style="font-size: 12.5px; color: #065f46; font-weight: 600;">
-            Gateway Refund ARN / Ref ID
-          </td>
-          <td align="right">
-            <code style="background: #ffffff; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-weight: 700; color: #0f172a; font-size: 13px; letter-spacing: 0.3px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeArn}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-      </table>
-    </div>`
-        : ''
-    }
+    ${refHighlightBox}
+    ${renderDetailCard(`Official Refund Summary · ${dateDisplay}`, receiptRows, '#a7f3d0')}
 
-    <!-- Official Settlement Receipt Card -->
-    <div style="background-color: #ffffff; border: 2px solid #a7f3d0; border-radius: 14px; padding: 22px; margin-bottom: 24px; box-shadow: 0 4px 15px rgba(5, 150, 105, 0.06);">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="border-bottom: 1px dashed #cbd5e1; margin-bottom: 16px;">
-        <tr>
-          <td style="font-size: 12px; font-weight: 800; color: #059669; text-transform: uppercase; letter-spacing: 0.5px; padding-bottom: 12px;">
-            Official Refund Receipt
-          </td>
-          <td align="right" style="font-size: 12px; color: #64748b; padding-bottom: 12px;">
-            ${dateDisplay}
-          </td>
-        </tr>
-      </table>
+    <table role="presentation" class="email-tone-green" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f0fdf4; border-left: 4px solid #059669; border-radius: 6px; margin-bottom: 22px;">
+      <tr>
+        <td class="email-tone-green-sub" style="padding: 12px 16px; font-size: 12.5px; color: #166534; line-height: 1.55;">
+          <strong>How to track this credit:</strong> Search your UPI or bank statement using ${quoteSummary}. Reply to this email if you need assistance.
+        </td>
+      </tr>
+    </table>
 
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 13px;">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Refunded Amount:</td>
-          <td align="right" style="font-weight: 900; color: #059669; font-size: 18px; padding-bottom: 12px;">
-            ₹${refundFormatted}
-          </td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Refund Source / Credited To:</td>
-          <td align="right" style="font-weight: 700; color: #1d4ed8; padding-bottom: 12px;">
-            ${safeSource}
-          </td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Refund Status:</td>
-          <td align="right" style="font-weight: 700; color: #065f46; padding-bottom: 12px;">
-            ${statusText}
-          </td>
-        </tr>
-        ${
-          safeRrn
-            ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">${isManualCod ? 'Bank UTR / RRN:' : 'Refund RRN (Bank / UPI):'}</td>
-          <td align="right" style="padding-bottom: 12px;">
-            <code style="background: #ecfdf5; border: 1px solid #a7f3d0; padding: 3px 9px; border-radius: 6px; font-weight: 800; color: #065f46; font-size: 13px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeRrn}
-            </code>
-          </td>
-        </tr>`
-            : !isManualCod
-              ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Refund RRN (Bank / UPI):</td>
-          <td align="right" style="font-size: 12px; color: #b45309; font-weight: 600; padding-bottom: 12px;">
-            Generating via bank network (emailed once confirmed)
-          </td>
-        </tr>`
-              : ''
-        }
-        ${
-          safeArn
-            ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Gateway Refund ARN:</td>
-          <td align="right" style="padding-bottom: 12px;">
-            <code style="background: #f1f5f9; border: 1px solid #cbd5e1; padding: 3px 9px; border-radius: 6px; font-weight: 700; color: #0f172a; font-size: 12.5px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeArn}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-        ${
-          safeRefundId
-            ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Shopify Refund ID:</td>
-          <td align="right" style="padding-bottom: 12px;">
-            <code style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 3px 9px; border-radius: 6px; font-weight: 700; color: #334155; font-size: 12.5px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeRefundId}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-        ${
-          safeWaybill
-            ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Return Waybill (AWB):</td>
-          <td align="right" style="font-weight: 600; color: #334155; font-family: 'JetBrains Mono', Menlo, Consolas, monospace; font-size: 12.5px; padding-bottom: 12px;">
-            ${safeWaybill}
-          </td>
-        </tr>`
-            : ''
-        }
-        ${
-          context === 'RETURN'
-            ? `
-        <tr>
-          <td style="color: #64748b; padding-bottom: 12px;">Quality Control (QC):</td>
-          <td align="right" style="font-weight: 700; color: #065f46; padding-bottom: 12px;">
-            ${data.qcStatus === 'PARTIAL' ? 'Approved (Partial Return)' : 'Passed & Approved'}
-          </td>
-        </tr>`
-            : ''
-        }
-        <tr style="border-top: 1px dashed #cbd5e1;">
-          <td style="color: #0f172a; font-weight: 750; padding-top: 12px;">Credit Timeline:</td>
-          <td align="right" style="font-weight: 700; color: #047857; padding-top: 12px; font-size: 12.5px;">
-            ${escapeEmailHtml(data.settlementTimeline || resolveRefundCreditTimeline(resolvedSource))}
-          </td>
-        </tr>
-      </table>
-    </div>
-
-    <!-- Assurance Callout -->
-    <div style="background: #f0fdf4; border-left: 4px solid #059669; border-radius: 6px; padding: 14px 18px; margin-bottom: 24px; font-size: 12.5px; color: #166534; line-height: 1.6;">
-      <strong>How to track your refund:</strong> You can trace this credit directly in your UPI / bank app using ${quoteSummary}. If you do not see the credit within the expected window, reply to this email or contact us at <strong>${CONTACT_EMAIL}</strong> / WhatsApp <strong>${SUPPORT_PHONE}</strong>.
-    </div>
-
-    <p style="margin: 0 0 20px 0; font-size: 13.5px; color: #64748b; line-height: 1.6;">
-      We truly appreciate your patronage and hope to welcome you back soon on Youthnic!
-    </p>
-
-    ${renderItemsSummary(data.items, numericAmount)}
+    ${renderItemsSummary(data.items, numericAmount, { heading: 'Refunded Item(s)', totalLabel: 'Refund Total' })}
   `;
 
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'refunds@youthnic.com',
+      badgeText: 'Refund Receipt',
       badgeBg: '#ecfdf5',
-      badgeColor: '#059669',
+      badgeColor: '#065f46',
       badgeBorder: '#a7f3d0',
     }),
   };
 }
 
-/**
- * 3b. REFUND RRN / CREDIT CONFIRMATION EMAIL TEMPLATE (From: refunds@youthnic.com)
- * Sent automatically when the payment gateway / bank confirms the Bank Refund RRN
- * or Acquirer Refund ARN after a refund was initially initiated.
- */
+/** 3b. REFUND RRN / CREDIT CONFIRMATION */
 export function renderRefundRrnUpdateEmail(data: EmailTemplateData): { subject: string; html: string } {
   const numericAmount = data.refundAmount ?? data.totalAmount ?? 0;
   const refundFormatted = formatInrAmount(numericAmount);
@@ -742,6 +912,7 @@ export function renderRefundRrnUpdateEmail(data: EmailTemplateData): { subject: 
   const safeRefundId = data.refundId ? escapeEmailHtml(data.refundId) : '';
   const resolvedSource = data.refundSource || data.settlementGateway || 'Original Payment Method';
   const safeSource = escapeEmailHtml(resolvedSource);
+  const dateDisplay = formatDateIst(data.refundProcessedAt);
 
   const subject = safeRrn
     ? `Refund Credited · Bank RRN ${data.refundRrn} for Order ${data.orderName} · Youthnic`
@@ -751,173 +922,100 @@ export function renderRefundRrnUpdateEmail(data: EmailTemplateData): { subject: 
 
   const preheader = `Bank confirmation received for your ₹${refundFormatted} refund on order ${safeOrderName} to ${safeSource}.${safeRrn ? ` Refund RRN: ${safeRrn}.` : ''}${safeArn ? ` Refund ARN: ${safeArn}.` : ''}`;
 
-  const dateDisplay = data.refundProcessedAt && !Number.isNaN(Date.parse(data.refundProcessedAt))
-    ? new Date(data.refundProcessedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
-    : new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-
   const content = `
-    <!-- Confirmed Bank Reference Banner -->
-    <div style="background-color: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="38" valign="middle" style="font-size: 24px;">✓</td>
-          <td>
-            <div style="font-size: 14.5px; font-weight: 800; color: #065f46;">Refund Credited · Bank Reference Confirmed</div>
-            <div style="font-size: 12px; color: #047857; margin-top: 2px;">
-              Your payment gateway has confirmed credit to ${safeSource}.
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Bank Confirmation',
+      title: 'Refund Credited · Reference Confirmed',
+      subtitle: `Your payment gateway confirmed credit to ${safeSource}.`,
+      bg: '#ecfdf5',
+      border: '#6ee7b7',
+      eyebrowColor: '#047857',
+      titleColor: '#065f46',
+      subColor: '#047857',
+    })}
 
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${safeCustomerName},
-    </h2>
-    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      Your refund of <strong>₹${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> has been confirmed as credited to <strong>${safeSource}</strong>. Here are your official bank tracking reference numbers for your records.
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Your refund of <strong>&#8377;${refundFormatted}</strong> for order <strong>${safeOrderName}</strong> is confirmed as credited to <strong>${safeSource}</strong>.
     </p>
 
-    <!-- Primary RRN / ARN Highlight Box -->
-    <div style="background-color: #f0fdf4; border: 2px solid #10b981; border-radius: 14px; padding: 20px; margin-bottom: 24px;">
-      <div style="font-size: 11px; font-weight: 800; color: #047857; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 12px;">
-        Official Bank Credit Reference
-      </div>
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="font-size: 13px;">
-        ${
-          safeRrn
-            ? `
-        <tr>
-          <td style="color: #065f46; font-weight: 700; padding-bottom: 10px;">Bank / UPI Refund RRN:</td>
-          <td align="right" style="padding-bottom: 10px;">
-            <code style="background: #ffffff; border: 1.5px solid #34d399; padding: 5px 12px; border-radius: 6px; font-weight: 800; color: #065f46; font-size: 15px; letter-spacing: 0.4px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeRrn}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-        ${
-          safeArn
-            ? `
-        <tr>
-          <td style="color: #065f46; font-weight: 600; padding-bottom: 10px;">Gateway Refund ARN / ID:</td>
-          <td align="right" style="padding-bottom: 10px;">
-            <code style="background: #ffffff; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-weight: 700; color: #0f172a; font-size: 13px; font-family: 'JetBrains Mono', Menlo, Consolas, monospace;">
-              ${safeArn}
-            </code>
-          </td>
-        </tr>`
-            : ''
-        }
-        <tr>
-          <td style="color: #475569; padding-bottom: 10px;">Refunded Amount:</td>
-          <td align="right" style="font-weight: 900; color: #059669; font-size: 17px; padding-bottom: 10px;">
-            ₹${refundFormatted}
-          </td>
-        </tr>
-        <tr>
-          <td style="color: #475569; padding-bottom: 10px;">Credited Source:</td>
-          <td align="right" style="font-weight: 700; color: #1d4ed8; padding-bottom: 10px;">
-            ${safeSource}
-          </td>
-        </tr>
-        ${
-          safeRefundId
-            ? `
-        <tr>
-          <td style="color: #475569; padding-bottom: 10px;">Shopify Refund ID:</td>
-          <td align="right" style="font-family: 'JetBrains Mono', Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: #334155; padding-bottom: 10px;">
-            ${safeRefundId}
-          </td>
-        </tr>`
-            : ''
-        }
-        <tr>
-          <td style="color: #475569;">Refund Date:</td>
-          <td align="right" style="font-weight: 600; color: #334155;">${dateDisplay}</td>
-        </tr>
-      </table>
-    </div>
+    ${renderDetailCard(
+      'Official Bank Credit Reference',
+      [
+        ...(safeRrn ? [{ label: 'Bank / UPI Refund RRN', value: safeRrn, mono: true, highlight: '#065f46' }] : []),
+        ...(safeArn ? [{ label: 'Gateway Refund ARN', value: safeArn, mono: true }] : []),
+        { label: 'Refunded Amount', value: `&#8377;${refundFormatted}`, highlight: '#059669' },
+        { label: 'Credited Source', value: safeSource, highlight: BRAND_NAVY },
+        ...(safeRefundId ? [{ label: 'Shopify Refund ID', value: safeRefundId, mono: true }] : []),
+        { label: 'Refund Date', value: dateDisplay },
+      ],
+      '#34d399'
+    )}
 
-    <div style="background: #f8fafc; border-left: 4px solid #2563eb; border-radius: 6px; padding: 14px 18px; margin-bottom: 20px; font-size: 12.5px; color: #334155; line-height: 1.6;">
-      <strong>Need help locating the credit?</strong> Search your bank or UPI statement for <strong>${safeRrn || safeArn || safeRefundId || safeOrderName}</strong>. You can also share this reference with your bank's support desk, or reach us at <strong>${CONTACT_EMAIL}</strong> / WhatsApp <strong>${SUPPORT_PHONE}</strong>.
-    </div>
+    <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; border-left: 4px solid ${BRAND_NAVY}; border-radius: 6px; margin-bottom: 22px;">
+      <tr>
+        <td class="email-text" style="padding: 12px 16px; font-size: 12.5px; color: #334155; line-height: 1.55;">
+          Search your bank or UPI statement for <strong>${safeRrn || safeArn || safeRefundId || safeOrderName}</strong>, or share this reference with your bank if needed.
+        </td>
+      </tr>
+    </table>
 
-    ${renderItemsSummary(data.items, numericAmount)}
+    ${renderItemsSummary(data.items, numericAmount, { heading: 'Refunded Item(s)', totalLabel: 'Refund Total' })}
   `;
 
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'refunds@youthnic.com',
+      badgeText: 'Refund Credited',
       badgeBg: '#ecfdf5',
-      badgeColor: '#059669',
-      badgeBorder: '#a7f3d0',
+      badgeColor: '#065f46',
+      badgeBorder: '#6ee7b7',
     }),
   };
 }
 
-/**
- * 4. CUSTOMER SUPPORT REPLY TEMPLATE (From: support@youthnic.com)
- * Sent for support inquiries, customer care responses, and general helpdesk tickets.
- */
+/** 4. CUSTOMER SUPPORT REPLY */
 export function renderSupportReplyEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = data.customMessage?.split('\n')[0]?.substring(0, 80) || `Regarding Order ${data.orderName} — Youthnic Customer Care`;
-  const preheader = `Official response from Youthnic Customer Care regarding order ${data.orderName}.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Valued Customer');
+  const subject = data.orderName ? `Re: Order ${data.orderName} · Youthnic Support` : `Support Update · ${BRAND_NAME}`;
+  const preheader = `Response from Youthnic Support regarding order ${data.orderName}.`;
 
   const content = `
-    <!-- Support Badge Banner -->
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="36" valign="middle" style="font-size: 24px;">💬</td>
-          <td>
-            <div style="font-size: 14px; font-weight: 800; color: #0f172a;">Official Message from Youthnic Customer Support</div>
-            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">
-              Regarding order ${data.orderName} · Surat Customer Care Desk
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Youthnic Support',
+      title: 'Update on Your Inquiry',
+      subtitle: `Regarding order ${safeOrderName}`,
+      bg: '#f1f5f9',
+      border: '#cbd5e1',
+      eyebrowColor: BRAND_NAVY,
+      titleColor: BRAND_NAVY,
+      subColor: '#475569',
+    })}
 
-    <!-- Salutation -->
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${data.customerName || 'Valued Customer'},
-    </h2>
+    <p class="email-text" style="margin: 0 0 12px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
 
-    <!-- Agent Response Message Box -->
-    <div style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 22px; margin-bottom: 24px; font-size: 14px; color: #1e293b; line-height: 1.7; white-space: pre-wrap; box-shadow: 0 2px 8px rgba(0,0,0,0.02);">
-${data.customMessage || 'Thank you for contacting Youthnic. Our customer care desk has reviewed your inquiry and is happy to assist you.'}
-    </div>
+    <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; margin-bottom: 20px;">
+      <tr>
+        <td class="email-text" style="padding: 18px 20px; font-size: 14px; color: #1e293b; line-height: 1.65; white-space: pre-wrap;">${data.customMessage || 'Thank you for reaching out to Youthnic. Our team has reviewed your request and is happy to help.'}</td>
+      </tr>
+    </table>
 
     ${
       data.waybillNumber
-        ? `
-    <!-- Tracking Quick Reference -->
-    <div style="background: #f1f5f9; border-radius: 10px; padding: 14px 18px; margin-bottom: 24px; font-size: 13px; color: #475569;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td>
-            <strong>Shipment Tracking:</strong> ${resolveTrackingLink(data).courierName} AWB <code style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-family: monospace;">${data.waybillNumber}</code>
-          </td>
-          <td align="right">
-            <a href="${resolveTrackingLink(data).url}" target="_blank" style="color: #2563eb; text-decoration: none; font-weight: 750;">
-              Track Live ↗
-            </a>
-          </td>
-        </tr>
-      </table>
-    </div>
-    `
+        ? renderDetailCard('Quick Tracking', [
+            { label: 'Courier', value: escapeEmailHtml(resolveTrackingLink(data).courierName) },
+            { label: 'AWB Number', value: escapeEmailHtml(data.waybillNumber), mono: true },
+          ]) +
+          `<div style="text-align: center; margin-bottom: 22px;">
+            ${renderPrimaryButton('Track Shipment Live →', resolveTrackingLink(data).url, BRAND_NAVY)}
+          </div>`
         : ''
     }
-
-    <!-- Reply Guidance Callout -->
-    <div style="background: #eff6ff; border-radius: 10px; padding: 14px 18px; margin-bottom: 24px; font-size: 12.5px; color: #1e40af; line-height: 1.6;">
-      <strong>Need more assistance?</strong> Simply reply directly to this email at <strong>${CONTACT_EMAIL}</strong> or message our dedicated WhatsApp desk at <strong>${SUPPORT_PHONE}</strong>.
-    </div>
 
     ${data.items && data.items.length > 0 ? renderItemsSummary(data.items, data.totalAmount) : ''}
   `;
@@ -925,54 +1023,53 @@ ${data.customMessage || 'Thank you for contacting Youthnic. Our customer care de
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'support@youthnic.com',
+      badgeText: 'Support Reply',
       badgeBg: '#eff6ff',
-      badgeColor: '#1d4ed8',
+      badgeColor: '#1e3a8a',
       badgeBorder: '#bfdbfe',
     }),
   };
 }
 
-/**
- * 5. RETURN RECEIVED EMAIL TEMPLATE (From: returns@youthnic.com)
- */
+/** 5. RETURN RECEIVED */
 export function renderReturnReceivedEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = `Return Package Received at Surat Hub: Order ${data.orderName}`;
-  const preheader = `Your returned parcel for order ${data.orderName} has arrived safely at our Surat hub and is undergoing inspection.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Valued Customer');
+  const subject = `Return Received at Surat Hub · Order ${data.orderName}`;
+  const preheader = `We received your return for order ${data.orderName}. Quality check is now in progress.`;
 
   const content = `
-    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td width="36" valign="middle" style="font-size: 24px;">📦</td>
-          <td>
-            <div style="font-size: 14px; font-weight: 800; color: #065f46;">Return Item Safely Received at Surat Hub</div>
-            <div style="font-size: 12px; color: #047857; margin-top: 2px;">
-              Our warehouse quality control team has checked in your package.
-            </div>
-          </td>
-        </tr>
-      </table>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Warehouse Check-In',
+      title: 'Return Parcel Received',
+      subtitle: 'Our team is now completing the quality check at our Surat hub.',
+      bg: '#ecfdf5',
+      border: '#a7f3d0',
+      eyebrowColor: '#047857',
+      titleColor: '#065f46',
+      subColor: '#047857',
+    })}
 
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${data.customerName || 'Valued Customer'},
-    </h2>
-    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      We have safely received your returned package for order <strong>${data.orderName}</strong> at our Surat Fulfillment Center.
+    ${renderStepProgress([
+      { label: 'Pickup Completed', state: 'done' },
+      { label: 'Quality Check', state: 'active' },
+      { label: 'Refund Issued', state: 'pending' },
+    ])}
+
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Your returned parcel for order <strong>${safeOrderName}</strong> has arrived safely at our Surat hub. Our quality team will inspect it within 24 hours, and once approved your refund will be issued directly to your original payment source.
     </p>
 
-    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 20px; font-size: 13px; color: #334155; line-height: 1.6;">
-      Our quality control team will inspect the item within the next 24 hours. Once verified free of issues, your 100% refund will be disbursed immediately to your original payment mode via <strong>refunds@youthnic.com</strong>.
-    </div>
-
-    ${renderItemsSummary(data.items, data.totalAmount)}
+    ${renderItemsSummary(data.items, data.totalAmount, { heading: 'Returned Item(s)', totalLabel: 'Estimated Refund Value' })}
   `;
 
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'returns@youthnic.com',
+      badgeText: 'Return Received',
       badgeBg: '#ecfdf5',
       badgeColor: '#065f46',
       badgeBorder: '#a7f3d0',
@@ -980,44 +1077,37 @@ export function renderReturnReceivedEmail(data: EmailTemplateData): { subject: s
   };
 }
 
-/**
- * 6. DISPATCH SLA DELAY TEMPLATE
- */
+/** 6. DISPATCH SLA DELAY */
 export function renderDispatchDelayEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = `Order ${data.orderName}: Handcrafted Quality Inspection & Dispatch Update`;
-  const preheader = `Your Youthnic order is currently undergoing final quality inspection before express dispatch.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Customer');
+  const subject = `Dispatch Update · Order ${data.orderName}`;
+  const preheader = `Your order ${data.orderName} is completing final quality inspection before dispatch.`;
 
   const content = `
-    <div style="background-color: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px;">
-      <div style="font-size: 13.5px; font-weight: 750; color: #6d28d9;">Quality Inspection & Dispatch Schedule</div>
-      <div style="font-size: 12px; color: #7c3aed; margin-top: 2px;">
-        Every garment undergoes detailed hand-inspection at our Surat center before dispatch.
-      </div>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Dispatch Update',
+      title: 'Quality Check in Progress',
+      subtitle: 'Every garment passes a final inspection at our Surat hub before leaving.',
+      bg: '#f5f3ff',
+      border: '#ddd6fe',
+      eyebrowColor: '#6d28d9',
+      titleColor: '#4c1d95',
+      subColor: '#5b21b6',
+    })}
 
-    <h2 class="hero-title" style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
-      Dear ${data.customerName || 'Customer'},
-    </h2>
-    <p style="margin: 0 0 18px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      Thank you for your order <strong>${data.orderName}</strong>. Our artisans and quality specialists in Surat are completing the final finishing and sizing inspection for your garments.
+    <p class="email-text" style="margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #0f172a;">
+      Hi ${safeCustomerName},
+    </p>
+    <p class="email-text" style="margin: 0 0 20px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Thank you for your patience on order <strong>${safeOrderName}</strong>. Our specialists are completing finishing and packing checks so your pieces arrive ready to wear.
     </p>
 
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 24px; font-size: 13px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 8px;">Current Stage:</td>
-          <td align="right" style="font-weight: 700; color: #6d28d9; padding-bottom: 8px;">Final Quality Check & Packaging</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 8px;">Origin Center:</td>
-          <td align="right" style="font-weight: 600; color: #0f172a; padding-bottom: 8px;">Surat Hub, Gujarat</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b;">Expected Dispatch Date:</td>
-          <td align="right" style="font-weight: 800; color: #059669;">${data.newEstimatedDelivery || 'Within 24-36 Hours'}</td>
-        </tr>
-      </table>
-    </div>
+    ${renderDetailCard('Dispatch Schedule', [
+      { label: 'Current Stage', value: 'Final Quality Check &amp; Packing', highlight: '#5b21b6' },
+      { label: 'Origin Hub', value: 'Surat, Gujarat' },
+      { label: 'Expected Dispatch', value: escapeEmailHtml(data.newEstimatedDelivery || 'Within 24–36 hours'), highlight: '#059669' },
+    ])}
 
     ${renderItemsSummary(data.items, data.totalAmount)}
   `;
@@ -1025,55 +1115,51 @@ export function renderDispatchDelayEmail(data: EmailTemplateData): { subject: st
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
+      badgeText: 'Dispatch Update',
       badgeBg: '#f5f3ff',
-      badgeColor: '#6d28d9',
+      badgeColor: '#5b21b6',
       badgeBorder: '#ddd6fe',
     }),
   };
 }
 
-/**
- * 7. IN-TRANSIT REGULAR UPDATE
- */
+/** 7. IN-TRANSIT UPDATE */
 export function renderInTransitEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = `Your Youthnic Order ${data.orderName} is on Its Way!`;
-  const preheader = `Live tracking update: Order ${data.orderName} is in transit with ${data.courier || 'Delhivery'}.`;
+  const { url: trackingUrl, courierName, isVelocity } = resolveTrackingLink(data);
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const subject = `Order ${data.orderName} is on Its Way`;
+  const preheader = `Order ${data.orderName} departed Surat and is in transit with ${courierName}.`;
 
   const content = `
-    <div style="text-align: center; margin-bottom: 24px;">
-      <span style="display: inline-block; background-color: #eff6ff; color: #2563eb; font-weight: 700; font-size: 12px; padding: 4px 12px; border-radius: 20px; margin-bottom: 8px;">
-        IN TRANSIT
-      </span>
-      <h2 style="margin: 0; font-size: 22px; font-weight: 800; color: #0f172a;">
-        Your Package is on the Move!
-      </h2>
-      <p style="margin: 6px 0 0 0; font-size: 14px; color: #64748b;">
-        Order <strong>${data.orderName}</strong> has departed our Surat center and is en route.
-      </p>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'In Transit',
+      title: 'Your Package Is on the Move',
+      subtitle: `Order ${safeOrderName} departed our Surat hub and is en route to you.`,
+      bg: '#eff6ff',
+      border: '#bfdbfe',
+      eyebrowColor: '#1d4ed8',
+      titleColor: BRAND_NAVY,
+      subColor: '#334155',
+      center: true,
+    })}
 
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin-bottom: 24px; font-size: 13px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 8px;">AWB Tracking:</td>
-          <td align="right" style="font-weight: 700; color: #0f172a; padding-bottom: 8px;">${data.waybillNumber || '—'}</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b; padding-bottom: 8px;">Courier:</td>
-          <td align="right" style="font-weight: 600; color: #0f172a; padding-bottom: 8px;">${resolveTrackingLink(data).courierName}</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b;">Latest Hub Location:</td>
-          <td align="right" style="font-weight: 600; color: #2563eb;">${data.currentLocation || 'In Transit'}</td>
-        </tr>
-      </table>
-    </div>
+    ${renderStepProgress([
+      { label: 'Packed', state: 'done' },
+      { label: 'In Transit', state: 'active' },
+      { label: 'Delivered', state: 'pending' },
+    ])}
 
-    <div style="text-align: center; margin-bottom: 28px;">
-      <a href="${resolveTrackingLink(data).url}" target="_blank" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
-        Track Shipment Live →
-      </a>
+    ${renderDetailCard('Live Tracking Details', [
+      { label: 'AWB Tracking', value: escapeEmailHtml(data.waybillNumber || '—'), mono: true },
+      { label: 'Courier', value: escapeEmailHtml(courierName) },
+      { label: 'Latest Hub', value: escapeEmailHtml(data.currentLocation || 'In Transit'), highlight: '#1d4ed8' },
+    ])}
+
+    <div style="text-align: center; margin: 22px 0 22px 0;">
+      ${renderPrimaryButton('Track Shipment Live →', trackingUrl, BRAND_NAVY)}
+      <div class="email-muted" style="font-size: 11px; color: #64748b; margin-top: 8px;">
+        Live tracking powered by ${isVelocity ? 'Velocity Shipping' : 'Delhivery Express'}
+      </div>
     </div>
 
     ${renderItemsSummary(data.items, data.totalAmount)}
@@ -1082,62 +1168,65 @@ export function renderInTransitEmail(data: EmailTemplateData): { subject: string
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
+      badgeText: 'In Transit',
       badgeBg: '#eff6ff',
-      badgeColor: '#2563eb',
+      badgeColor: '#1d4ed8',
       badgeBorder: '#bfdbfe',
     }),
   };
 }
 
-/**
- * 8. OUT FOR DELIVERY
- */
+/** 8. OUT FOR DELIVERY */
 export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: string; html: string } {
   const { url: trackingUrl, isVelocity } = resolveTrackingLink(data);
   const courierLabel = isVelocity ? 'Velocity' : 'Delhivery';
   const courierFull = isVelocity ? 'Velocity Shipping' : 'Delhivery Express';
-  const isCod = data.paymentMethod?.toLowerCase().includes('cod');
-  const subject = `🚚 Out for Delivery Today: Order ${data.orderName}`;
-  const preheader = `Your order is out for delivery today with ${courierFull}!`;
+  const isCod = Boolean(data.paymentMethod?.toLowerCase().includes('cod'));
+  const subject = `Out for Delivery Today · Order ${data.orderName}`;
+  const preheader = `Order ${data.orderName} is out for delivery today with ${courierFull}.`;
+
+  const codBlock = isCod
+    ? `
+    <table role="presentation" class="email-tone-amber" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #fffbeb; border: 1.5px dashed #f59e0b; border-radius: 10px; margin-bottom: 20px;">
+      <tr>
+        <td align="center" style="padding: 16px 20px;">
+          <div class="email-tone-amber-sub" style="font-size: 11px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: #b45309;">
+            Pay on Delivery
+          </div>
+          <div class="email-tone-amber-title" style="font-size: 24px; font-weight: 800; color: #78350f; margin: 4px 0;">
+            &#8377;${formatInrAmount(data.totalAmount || 0)}
+          </div>
+          <div class="email-tone-amber-sub" style="font-size: 12.5px; color: #92400e;">
+            Please keep the payable amount ready via UPI or exact change for the delivery executive.
+          </div>
+        </td>
+      </tr>
+    </table>`
+    : '';
 
   const content = `
-    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px; text-align: center;">
-      <div style="font-size: 12px; font-weight: 800; color: #059669; letter-spacing: 1px; text-transform: uppercase;">
-        ARRIVING TODAY
-      </div>
-      <h2 style="margin: 4px 0 0 0; font-size: 22px; font-weight: 800; color: #065f46;">
-        Your Package is Out for Delivery!
-      </h2>
-      <div style="font-size: 13.5px; color: #047857; margin-top: 4px;">
-        The ${courierLabel} delivery executive will arrive at your address today.
-      </div>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Arriving Today',
+      title: 'Out for Delivery',
+      subtitle: `The ${courierLabel} delivery executive will arrive at your address today.`,
+      bg: '#ecfdf5',
+      border: '#a7f3d0',
+      eyebrowColor: '#047857',
+      titleColor: '#065f46',
+      subColor: '#047857',
+      center: true,
+    })}
 
-    ${
-      isCod
-        ? `
-    <div style="background-color: #fef3c7; border: 2px dashed #f59e0b; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px; text-align: center;">
-      <div style="font-size: 11.5px; font-weight: 800; color: #b45309; text-transform: uppercase;">Cash on Delivery Notice</div>
-      <div style="font-size: 24px; font-weight: 900; color: #92400e; margin: 4px 0;">
-        ₹${data.totalAmount || 0}
-      </div>
-      <div style="font-size: 12.5px; color: #78350f;">
-        Please keep cash or your UPI app ready for the courier agent upon arrival.
-      </div>
-    </div>`
-        : ''
-    }
+    ${codBlock}
 
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin-bottom: 24px; font-size: 13px;">
-      <div style="color: #64748b; margin-bottom: 4px;">Delivery Address:</div>
-      <div style="font-weight: 600; color: #0f172a; line-height: 1.4;">${data.customerAddress || 'Customer Address on Record'}</div>
-    </div>
+    ${renderDetailCard('Delivery Details', [
+      { label: 'Order', value: escapeEmailHtml(data.orderName) },
+      { label: 'Courier', value: courierFull },
+      { label: 'Delivery Address', value: escapeEmailHtml(data.customerAddress || 'Your address on record') },
+    ])}
 
-    <div style="text-align: center; margin-bottom: 28px;">
-      <a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
-        View Delivery Agent Status →
-      </a>
+    <div style="text-align: center; margin: 22px 0 22px 0;">
+      ${renderPrimaryButton('View Delivery Status →', trackingUrl, '#065f46')}
     </div>
 
     ${renderItemsSummary(data.items, data.totalAmount)}
@@ -1146,104 +1235,107 @@ export function renderOutForDeliveryEmail(data: EmailTemplateData): { subject: s
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
+      badgeText: 'Arriving Today',
       badgeBg: '#ecfdf5',
-      badgeColor: '#059669',
+      badgeColor: '#065f46',
       badgeBorder: '#a7f3d0',
     }),
   };
 }
 
-/**
- * 9. NDR / RESCHEDULE
- */
+/** 9. NDR / DELIVERY ATTEMPT UNSUCCESSFUL */
 export function renderNdrEmail(data: EmailTemplateData): { subject: string; html: string } {
   const { url: trackingUrl, courierName } = resolveTrackingLink(data);
-  const subject = `⚠️ Delivery Attempt Unsuccessful: Order ${data.orderName}`;
-  const preheader = `${courierName} could not complete delivery today. Confirm your address to reschedule.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Customer');
+  const subject = `Delivery Attempt Unsuccessful · Order ${data.orderName}`;
+  const preheader = `${courierName} could not complete delivery today. Confirm your details to schedule a re-attempt.`;
 
   const content = `
-    <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
-      <div style="font-size: 12px; font-weight: 800; color: #dc2626; text-transform: uppercase;">Action Requested</div>
-      <h2 style="margin: 4px 0 0 0; font-size: 20px; font-weight: 800; color: #991b1b;">
-        Delivery Attempt Unsuccessful
-      </h2>
-      <div style="font-size: 13px; color: #b91c1c; margin-top: 4px;">
-        Reason: ${data.delayReason || 'Customer unavailable or contact number unanswered'}.
-      </div>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Action Needed',
+      title: 'Delivery Attempt Unsuccessful',
+      subtitle: `Reason: ${escapeEmailHtml(data.delayReason || 'Customer unavailable or phone unanswered')}.`,
+      bg: '#fef2f2',
+      border: '#fecaca',
+      eyebrowColor: '#b91c1c',
+      titleColor: '#991b1b',
+      subColor: '#b91c1c',
+    })}
 
-    <p style="font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 20px;">
-      Hi ${data.customerName || 'Customer'}, ${courierName} attempted to deliver your order <strong>${data.orderName}</strong> today but was unable to complete the handover.
-      To prevent this order from being returned to our Surat warehouse, please verify your details or request a re-attempt.
+    <p class="email-text" style="margin: 0 0 18px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+      Hi ${safeCustomerName}, ${courierName} attempted to deliver your order <strong>${safeOrderName}</strong> today but could not complete the handover. Please confirm your address or request a re-attempt to prevent the parcel from returning to Surat.
     </p>
 
-    ${data.waybillNumber ? `
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; font-size: 13px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 6px;">AWB Tracking:</td>
-          <td align="right" style="font-weight: 700; color: #0f172a; padding-bottom: 6px;">${data.waybillNumber}</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b;">Courier:</td>
-          <td align="right" style="font-weight: 600; color: #0f172a;">${courierName}</td>
-        </tr>
-      </table>
-    </div>` : ''}
+    ${
+      data.waybillNumber
+        ? renderDetailCard('Shipment Reference', [
+            { label: 'AWB Tracking', value: escapeEmailHtml(data.waybillNumber), mono: true },
+            { label: 'Courier', value: escapeEmailHtml(courierName) },
+          ])
+        : ''
+    }
 
-    <div style="text-align: center; margin-bottom: 24px;">
-      <a href="${data.actionUrl || trackingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #dc2626; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
-        Confirm Address & Request Re-Attempt →
-      </a>
+    <div style="text-align: center; margin: 22px 0 20px 0;">
+      ${renderPrimaryButton('Confirm Address &amp; Request Re-Attempt →', data.actionUrl || trackingUrl, '#991b1b')}
     </div>
 
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; font-size: 12.5px; color: #64748b;">
-      Need immediate help? Reply to this email or message our WhatsApp desk at <strong>${SUPPORT_PHONE}</strong> with your preferred delivery time.
+    <div class="email-subcard email-text" style="background-color: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 16px; font-size: 12.5px; color: #475569; line-height: 1.5;">
+      Need help right away? Reply to this email or message us on WhatsApp at <strong>${SUPPORT_PHONE}</strong> with your preferred delivery slot.
     </div>
+
+    ${renderItemsSummary(data.items, data.totalAmount)}
   `;
 
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
+      badgeText: 'Action Needed',
       badgeBg: '#fef2f2',
-      badgeColor: '#dc2626',
+      badgeColor: '#991b1b',
       badgeBorder: '#fecaca',
     }),
   };
 }
 
-/**
- * 10. DELIVERED
- */
+/** 10. DELIVERED */
 export function renderDeliveredEmail(data: EmailTemplateData): { subject: string; html: string } {
   const { courierName } = resolveTrackingLink(data);
-  const subject = `🎉 Order Delivered: Enjoy Your Youthnic Wear! (${data.orderName})`;
-  const preheader = `Your order ${data.orderName} has been delivered. Easy 7-day size exchange available.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const subject = `Order Delivered · ${data.orderName}`;
+  const preheader = `Order ${data.orderName} has been delivered by ${courierName}. Easy 7-day size exchange available.`;
+  const exchangeUrl = `https://wa.me/917984984563?text=${encodeURIComponent(`Hi Youthnic, I would like to request a size exchange for order ${data.orderName}`)}`;
 
   const content = `
-    <div style="text-align: center; margin-bottom: 24px;">
-      <div style="font-size: 40px; margin-bottom: 8px;">🌸</div>
-      <h2 style="margin: 0; font-size: 22px; font-weight: 800; color: #0f172a;">
-        Your Package Has Arrived!
-      </h2>
-      <p style="margin: 8px 0 0 0; font-size: 14px; color: #64748b;">
-        Your order <strong>${data.orderName}</strong> was successfully delivered by ${courierName}.
-      </p>
-    </div>
+    ${renderStatusBanner({
+      eyebrow: 'Delivered',
+      title: 'Your Package Has Arrived',
+      subtitle: `Order ${safeOrderName} was successfully delivered by ${courierName}.`,
+      bg: '#ecfdf5',
+      border: '#a7f3d0',
+      eyebrowColor: '#047857',
+      titleColor: '#065f46',
+      subColor: '#047857',
+      center: true,
+    })}
 
-    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px; text-align: center;">
-      <div style="font-size: 13.5px; font-weight: 750; color: #065f46;">Hassle-Free 7-Day Size Exchange</div>
-      <div style="font-size: 12px; color: #047857; margin-top: 4px;">
-        Garment too loose or tight? Our Surat team offers instant size swaps.
-      </div>
-      <div style="margin-top: 12px;">
-        <a href="https://wa.me/917984984563?text=Hi%20Youthnic,%20I%20would%20like%20to%20request%20a%20size%20exchange%20for%20order%20${data.orderName}" target="_blank" style="display: inline-block; background-color: #059669; color: #ffffff; font-size: 12px; font-weight: 700; text-decoration: none; padding: 8px 18px; border-radius: 6px;">
-          Request Exchange on WhatsApp →
-        </a>
-      </div>
-    </div>
+    ${renderStepProgress([
+      { label: 'Packed', state: 'done' },
+      { label: 'In Transit', state: 'done' },
+      { label: 'Delivered', state: 'done' },
+    ])}
+
+    <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px; margin-bottom: 22px;">
+      <tr>
+        <td align="center" style="padding: 18px 20px;">
+          <div class="email-text" style="font-size: 14px; font-weight: 700; color: ${BRAND_NAVY};">Easy 7-Day Size Exchange</div>
+          <div class="email-muted" style="font-size: 12.5px; color: #64748b; margin: 4px 0 14px 0;">
+            Need a different fit? Our team can arrange a quick size swap for you.
+          </div>
+          ${renderPrimaryButton('Request Exchange on WhatsApp →', exchangeUrl, BRAND_NAVY)}
+        </td>
+      </tr>
+    </table>
 
     ${renderItemsSummary(data.items, data.totalAmount)}
   `;
@@ -1251,41 +1343,38 @@ export function renderDeliveredEmail(data: EmailTemplateData): { subject: string
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'delivery@youthnic.com',
+      badgeText: 'Delivered',
       badgeBg: '#ecfdf5',
-      badgeColor: '#059669',
+      badgeColor: '#065f46',
       badgeBorder: '#a7f3d0',
     }),
   };
 }
 
-/**
- * 11. ORDER CONFIRMED
- */
+/** 11. ORDER CONFIRMED */
 export function renderOrderConfirmedEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = `Order Confirmed: ${data.orderName} — Thank You for Choosing Youthnic`;
-  const preheader = `We have received your order ${data.orderName}. Our Surat team is preparing your package.`;
+  const safeOrderName = escapeEmailHtml(data.orderName);
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Customer');
+  const subject = `Order Confirmed · ${data.orderName}`;
+  const preheader = `Thank you for ordering from Youthnic. Order ${data.orderName} is confirmed and being prepared.`;
 
   const content = `
-    <h2 style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #0f172a;">
-      Thank You for Your Order, ${data.customerName || 'Customer'}!
-    </h2>
-    <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #475569;">
-      We have confirmed your order <strong>${data.orderName}</strong>. Our Surat fulfillment center will carefully pack and dispatch your garments shortly.
-    </p>
+    ${renderStatusBanner({
+      eyebrow: 'Order Confirmed',
+      title: `Thank You, ${safeCustomerName}`,
+      subtitle: `Order ${safeOrderName} is confirmed and queued for dispatch from Surat.`,
+      bg: '#f8fafc',
+      border: '#cbd5e1',
+      eyebrowColor: BRAND_NAVY,
+      titleColor: BRAND_NAVY,
+      subColor: '#475569',
+    })}
 
-    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 24px; font-size: 13px;">
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        <tr>
-          <td style="color: #64748b; padding-bottom: 8px;">Payment Mode:</td>
-          <td align="right" style="font-weight: 600; color: #0f172a; padding-bottom: 8px;">${data.paymentMethod || 'Prepaid'}</td>
-        </tr>
-        <tr>
-          <td style="color: #64748b;">Shipping Destination:</td>
-          <td align="right" style="font-weight: 600; color: #0f172a;">${data.customerAddress || 'India'}</td>
-        </tr>
-      </table>
-    </div>
+    ${renderDetailCard('Order Summary', [
+      { label: 'Order Number', value: safeOrderName },
+      { label: 'Payment Mode', value: escapeEmailHtml(data.paymentMethod || 'Prepaid') },
+      { label: 'Shipping To', value: escapeEmailHtml(data.customerAddress || 'India') },
+    ])}
 
     ${renderItemsSummary(data.items, data.totalAmount)}
   `;
@@ -1293,37 +1382,33 @@ export function renderOrderConfirmedEmail(data: EmailTemplateData): { subject: s
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: 'support@youthnic.com',
-      badgeBg: '#f8fafc',
-      badgeColor: '#0f172a',
-      badgeBorder: '#e2e8f0',
+      badgeText: 'Order Confirmed',
+      badgeBg: '#f1f5f9',
+      badgeColor: BRAND_NAVY,
+      badgeBorder: '#cbd5e1',
     }),
   };
 }
 
-/**
- * 12. CUSTOM EMAIL
- */
+/** 12. CUSTOM EMAIL */
 export function renderCustomEmail(data: EmailTemplateData): { subject: string; html: string } {
-  const subject = data.orderName ? `Important Update regarding Order ${data.orderName}` : `A Message from ${BRAND_NAME}`;
-  const preheader = data.customMessage?.slice(0, 100) || `Updates from ${BRAND_NAME} Customer Desk`;
+  const safeCustomerName = escapeEmailHtml(data.customerName || 'Customer');
+  const subject = data.orderName ? `Update on Order ${data.orderName} · Youthnic` : `Message from ${BRAND_NAME}`;
+  const preheader = data.customMessage?.slice(0, 100) || `Order update from ${BRAND_NAME}`;
 
   const content = `
-    <h2 style="margin: 0 0 16px 0; font-size: 20px; font-weight: 800; color: #0f172a;">
-      Dear ${data.customerName || 'Customer'},
-    </h2>
-    <div style="font-size: 14px; line-height: 1.7; color: #334155; margin-bottom: 24px;">
-      ${data.customHtml ? data.customHtml : `<div style="white-space: pre-line;">${data.customMessage || 'We hope you are enjoying your experience with Youthnic.'}</div>`}
+    <p class="email-text" style="margin: 0 0 12px 0; font-size: 16px; font-weight: 700; color: ${BRAND_NAVY};">
+      Hi ${safeCustomerName},
+    </p>
+    <div class="email-text" style="font-size: 14px; line-height: 1.65; color: #334155; margin-bottom: 22px;">
+      ${data.customHtml ? data.customHtml : `<div style="white-space: pre-line;">${data.customMessage || 'Thank you for shopping with Youthnic.'}</div>`}
     </div>
 
     ${
       data.actionUrl
-        ? `
-    <div style="text-align: center; margin-bottom: 28px;">
-      <a href="${data.actionUrl}" target="_blank" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 8px;">
-        View Details →
-      </a>
-    </div>`
+        ? `<div style="text-align: center; margin: 22px 0 22px 0;">
+            ${renderPrimaryButton('View Details →', data.actionUrl, BRAND_NAVY)}
+          </div>`
         : ''
     }
 
@@ -1333,54 +1418,7 @@ export function renderCustomEmail(data: EmailTemplateData): { subject: string; h
   return {
     subject,
     html: baseEmailLayout(content, preheader, {
-      badgeText: data.badgeText || 'Customer Notification',
+      badgeText: data.badgeText || 'Order Update',
     }),
   };
-}
-
-// ─── Itemized Summary Helper ─────────────────────────────
-function renderItemsSummary(items?: EmailTemplateData['items'], totalAmount?: number): string {
-  if (!items || items.length === 0) return '';
-
-  const rows = items
-    .map(
-      (item) => `
-    <tr>
-      <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9;">
-        <strong style="color: #0f172a; font-size: 12.5px; display: block;">${item.title}</strong>
-        ${item.variantTitle ? `<span style="font-size: 11px; color: #64748b;">Variant: ${item.variantTitle}</span>` : ''}
-      </td>
-      <td align="center" style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b; font-size: 12.5px;">
-        × ${item.quantity}
-      </td>
-      <td align="right" style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-weight: 700; color: #0f172a; font-size: 12.5px;">
-        ₹${(item.price * item.quantity).toLocaleString('en-IN')}
-      </td>
-    </tr>`
-    )
-    .join('');
-
-  return `
-    <div style="margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 18px;">
-      <div style="font-size: 12px; font-weight: 750; color: #475569; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px;">
-        Order Items Summary
-      </div>
-      <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-        ${rows}
-        ${
-          totalAmount !== undefined
-            ? `
-        <tr>
-          <td colspan="2" style="padding-top: 12px; font-size: 13.5px; font-weight: 750; color: #0f172a;">
-            Total Order Value
-          </td>
-          <td align="right" style="padding-top: 12px; font-size: 15px; font-weight: 900; color: #0f172a;">
-            ₹${totalAmount.toLocaleString('en-IN')}
-          </td>
-        </tr>`
-            : ''
-        }
-      </table>
-    </div>
-  `;
 }

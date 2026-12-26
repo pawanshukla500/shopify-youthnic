@@ -30,7 +30,8 @@ vi.mock('../src/config', () => ({
   config: {
     resend: {
       apiKey: 'test',
-      fromEmail: 'Youthnic <delivery@youthnic.com>',
+      fromEmail: 'Youthnic <support@youthnic.com>',
+      replyToEmail: 'support@youthnic.com',
       apiUrl: 'https://api.resend.com',
     },
     brand: {
@@ -78,15 +79,17 @@ describe('Youthnic email brand identity', () => {
     expect(logoMatch, `${ctx}: <img> tag present`).not.toBeNull();
     expect(logoMatch![0], `${ctx}: width attr`).toMatch(/width=/);
     expect(logoMatch![0], `${ctx}: height attr`).toMatch(/height=/);
-    // Brand tagline from config.
-    expect(html, `${ctx}: tagline`).toContain('Modernly Ethnic · Surat Fulfillment Center');
-    // ALL-CAPS legacy must be gone from this template too.
-    expect(html, `${ctx}: no DELIVERY@YOUTHNIC.COM`).not.toMatch(/DELIVERY@YOUTHNIC\.COM/);
-    expect(html, `${ctx}: no RETURN@YOUTHNIC.COM`).not.toMatch(/RETURN@YOUTHNIC\.COM/);
-    expect(html, `${ctx}: no REFUND@YOUTHNIC.COM`).not.toMatch(/REFUND@YOUTHNIC\.COM/);
-    expect(html, `${ctx}: no CONTACT@YOUTHNIC.COM`).not.toMatch(/CONTACT@YOUTHNIC\.COM/);
-    expect(html, `${ctx}: no singular return@ desk`).not.toContain('return@youthnic.com');
-    expect(html, `${ctx}: no singular refund@ desk`).not.toContain('refund@youthnic.com');
+    // Unified support@youthnic.com + removed verbose desk footer.
+    expect(html, `${ctx}: support@youthnic.com present`).toContain('support@youthnic.com');
+    expect(html, `${ctx}: no removed Customer Care block`).not.toContain('Youthnic Customer Care & Logistics Center');
+    expect(html, `${ctx}: no removed full street address`).not.toContain('Hi-tech Textile Centre');
+    expect(html, `${ctx}: no legacy desk emails`).not.toMatch(/(?:delivery|returns|refunds|return|refund|contact)@youthnic\.com/i);
+    // Verified storefront social links.
+    expect(html, `${ctx}: instagram`).toContain('https://www.instagram.com/youthnic.in');
+    expect(html, `${ctx}: facebook`).toContain('https://facebook.com/youthnic.in/');
+    expect(html, `${ctx}: pinterest`).toContain('https://in.pinterest.com/youthnic/');
+    // Container max-width <= 600px.
+    expect(html, `${ctx}: 600px card`).toContain('width="600"');
   }
 
   it('transit delay: brand invariants hold', () => {
@@ -97,39 +100,91 @@ describe('Youthnic email brand identity', () => {
       baseData
     );
     assertBrandInvariants(html, 'transit-delay');
-    expect(html).toMatch(/delivery@youthnic\.com/);
     expect(html).toMatch(/Track on Delhivery/);
   });
 
-  it('uses the current WhatsApp helpline in the shared customer-care footer', () => {
+  it('uses the current WhatsApp helpline and support email in the clean social footer', () => {
     const { html } = renderTransitDelay(baseData);
-    expect(html).toContain('+91 79849 84563');
     expect(html).toContain('https://wa.me/917984984563');
+    expect(html).toContain('mailto:support@youthnic.com');
     expect(html).not.toContain('88661 54721');
   });
 
-  it('return initiated: brand invariants hold', () => {
-    const { html } = renderReturnInitiated(baseData);
+  it('return initiated: brand invariants hold and renders returned product image', () => {
+    const { html } = renderReturnInitiated({
+      ...baseData,
+      courier: 'Velocity Reverse',
+      returnReason: 'Size too small',
+      items: [
+        {
+          title: 'Red Ajrakh Print Short Kurti',
+          variantTitle: 'Size: S',
+          quantity: 1,
+          price: 499,
+          imageUrl: 'https://cdn.shopify.com/s/files/1/0647/0215/2903/files/T86-Coffee-Red_AI_1.jpg?v=1791975049',
+        },
+      ],
+    });
     assertBrandInvariants(html, 'return-initiated');
-    expect(html).toMatch(/returns@youthnic\.com/);
+    expect(html).toContain('T86-Coffee-Red_AI_1.jpg');
+    expect(html).toContain('Red Ajrakh Print Short Kurti');
+    expect(html).toContain('Velocity Reverse');
   });
 
-  it('return refund: brand invariants hold', () => {
-    const { html } = renderReturnRefund(baseData);
+  it('return refund: brand invariants hold and renders refunded product image', () => {
+    const { html } = renderReturnRefund({
+      ...baseData,
+      refundAmount: 499,
+      refundRrn: '104611223344',
+      items: [
+        {
+          title: 'Red Ajrakh Print Short Kurti',
+          variantTitle: 'Size: S',
+          quantity: 1,
+          price: 499,
+          imageUrl: 'https://cdn.shopify.com/s/files/1/0647/0215/2903/files/T86-Coffee-Red_AI_1.jpg?v=1791975049',
+        },
+      ],
+    });
     assertBrandInvariants(html, 'return-refund');
-    expect(html).toMatch(/refunds@youthnic\.com/);
+    expect(html).toContain('T86-Coffee-Red_AI_1.jpg');
+    expect(html).toContain('104611223344');
   });
 
-  it('support reply: brand invariants hold', () => {
-    const { html } = renderSupportReply(baseData);
+  it('support reply: brand invariants hold and subject does not leak greeting line', () => {
+    const { subject, html } = renderSupportReply({
+      ...baseData,
+      customMessage: 'Hi Priya,\n\nWe checked your order.',
+    });
     assertBrandInvariants(html, 'support-reply');
-    expect(html).toMatch(/support@youthnic\.com/);
+    expect(subject).not.toBe('Hi Priya,');
+    expect(subject).toContain('#1001');
+  });
+
+  it('dark-mode contrast classes cover line prices, step labels, ref box, checklist, and footer link', () => {
+    const ret = renderReturnInitiated({
+      ...baseData,
+      items: [{ title: 'Kurti', quantity: 1, price: 499 }],
+    }).html;
+    expect(ret).toContain('email-tone-purple');
+    expect(ret).toContain('email-step-active');
+    expect(ret).toContain('email-cta-navy');
+    expect(ret).toContain('class="email-text email-row-border"');
+    expect(ret).toContain('class="email-link"');
+
+    const ref = renderReturnRefund({
+      ...baseData,
+      refundAmount: 499,
+      refundRrn: '104611223344',
+      items: [{ title: 'Kurti', quantity: 1, price: 499 }],
+    }).html;
+    expect(ref).toContain('email-tone-green');
+    expect(ref).toContain('email-hl-green');
   });
 
   it('ndr: brand invariants hold', () => {
     const { html } = renderNdrEmail(baseData);
     assertBrandInvariants(html, 'ndr');
-    expect(html).toMatch(/delivery@youthnic\.com/);
   });
 
   it('drops the fake PROP0000031386 fallback across all templates', () => {
@@ -145,15 +200,22 @@ describe('Youthnic email brand identity', () => {
     }
   });
 
-  it('Resend From header matches the desk printed on the template', () => {
-    expect(senderForTemplate('RETURN_INITIATED').from).toContain('returns@youthnic.com');
-    expect(senderForTemplate('RETURN_REFUND').replyTo).toBe('refunds@youthnic.com');
-    expect(senderForTemplate('IN_TRANSIT').from).toContain('delivery@youthnic.com');
-    expect(senderForTemplate('OUT_FOR_DELIVERY').replyTo).toBe('delivery@youthnic.com');
-    expect(senderForTemplate('NDR_ALERT').from).toContain('delivery@youthnic.com');
-    expect(senderForTemplate('ORDER_CONFIRMED').from).toContain('support@youthnic.com');
-    expect(senderForTemplate('SUPPORT_REPLY').replyTo).toBe('support@youthnic.com');
-    expect(senderForTemplate('DELIVERED').from).toContain('delivery@youthnic.com');
+  it('all templates send from unified Youthnic <support@youthnic.com>', () => {
+    for (const tpl of [
+      'RETURN_INITIATED',
+      'RETURN_REFUND',
+      'IN_TRANSIT',
+      'OUT_FOR_DELIVERY',
+      'NDR_ALERT',
+      'ORDER_CONFIRMED',
+      'SUPPORT_REPLY',
+      'DELIVERED',
+    ] as const) {
+      expect(senderForTemplate(tpl)).toEqual({
+        from: 'Youthnic <support@youthnic.com>',
+        replyTo: 'support@youthnic.com',
+      });
+    }
   });
 
   it('delhivery tracking link uses the official Delhivery URL', () => {

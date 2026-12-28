@@ -105,26 +105,82 @@ export function previewMockPlugin(): Plugin {
       id: 12, orderId: 6924, shopifyOrderName: '#26YOU6924',
       fromEmail: 'niki.p9ka@gmail.com', fromName: 'Nikita Prajapati', toEmail: 'contact@youthnic.com',
       subject: 'Urgent Follow-Up: Exchange Product Delivery Pending',
+      displaySubject: 'Exchange replacement pending dispatch (#26YOU6924-EX-FWD)',
+      issueSummary: 'CRITICAL: Replacement order #26YOU6924-EX-FWD (size XL) for #26YOU6924 is created (NEW) but NOT dispatched yet — reverse pickup already collected.',
+      ticketType: 'Exchange',
+      assignee: 'Surat Dispatch',
+      tags: ['Exchange', 'EX-FWD Critical', 'Delhivery'],
       bodyText: 'The incorrect size product has already been picked up; however I have not yet received the replacement product (XL).',
       cleanLatestText: 'The incorrect size product has already been picked up; however I have not yet received the replacement product (XL).',
       category: 'EXCHANGE_REQUEST', urgency: 'URGENT', sentiment: 'FRUSTRATED', status: 'OPEN',
       needsHuman: true, needsHumanReason: 'Critical exchange replacement dispatch pending (-EX-FWD)', llmHandled: false,
-      suggestedReply: 'Hi Nikita, we have escalated your replacement order #26YOU6924-EX-FWD (size XL) to our Surat dispatch team as critical priority.',
-      aiAnalysis: { confidence: 0.96, matchedBy: 'ORDER_NUMBER', exchangeAlert: { isCritical: true, parentOrderName: '#26YOU6924', exchangeOrderName: '#26YOU6924-EX-FWD' } },
-      createdAt: '2026-12-20T13:44:00Z', updatedAt: '2026-12-28T10:00:00Z', channel: 'EMAIL',
+      suggestedReply: 'Hi Nikita, we checked our system and see that your replacement order (#26YOU6924-EX-FWD, size XL) has not been dispatched yet. I have escalated it as CRITICAL with our Surat dispatch team and will share the live tracking number as soon as it ships.',
+      aiAnalysis: { confidence: 0.96, matchedBy: 'ORDER_NUMBER', exchangeAlert: { isCritical: true, parentOrderName: '#26YOU6924', exchangeOrderName: '#26YOU6924-EX-FWD', reason: 'CRITICAL: Exchange replacement order #26YOU6924-EX-FWD for #26YOU6924 is raised (NEW) but NOT dispatched yet (no AWB).' } },
+      sla: { firstResponseTargetMinutes: 60, resolutionTargetMinutes: 360, firstResponseDueAt: '2026-12-28T15:30:00Z', resolutionDueAt: '2026-12-28T20:00:00Z', firstResponseMet: false, firstResponseDurationMinutes: null, resolutionMet: false, resolutionDurationMinutes: null, firstResponseState: 'ON_TRACK', resolutionState: 'ON_TRACK' },
+      threadMessages: [
+        { id: 'm12-1', direction: 'INBOUND', authorName: 'Nikita Prajapati', authorEmail: 'niki.p9ka@gmail.com', subject: 'Urgent Follow-Up: Exchange Product Delivery Pending', body: 'The incorrect size product has already been picked up; however I have not yet received the replacement product (XL). Could you please provide the dispatch date and tracking number?', quoted: 'On 18 Dec 2026, Youthnic Returns <contact@youthnic.com> wrote:\n> Reverse pickup is booked for order #26YOU6924.', createdAt: '2026-12-28T12:10:00Z', via: 'GMAIL' },
+      ],
+      comments: [
+        { id: 'c12-1', authorName: 'Pawan Shukla', body: 'Flagged #26YOU6924-EX-FWD to Surat warehouse rack team — check XL stock before manifest.', createdAt: '2026-12-28T12:40:00Z' },
+      ],
+      agentTrace: {
+        traceId: 'tr_94f1a2c8e0b31d77',
+        modelUsed: 'muse-spark-1.3-contributor',
+        fallbackUsed: false,
+        circuitState: 'CLOSED',
+        injectionFlagged: false,
+        groundingWarnings: [],
+        hitlGate: { required: true, reason: 'Critical exchange replacement dispatch pending (-EX-FWD)' },
+        spans: [
+          { agent: 'sanitizer_hydrator', status: 'ok', latencyMs: 6, note: 'Cleaned quotes & matched sibling -EX-FWD order' },
+          { agent: 'muse_analyst', status: 'ok', latencyMs: 412, note: 'Model: muse-spark-1.3-contributor' },
+          { agent: 'grounding_guard', status: 'ok', latencyMs: 4, note: 'All order facts, courier & refs verified' },
+        ],
+        totalLatencyMs: 422,
+      },
+      createdAt: '2026-12-28T12:10:00Z', updatedAt: '2026-12-28T12:40:00Z', channel: 'EMAIL',
       order: sampleOrders[1],
     },
     {
       id: 11, orderId: 6808, shopifyOrderName: '#26YOU6808',
       fromEmail: 'nainatomar802@gmail.com', fromName: 'Naina Tomar', toEmail: 'contact@youthnic.com',
-      subject: 'Re: Refund status for order #26YOU6808',
+      subject: 'Re: ⭐ Naina, what did you think about Maroon Cotton Blend Kurta',
+      displaySubject: 'Follow-up on #26YOU6808 · Maroon Cotton Blend Kurta',
+      issueSummary: 'COD refund payout pending for #26YOU6808 — customer says details were sent earlier, needs permanent secure UPI/bank form link.',
+      ticketType: 'Refund',
+      assignee: null,
+      tags: ['Refund', 'COD Refund', 'Velocity'],
       bodyText: 'I have already sent it. Mera refund abhi tak nhi aaya hai order no 26YOU6808.',
       cleanLatestText: 'I have already sent it. Mera refund abhi tak nhi aaya hai order no 26YOU6808.',
-      category: 'RETURN_REQUEST', urgency: 'HIGH', sentiment: 'NEUTRAL', status: 'OPEN',
-      needsHuman: true, needsHumanReason: 'Return request needs pickup/COD refund check', llmHandled: false,
-      suggestedReply: 'Hi Naina, please submit your UPI/bank details using the secure permanent refund form for order #26YOU6808.',
-      aiAnalysis: { confidence: 0.94, matchedBy: 'ORDER_NUMBER' },
-      createdAt: '2026-12-28T09:18:00Z', updatedAt: '2026-12-28T10:00:00Z', channel: 'EMAIL',
+      lastYouthnicNote: 'Your return is currently in transit. Please share your UPI ID or bank account details.',
+      category: 'REFUND_STATUS', urgency: 'HIGH', sentiment: 'NEUTRAL', status: 'OPEN',
+      needsHuman: true, needsHumanReason: 'COD refund payout link needs confirmation', llmHandled: false,
+      codPortalLink: '/r/preview-naina',
+      suggestedReply: 'Hi Naina, thank you for letting us know you already shared your details for order #26YOU6808. We do not see them saved in our secure payout portal yet. Please submit your UPI ID or bank account once using the permanent link below (verified with the last 4 digits of your phone):\nhttps://shopify.youthnic.shop/r/preview-naina',
+      aiAnalysis: { confidence: 0.94, matchedBy: 'ORDER_NUMBER', codRefundNeeded: true, codReturnId: 41 },
+      sla: { firstResponseTargetMinutes: 240, resolutionTargetMinutes: 1440, firstResponseDueAt: '2026-12-28T17:00:00Z', resolutionDueAt: '2026-12-29T12:00:00Z', firstResponseMet: false, firstResponseDurationMinutes: null, resolutionMet: false, resolutionDurationMinutes: null, firstResponseState: 'ON_TRACK', resolutionState: 'ON_TRACK' },
+      threadMessages: [
+        { id: 'm11-1', direction: 'INBOUND', authorName: 'Naina Tomar', authorEmail: 'nainatomar802@gmail.com', subject: 'Re: Refund status #26YOU6808', body: 'Mera refund abhi tak nhi aaya hai order no 26YOU6808.', createdAt: '2026-12-28T10:15:00Z', via: 'GMAIL' },
+        { id: 'm11-2', direction: 'OUTBOUND', authorName: 'Youthnic Care', authorEmail: 'contact@youthnic.com', subject: 'Re: Refund status #26YOU6808', body: 'Hi Naina, your return is currently in transit. To help us initiate your refund quickly, please submit your UPI ID or bank details via the secure link.', createdAt: '2026-12-28T10:42:00Z', via: 'RESEND' },
+        { id: 'm11-3', direction: 'INBOUND', authorName: 'Naina Tomar', authorEmail: 'nainatomar802@gmail.com', subject: 'Re: Refund status #26YOU6808', body: 'I have already sent it.', quoted: 'On Mon, 28 Dec 2026, Youthnic Care wrote:\n> Please submit your UPI ID or bank details.', createdAt: '2026-12-28T11:26:00Z', via: 'GMAIL' },
+      ],
+      comments: [],
+      agentTrace: {
+        traceId: 'tr_62ac91d3f40812ab',
+        modelUsed: 'muse-spark-1.3-contributor',
+        fallbackUsed: false,
+        circuitState: 'CLOSED',
+        injectionFlagged: false,
+        groundingWarnings: [],
+        hitlGate: { required: true, reason: 'COD refund payout link needs confirmation' },
+        spans: [
+          { agent: 'sanitizer_hydrator', status: 'ok', latencyMs: 5, note: 'Cleaned Judge.me subject & quoted history' },
+          { agent: 'muse_analyst', status: 'ok', latencyMs: 365, note: 'Model: muse-spark-1.3-contributor' },
+          { agent: 'grounding_guard', status: 'ok', latencyMs: 3, note: 'Verified Velocity AWB VELR6808001 & COD link' },
+        ],
+        totalLatencyMs: 373,
+      },
+      createdAt: '2026-12-28T10:15:00Z', updatedAt: '2026-12-28T11:26:00Z', channel: 'EMAIL',
       order: sampleOrders[0],
     },
     {
@@ -328,10 +384,72 @@ export function previewMockPlugin(): Plugin {
             return sendJson({ success: true, ticket: t || tickets[0] })
           })
         }
+        const commentMatch = path.match(/^\/api\/support\/emails\/(\d+)\/comment$/)
+        if (commentMatch && method === 'POST') {
+          return readBody((b) => {
+            const t = tickets.find((x) => x.id === Number(commentMatch[1])) || tickets[0]
+            const c = { id: `c-${Date.now()}`, authorName: 'Pawan Shukla', body: String(b.body || ''), createdAt: new Date().toISOString() }
+            t.comments = [...(t.comments || []), c]
+            return sendJson({ success: true, comment: c, comments: t.comments, email: t })
+          })
+        }
+        const reanalyzeMatch = path.match(/^\/api\/support\/emails\/(\d+)\/reanalyze$/)
+        if (reanalyzeMatch && method === 'POST') {
+          const t = tickets.find((x) => x.id === Number(reanalyzeMatch[1])) || tickets[0]
+          return sendJson({ success: true, email: t, pipeline: t.agentTrace || { modelUsed: 'muse-spark-1.3-contributor' } })
+        }
         const ticketMatch = path.match(/^\/api\/support\/emails\/(\d+)$/)
+        if (ticketMatch && method === 'PATCH') {
+          return readBody((b) => {
+            const t = tickets.find((x) => x.id === Number(ticketMatch[1])) || tickets[0]
+            Object.assign(t, {
+              ...(b.status ? { status: b.status } : {}),
+              ...(b.urgency ? { urgency: b.urgency } : {}),
+              ...(b.assignee !== undefined ? { assignee: b.assignee } : {}),
+              ...(b.ticketType ? { ticketType: b.ticketType } : {}),
+              ...(Array.isArray(b.tags) ? { tags: b.tags } : {}),
+            })
+            return sendJson({ success: true, email: t })
+          })
+        }
         if (ticketMatch) {
           const t = tickets.find((x) => x.id === Number(ticketMatch[1])) || tickets[0]
-          return sendJson({ success: true, email: t, customerHistory: [] })
+          return sendJson({
+            success: true,
+            email: t,
+            customerHistory: [],
+            customerMemory30d: {
+              expiresAt: '2027-01-27T00:00:00.000Z',
+              learnedFacts: [
+                { fact: 'Follow-up customer prefers WhatsApp/email status confirmation', source: 'muse_llm' },
+                { fact: t.order?.paymentMethod === 'COD' ? 'COD return requires permanent /r/... UPI/bank portal link' : 'Exchange forward order (-EX-FWD) must be flagged critical until AWB assigned', source: 'operator' },
+              ],
+            },
+            ticketMemory30d: {
+              expiresAt: '2027-01-27T00:00:00.000Z',
+              learnedLessons: ['Ground reply strictly in live Velocity/Delhivery AWB & status'],
+            },
+            recentCustomerTickets: tickets.filter((x) => x.id !== t.id).slice(0, 3).map((x) => ({
+              id: x.id, subject: x.subject, displaySubject: x.displaySubject, shopifyOrderName: x.shopifyOrderName, status: x.status, urgency: x.urgency, createdAt: x.createdAt,
+            })),
+          })
+        }
+        const portalMatch = path.match(/^\/api\/portal\/returns\/([^/]+)$/)
+        if (portalMatch && method === 'GET') {
+          return sendJson({
+            orderName: '#26YOU6808',
+            customerFirstName: 'Naina',
+            status: 'On the way to our warehouse',
+            returnStatusCode: 'IN_TRANSIT',
+            returnAwb: 'VELR0691758492',
+            carrier: 'Velocity',
+            isExchange: false,
+            orderTotal: 769,
+            items: [{ title: 'Maroon Cotton Blend Block Print Straight Kurta with Farshi Salwar Set', variantTitle: 'S', quantity: 1, imageUrl: null }],
+            locked: false,
+            pickup: { canRespond: false, issue: null, response: null },
+            refund: { cod: true, refunded: false, detailsLocked: false, canShareDetails: true, shared: null, amount: 769, rrn: null },
+          })
         }
         if (path === '/api/support/emails') {
           const open = tickets.filter((t) => t.status === 'OPEN')

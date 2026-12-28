@@ -13,6 +13,12 @@ interface PortalView {
   carrier: string | null
   isExchange: boolean
   orderTotal?: number
+  items?: Array<{
+    title: string
+    variantTitle?: string | null
+    quantity: number
+    imageUrl?: string | null
+  }>
   locked: boolean
   pickup: {
     canRespond: boolean
@@ -213,13 +219,35 @@ export function ReturnPortal() {
           {view.returnAwb && (
             <div>
               <dt>Reverse AWB</dt>
-              <dd style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+              <dd className="portal-mono">
                 {view.returnAwb}
                 {view.carrier ? ` · ${view.carrier}` : ''}
               </dd>
             </div>
           )}
         </dl>
+
+        {Array.isArray(view.items) && view.items.length > 0 && (
+          <ul className="portal-items" aria-label="Items in this order">
+            {view.items.map((item, idx) => (
+              <li key={`${item.title}-${idx}`} className="portal-item-row">
+                {item.imageUrl ? (
+                  <img src={item.imageUrl} alt={item.title} className="portal-item-thumb" loading="lazy" />
+                ) : (
+                  <div className="portal-item-thumb portal-item-thumb-fallback" aria-hidden="true">
+                    <Icon name="package" size={16} />
+                  </div>
+                )}
+                <div className="portal-item-meta">
+                  <div className="portal-item-title">{item.title}</div>
+                  <div className="portal-item-sub">
+                    {item.variantTitle ? `Size / Variant: ${item.variantTitle} · ` : ''}Qty {item.quantity}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       {view.locked && (
@@ -276,10 +304,22 @@ export function ReturnPortal() {
 }
 
 function PortalShell({ children }: { children: React.ReactNode }) {
+  const [logoFailed, setLogoFailed] = useState(false)
   return (
     <main className="portal-page">
       <header className="portal-topbar">
-        <div className="portal-brand">Youthnic</div>
+        <a href="https://youthnic.com" target="_blank" rel="noreferrer" className="portal-brand-link" aria-label="Youthnic">
+          {!logoFailed ? (
+            <img
+              src="/logos/youthnic-horizontal.png"
+              alt="Youthnic"
+              className="portal-brand-logo"
+              onError={() => setLogoFailed(true)}
+            />
+          ) : (
+            <span className="portal-brand">Youthnic</span>
+          )}
+        </a>
         <div className="portal-tagline">Modernly Ethnic · Surat</div>
       </header>
       <div className="portal-stack">{children}</div>
@@ -362,8 +402,16 @@ function PickupSection({ token, view, onSaved }: { token: string; view: PortalVi
           <legend>How should we proceed?</legend>
           {(Object.keys(ACTION_TEXT) as PickupAction[]).map((key) => (
             <label key={key} className={`portal-option ${action === key ? 'active' : ''}`}>
-              <input type="radio" name="pickup-action" value={key} checked={action === key} onChange={() => setAction(key)} />
-              {ACTION_TEXT[key]}
+              <input
+                type="radio"
+                className="portal-radio-input"
+                name="pickup-action"
+                value={key}
+                checked={action === key}
+                onChange={() => setAction(key)}
+              />
+              <span className="portal-radio-dot" aria-hidden="true" />
+              <span className="portal-option-label">{ACTION_TEXT[key]}</span>
             </label>
           ))}
         </fieldset>
@@ -433,9 +481,20 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
         <fieldset className="portal-options portal-options-row">
           <legend>Refund method</legend>
           {(['UPI', 'BANK'] as const).map((m) => (
-            <label key={m} className={`portal-option ${method === m ? 'active' : ''}`}>
-              <input type="radio" name="refund-method" value={m} checked={method === m} onChange={() => setMethod(m)} />
-              {m === 'UPI' ? 'UPI (fastest)' : 'Bank account'}
+            <label key={m} className={`portal-option portal-option-card ${method === m ? 'active' : ''}`}>
+              <input
+                type="radio"
+                className="portal-radio-input"
+                name="refund-method"
+                value={m}
+                checked={method === m}
+                onChange={() => setMethod(m)}
+              />
+              <span className="portal-radio-dot" aria-hidden="true" />
+              <span className="portal-option-copy">
+                <span className="portal-option-title">{m === 'UPI' ? 'UPI ID' : 'Bank account'}</span>
+                <span className="portal-option-sub">{m === 'UPI' ? 'Fastest · within 2 hrs' : 'NEFT / IMPS · 1–3 days'}</span>
+              </span>
             </label>
           ))}
         </fieldset>

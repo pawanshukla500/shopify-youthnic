@@ -15,9 +15,15 @@ import { config } from '../../config';
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import emailAnalyzerService from '../ai/email-analyzer.service';
+import firebaseLearningStore, { computeExpiryIso, sanitizeFirebaseKey } from '../ai/firebase-learning-store.service';
+import { mapCategoryToTicketType } from '../ai/support-agent-pipeline';
 import firebaseService from '../firebase/firebase.service';
 import resendService from '../email/resend.service';
 import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
+import {
+  buildThreadMessages,
+  type TicketThreadMessage,
+} from './support-ticket-master';
 import {
   buildOrderGroundedReply,
   classifyShopifySupportEmail,
@@ -264,49 +270,159 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
 
   const finalUrgency = exchangeAlert?.isCritical ? 'URGENT' : analysis.urgency;
   const finalFlagReason = exchangeAlert?.isCritical ? exchangeAlert.reason : analysis.flagReason;
+  const pipeline = analysis.pipeline;
+  const finalCategory = exchangeAlert?.isCritical ? 'EXCHANGE_REQUEST' : analysis.category;
+  const issueSummary = exchangeAlert?.isCritical
+    ? exchangeAlert.reason
+    : pipeline?.issueSummary || finalFlagReason;
+  const ticketType = pipeline?.ticketType || mapCategoryToTicketType(finalCategory);
+  const tags = pipeline?.tags || [ticketType];
+  const nowIso = new Date().toISOString();
+  const memoryExpiresAt = computeExpiryIso();
 
-  const emailRecord = await prisma.inboundEmail.create({
-    data: {
-      orderId: resolvedOrderId,
-      shopifyOrderId: resolvedOrderId ? String(resolvedOrderId) : undefined,
-      shopifyOrderName: resolvedOrderName,
-      fromEmail: input.fromEmail,
-      fromName,
-      toEmail,
-      subject: input.subject,
-      bodyText: input.bodyText,
-      category: exchangeAlert?.isCritical ? 'EXCHANGE_REQUEST' : analysis.category,
-      urgency: finalUrgency,
-      sentiment: analysis.sentiment,
-      flagReason: finalFlagReason,
-      aiAnalysis: {
-        confidence: analysis.confidence,
-        isLearnedMatch: analysis.isLearnedMatch,
-        suggestedAction: exchangeAlert?.isCritical ? 'Escalate undispatched exchange order to Surat dispatch team immediately' : analysis.suggestedAction,
-        reasoning: finalFlagReason,
-        orderGrounded: Boolean(fullOrder),
-        relatedOrders: relatedSummary as any,
-        ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
-        codRefundNeeded: Boolean(codPendingReturn),
-        codReturnId: codPendingReturn?.id || null,
-        cleanLatestText: cleanLatest,
-        hasQuotedHistory: Boolean(quotedText),
-        ...(lastYouthnicNote ? { lastYouthnicNote } : {}),
-        ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
-        ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
-        ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
-        ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
-        ...(input.filterReason ? { filterReason: input.filterReason } : {}),
+  const newInboundMessage: TicketThreadMessage = {
+    id: input.gmailMessageId || `in-${Date.now()}`,
+    direction: 'INBOUND',
+    authorName: fromName,
+    authorEmail: input.fromEmail,
+    subject: input.subject,
+    body: cleanLatest || input.bodyText,
+    quoted: quotedText || null,
+    createdAt: nowIso,
+    gmailMessageId: input.gmailMessageId || undefined,
+    via: input.gmailMessageId ? 'GMAIL' : 'SIMULATED',
+  };
+
+  // Ticket-as-Master: merge follow-up replies sharing gmailThreadId into the existing ticket.
+  const existingThreadTicket = input.gmailThreadId
+    ? await prisma.inboundEmail
+        .findFirst({
+          where: { aiAnalysis: { path: ['gmailThreadId'], equals: input.gmailThreadId } },
+          orderBy: { createdAt: 'asc' },
+          include: { order: { include: orderInclude } },
+        })
+        .catch(() => null)
+    : null;
+
+  const baseAiFields = {
+    confidence: pipeline?.confidence ?? analysis.confidence,
+    isLearnedMatch: analysis.isLearnedMatch,
+    suggestedAction: exchangeAlert?.isCritical
+      ? 'Escalate undispatched exchange order to Surat dispatch team immediately'
+      : pipeline?.suggestedAction || analysis.suggestedAction,
+    reasoning: finalFlagReason,
+    issueSummary,
+    ticketType,
+    tags,
+    orderGrounded: Boolean(fullOrder),
+    relatedOrders: relatedSummary as any,
+    ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
+    codRefundNeeded: Boolean(codPendingReturn),
+    codReturnId: codPendingReturn?.id || null,
+    cleanLatestText: cleanLatest,
+    hasQuotedHistory: Boolean(quotedText),
+    ...(lastYouthnicNote ? { lastYouthnicNote } : {}),
+    ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
+    ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
+    ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
+    ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
+    ...(input.filterReason ? { filterReason: input.filterReason } : {}),
+    memoryExpiresAt,
+    ...(pipeline
+      ? {
+          agentTrace: {
+            traceId: pipeline.traceId,
+            modelUsed: pipeline.modelUsed,
+            fallbackUsed: pipeline.fallbackUsed,
+            circuitState: pipeline.circuitState,
+            injectionFlagged: pipeline.injectionFlagged,
+            groundingWarnings: pipeline.groundingWarnings,
+            hitlGate: pipeline.hitlGate,
+            spans: pipeline.spans,
+            totalLatencyMs: pipeline.totalLatencyMs,
+          },
+        }
+      : {}),
+  };
+
+  let emailRecord: any;
+  if (existingThreadTicket && existingThreadTicket.id) {
+    const prevAi = (existingThreadTicket.aiAnalysis as Record<string, any>) || {};
+    const prevMessages = buildThreadMessages(existingThreadTicket);
+    const alreadyHasMsg =
+      Boolean(input.gmailMessageId) && prevMessages.some((m) => m.gmailMessageId === input.gmailMessageId);
+    const mergedMessages = alreadyHasMsg ? prevMessages : [...prevMessages, newInboundMessage];
+
+    emailRecord = await prisma.inboundEmail.update({
+      where: { id: existingThreadTicket.id },
+      data: {
+        ...(resolvedOrderId && !existingThreadTicket.orderId
+          ? { orderId: resolvedOrderId, shopifyOrderId: String(resolvedOrderId), shopifyOrderName: resolvedOrderName }
+          : {}),
+        bodyText: input.bodyText,
+        category: finalCategory,
+        urgency: finalUrgency,
+        sentiment: analysis.sentiment,
+        flagReason: finalFlagReason,
+        suggestedReply: groundedDraft,
+        status: 'OPEN',
+        aiAnalysis: {
+          ...prevAi,
+          ...baseAiFields,
+          threadMessages: mergedMessages as any,
+          comments: Array.isArray(prevAi.comments) ? prevAi.comments : [],
+          reopenedAt: nowIso,
+        },
       },
-      suggestedReply: groundedDraft,
-      status: 'OPEN',
-    },
-    include: {
-      order: {
-        include: orderInclude,
+      include: { order: { include: orderInclude } },
+    });
+  } else {
+    emailRecord = await prisma.inboundEmail.create({
+      data: {
+        orderId: resolvedOrderId,
+        shopifyOrderId: resolvedOrderId ? String(resolvedOrderId) : undefined,
+        shopifyOrderName: resolvedOrderName,
+        fromEmail: input.fromEmail,
+        fromName,
+        toEmail,
+        subject: input.subject,
+        bodyText: input.bodyText,
+        category: finalCategory,
+        urgency: finalUrgency,
+        sentiment: analysis.sentiment,
+        flagReason: finalFlagReason,
+        aiAnalysis: {
+          ...baseAiFields,
+          threadMessages: [newInboundMessage] as any,
+          comments: [],
+        },
+        suggestedReply: groundedDraft,
+        status: 'OPEN',
       },
-    },
-  });
+      include: {
+        order: {
+          include: orderInclude,
+        },
+      },
+    });
+  }
+
+  await firebaseLearningStore
+    .saveTicketMemory30d({
+      ticketId: emailRecord.id,
+      customerKey: sanitizeFirebaseKey(input.fromEmail),
+      customerIdentifier: input.fromEmail,
+      shopifyOrderName: emailRecord.shopifyOrderName || null,
+      issueSummary,
+      category: emailRecord.category,
+      ticketType,
+      urgency: emailRecord.urgency,
+      sentiment: emailRecord.sentiment,
+      modelUsed: pipeline?.modelUsed || analysis.modelUsed || 'muse-spark-1.3-contributor',
+      traceId: pipeline?.traceId,
+      learnedLessons: pipeline?.learnedFacts || [],
+    })
+    .catch(() => {});
 
   await firebaseService.syncInboundEmail({
     id: emailRecord.id,

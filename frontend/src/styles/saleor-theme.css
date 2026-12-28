@@ -90,6 +90,15 @@
   --tone-info-bg: #202029;
   --tone-info-fg: #e4e4e7;
   --tone-info-border: #3a3a47;
+  --tone-success-bg: rgba(16, 185, 129, 0.14);
+  --tone-success-fg: #6ee7b7;
+  --tone-success-border: rgba(16, 185, 129, 0.34);
+  --tone-warning-bg: rgba(245, 158, 11, 0.14);
+  --tone-warning-fg: #fcd34d;
+  --tone-warning-border: rgba(245, 158, 11, 0.34);
+  --tone-danger-bg: rgba(239, 68, 68, 0.14);
+  --tone-danger-fg: #fca5a5;
+  --tone-danger-border: rgba(239, 68, 68, 0.34);
   --tone-purple-bg: #201f2d;
   --tone-purple-fg: #c7c3e6;
   --tone-purple-border: #3c385a;

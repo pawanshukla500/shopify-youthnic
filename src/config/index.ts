@@ -319,6 +319,15 @@ export const config = {
     enabled: optional('GMAIL_SETTLEMENT_ENABLED', 'true') === 'true',
   },
 
+  // Separate read-only Gmail OAuth token for Support Desk (contact@youthnic.com).
+  // Reuses GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET; keeps settlement mailbox isolated.
+  supportGmail: {
+    refreshToken: optional('SUPPORT_GMAIL_REFRESH_TOKEN', ''),
+    userEmail: optional('SUPPORT_GMAIL_USER_EMAIL', 'contact@youthnic.com'),
+    query: optional('SUPPORT_GMAIL_QUERY', 'in:inbox -from:me'),
+    enabled: optional('SUPPORT_GMAIL_ENABLED', 'true') === 'true',
+  },
+
   // Cron schedules
   cron: {
     orderSync: optional('CRON_ORDER_SYNC', '*/5 * * * *'),
@@ -333,6 +342,8 @@ export const config = {
     gatewaySettlementSync: optional('CRON_GATEWAY_SETTLEMENT_SYNC', '30 7 * * *'),
     // Automated Gmail settlement reconciliation (Easebuzz / GoKwik payout emails)
     gmailSettlementSync: optional('CRON_GMAIL_SETTLEMENT_SYNC', '30 12,16,23 * * *'),
+    // Read-only Support Gmail sync (contact@youthnic.com -> Support Desk)
+    supportGmailSync: optional('CRON_SUPPORT_GMAIL_SYNC', '*/5 * * * *'),
     // Sync warehouse return scans from read-only RETURN_SCAN_DATABASE
     returnScanSync: optional('CRON_RETURN_SCAN_SYNC', '*/30 * * * *'),
     // Send daily manual COD refund digest email to listings@vbexports.co.in

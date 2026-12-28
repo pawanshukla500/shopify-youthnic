@@ -12,6 +12,7 @@ import kwikengageService from '../modules/whatsapp/kwikengage.service';
 import gokwikService from '../modules/payments/gokwik.service';
 import resendService from '../modules/email/resend.service';
 import firebaseService from '../modules/firebase/firebase.service';
+import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
 import emailAnalyzerService from '../modules/ai/email-analyzer.service';
 import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
 import metaLlmService from '../modules/ai/meta-llm.service';
@@ -88,6 +89,11 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
       resend: {
         ...resendStatus,
         senderDefault: 'contact@youthnic.com',
+      },
+      supportGmail: {
+        configured: supportGmailSyncService.isConfigured(),
+        enabled: config.supportGmail.enabled,
+        userEmail: config.supportGmail.userEmail,
       },
       metaLlm: {
         ...metaLlmStatus,
@@ -191,81 +197,13 @@ const handle_post_support_inbound = async (req: Request, res: Response): Promise
       return;
     }
 
-    // 1. Analyze with Lightweight AI Model / Muse Spark 1.3 Contributor
-    const analysis = await emailAnalyzerService.analyzeInboundEmail({
+    const { ticket: emailRecord, analysis } = await ingestSupportEmail({
       fromEmail,
       fromName,
-      subject: orderNumber ? `[${orderNumber}] ${subject}` : subject,
-      bodyText,
       toEmail,
-    });
-
-    // 2. Persist to PostgreSQL
-    const emailRecord = await prisma.inboundEmail.create({
-      data: {
-        orderId: analysis.matchedOrderId || undefined,
-        shopifyOrderId: analysis.matchedOrderId ? String(analysis.matchedOrderId) : undefined,
-        shopifyOrderName: analysis.extractedOrderNumber ? `#${analysis.extractedOrderNumber}` : undefined,
-        fromEmail,
-        fromName: fromName || fromEmail.split('@')[0],
-        toEmail,
-        subject,
-        bodyText,
-        category: analysis.category,
-        urgency: analysis.urgency,
-        sentiment: analysis.sentiment,
-        flagReason: analysis.flagReason,
-        aiAnalysis: {
-          confidence: analysis.confidence,
-          isLearnedMatch: analysis.isLearnedMatch,
-          suggestedAction: analysis.suggestedAction,
-          reasoning: analysis.flagReason,
-        },
-        suggestedReply: analysis.suggestedReply,
-        status: 'OPEN',
-      },
-      include: {
-        order: {
-          include: {
-            shipment: true,
-            items: true,
-          },
-        },
-      },
-    });
-
-    // 3. Sync to Firebase Realtime Database (/inbound_emails/:id)
-    await firebaseService.syncInboundEmail({
-      id: emailRecord.id,
-      orderId: emailRecord.orderId,
-      shopifyOrderName: emailRecord.shopifyOrderName,
-      fromEmail: emailRecord.fromEmail,
-      fromName: emailRecord.fromName,
-      toEmail: emailRecord.toEmail,
-      subject: emailRecord.subject,
-      bodyText: emailRecord.bodyText,
-      category: emailRecord.category,
-      urgency: emailRecord.urgency,
-      sentiment: emailRecord.sentiment,
-      flagReason: emailRecord.flagReason,
-      suggestedReply: emailRecord.suggestedReply,
-      status: emailRecord.status,
-      createdAt: emailRecord.createdAt,
-    });
-
-    // 4. Record to Customer History Timeline in Firebase RTDB
-    await firebaseService.syncCustomerHistory(fromEmail, {
-      type: 'INBOUND_EMAIL',
-      channel: 'EMAIL',
-      title: subject,
-      description: bodyText.substring(0, 200),
-      timestamp: emailRecord.createdAt.toISOString(),
-      sender: fromEmail,
-      recipient: toEmail,
-      orderId: emailRecord.orderId || undefined,
-      shopifyOrderName: emailRecord.shopifyOrderName || undefined,
-      urgency: emailRecord.urgency,
-      status: emailRecord.status,
+      subject,
+      bodyText,
+      orderNumber,
     });
 
     res.json({
@@ -854,10 +792,20 @@ const handle_post_webhooks_gokwik = async (req: Request, res: Response): Promise
   }
 };
 
+const handle_post_support_gmail_sync = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await supportGmailSyncService.syncSupportEmails();
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
   router.post('/support/inbound', handle_post_support_inbound);
+  router.post('/support/gmail/sync', handle_post_support_gmail_sync);
   router.get('/support/emails/:id', handle_get_support_emails_id);
   router.post('/support/emails/:id/reply', handle_post_support_emails_id_reply);
   router.post('/support/emails/:id/learn', handle_post_support_emails_id_learn);

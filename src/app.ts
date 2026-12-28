@@ -10,6 +10,8 @@ import webhookRoutes from './routes/webhooks';
 import delhiveryWebhookRoutes from './routes/delhivery-webhooks';
 import velocityWebhookRoutes from './routes/velocity-webhooks';
 import portalRoutes from './routes/portal';
+import graphqlRoutes from './routes/graphql';
+import extensionsRoutes from './routes/api-extensions';
 import { redactLoggedUrl } from './modules/returns/portal-link';
 import scheduler from './jobs/scheduler';
 import prisma from './database/prisma';
@@ -119,8 +121,10 @@ app.use('/api/webhooks', velocityWebhookRoutes);
 app.use('/', velocityWebhookRoutes);
 // Customer return portal: public, signed links (return-portal.ts). Must stay above the /api auth mount.
 app.use('/api/portal', portalRoutes);
+app.use('/api/extensions', requireAuth, extensionsRoutes);
 app.use('/api/accounts', requireAuth, accountsRoutes);
 app.use('/api', requireAuth, apiRoutes);
+app.use('/graphql', requireAuth, graphqlRoutes);
 
 // Static frontend build for production
 const clientDist = process.env.CLIENT_DIST_PATH || path.join(__dirname, '../frontend/dist');
@@ -129,6 +133,7 @@ if (fs.existsSync(clientDist)) {
   app.get('*', (req, res, next) => {
     if (
       req.path.startsWith('/api') ||
+      req.path.startsWith('/graphql') ||
       req.path.startsWith('/webhooks') ||
       req.path.startsWith('/delhivery') ||
       req.path.startsWith('/velocity') ||

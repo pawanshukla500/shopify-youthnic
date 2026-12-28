@@ -1,0 +1,330 @@
+/* Extensions (Meta Ads, Google Ads, Search Console) — Saleor Macaw UI parity */
+
+.ext-icon-tile {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 5px;
+  flex-shrink: 0;
+  border: 1px solid #e6e8ec;
+  background: #ffffff;
+  overflow: hidden;
+  padding: 1px;
+}
+
+.ext-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ext-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ext-eyebrow {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.ext-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.ext-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ext-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ext-period-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-elevated);
+}
+
+.ext-period-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ext-period-seg button.active {
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ext-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+
+.ext-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ext-tab:hover {
+  background: var(--surface-elevated);
+}
+
+.ext-tab.active {
+  border-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ext-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted-light);
+}
+
+.ext-dot.is-ok {
+  background: var(--chart-emerald);
+}
+
+.ext-dot.is-err {
+  background: var(--chart-crimson);
+}
+
+.ext-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.ext-status-bar.is-ok {
+  border-color: var(--tone-success-border);
+  background: var(--tone-success-bg);
+}
+
+.ext-status-bar.is-err {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
+.ext-status-bar strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ext-status-bar span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ext-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ext-kpi {
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  display: grid;
+  gap: 3px;
+}
+
+.ext-kpi span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ext-kpi strong {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.ext-kpi small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ext-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.ext-side-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.ext-card {
+  padding: 18px 20px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.ext-card-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ext-card-sub {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ext-form-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.ext-field {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.ext-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ext-saved-mask {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--tone-success-fg);
+}
+
+.ext-field input {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.ext-field small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.ext-form-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ext-empty-msg {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ext-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
+.ext-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ext-table th,
+.ext-table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line-subtle);
+  text-align: left;
+}
+
+.ext-table th {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ext-guide-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+@media (max-width: 1024px) {
+  .ext-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ext-two-col {
+    grid-template-columns: 1fr;
+  }
+}

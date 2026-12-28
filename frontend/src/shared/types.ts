@@ -732,6 +732,14 @@ export interface DashboardStats {
     finalMile: { delivered: number; failedDelivery: number; rtoInitiated: number; rtoDelivered: number }
     returns: { requested: number; dispatched: number; received: number; refunded: number }
   }
+  dailyTrend?: Array<{
+    date: string
+    label: string
+    orders: number
+    revenue: number
+    codOrders: number
+    prepaidOrders: number
+  }>
   topStates: Array<{
     state: string
     orders: number
@@ -777,6 +785,29 @@ export interface DashboardStats {
     originCity: string
     originState: string
   }
+}
+
+export interface SupportNeedsAttentionItem {
+  id: number
+  orderId: number | null
+  shopifyOrderName: string | null
+  fromName: string
+  fromEmail: string
+  subject: string
+  preview: string
+  category: string
+  urgency: string
+  reason: string | null
+  createdAt: string
+}
+
+export interface SupportNeedsAttentionResponse {
+  success: boolean
+  dateKey: string
+  total: number
+  urgentCount: number
+  humanCount: number
+  items: SupportNeedsAttentionItem[]
 }
 
 export interface MonthlyReportItem {
@@ -1400,6 +1431,9 @@ export interface InboundEmail {
   cleanLatestText?: string | null
   hasQuotedHistory?: boolean
   lastYouthnicNote?: string | null
+  needsHuman?: boolean
+  needsHumanReason?: string | null
+  llmHandled?: boolean
   createdAt: string
   updatedAt: string
   order?: {

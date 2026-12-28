@@ -17,6 +17,7 @@ import logger from '../utils/logger';
 import shippingRouterService from '../modules/shipping/shipping-router.service';
 import { isVelocityCourier } from '../utils/courier';
 import { analyticsService } from '../modules/analytics/analytics.service';
+import { buildDailyTrend } from '../modules/analytics/daily-trend';
 
 // ─── Dashboard Stats & Analytics ─────────────────────────
 let cachedDashboardStats: { data: any; expiresAt: number } | null = null;
@@ -471,6 +472,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         },
       },
       funnel,
+      dailyTrend: buildDailyTrend(allOrders, period, now),
       topStates,
       actionItems,
       recentOrders: allOrders.slice(0, 10).map((o) => {

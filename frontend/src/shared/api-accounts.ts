@@ -63,10 +63,26 @@ export interface AccountsImportRecord {
   createdAt: string
 }
 
+export interface DeliveredUnremittedItem {
+  orderId: number
+  shopifyOrderName: string
+  customerName: string
+  paymentMode: 'COD' | 'Prepaid'
+  provider: string
+  courier: string
+  waybillNumber: string | null
+  amount: number
+  deliveredAt: string | null
+  daysPending: number
+  hasOpenReturn: boolean
+}
+
 export interface AccountsOverview {
   month: string
   label: string
   summary: Array<{ label: string; value: number | string; note?: string }>
+  deliveredUnremitted?: DeliveredUnremittedItem[]
+  deliveredUnremittedSummary?: { count: number; totalAmount: number; overdueCount: number }
   openOrders: Array<{ orderNo: string; paymentMode: 'COD' | 'Prepaid'; orderValue: number; pending: string }>
   recipients: string[]
   reportSentAt: { sentAt: string; to: string[] } | null

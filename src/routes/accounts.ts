@@ -22,6 +22,7 @@ import { BankReconciliationStatus } from '@prisma/client';
 import prisma from '../database/prisma';
 import { config } from '../config';
 import logger from '../utils/logger';
+import { isVelocityCourier } from '../utils/courier';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import { readSpreadsheet, parseDateLoose } from '../modules/accounts/spreadsheet';
 import {
@@ -140,10 +141,71 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
       reportSentAt(month),
       prisma.reconciliationImport.findMany({ orderBy: { createdAt: 'desc' }, take: 250 }),
     ]);
+    const deliveredUnremitted = orders
+      .filter((o) => {
+        const isDelivered =
+          o.status === 'DELIVERED' ||
+          o.shipment?.status === 'DELIVERED' ||
+          Boolean(o.deliveredAt);
+        if (!isDelivered) return false;
+        if (['CANCELLED', 'REFUNDED', 'RTO_DELIVERED'].includes(o.status)) return false;
+        const remitted = Boolean(
+          o.paymentReceivedUtr || o.paymentReceivedAt || o.shipment?.codRemitted
+        );
+        return !remitted;
+      })
+      .map((o) => {
+        const isCod =
+          o.paymentMethod === 'COD' ||
+          /cash|cod/i.test(String(o.paymentGateway || ''));
+        const isVel = isVelocityCourier(
+          o.shipment?.courier,
+          o.shipment?.labelUrl,
+          o.shipment?.waybillNumber
+        );
+        const gatewayText = `${o.paymentGateway || ''} ${o.salesChannel || ''}`.toLowerCase();
+        const provider = isCod
+          ? isVel
+            ? 'Velocity'
+            : 'Delhivery'
+          : gatewayText.includes('phonepe')
+            ? 'PhonePe'
+            : gatewayText.includes('gokwik') || gatewayText.includes('kwik')
+              ? 'GoKwik'
+              : 'Other providers';
+        const delDate = o.deliveredAt || o.shipment?.trackingUpdatedAt || o.updatedAt;
+        const daysPending = delDate
+          ? Math.max(0, Math.floor((Date.now() - new Date(delDate).getTime()) / (24 * 3600 * 1000)))
+          : 0;
+        const hasOpenReturn = o.returns.some(
+          (r) => !['CANCELLED', 'REFUNDED'].includes(r.returnStatus)
+        );
+        return {
+          orderId: o.id,
+          shopifyOrderName: o.shopifyOrderName,
+          customerName: o.customerName,
+          paymentMode: isCod ? ('COD' as const) : ('Prepaid' as const),
+          provider,
+          courier: isVel ? 'Velocity' : o.shipment?.courier || 'Delhivery',
+          waybillNumber: o.shipment?.waybillNumber || null,
+          amount: Number(o.totalAmount || 0),
+          deliveredAt: delDate ? new Date(delDate).toISOString() : null,
+          daysPending,
+          hasOpenReturn,
+        };
+      })
+      .sort((a, b) => b.daysPending - a.daysPending);
+
     res.json({
       month,
       label: data.label,
       summary: data.summary,
+      deliveredUnremitted: deliveredUnremitted.slice(0, 200),
+      deliveredUnremittedSummary: {
+        count: deliveredUnremitted.length,
+        totalAmount: Math.round(deliveredUnremitted.reduce((s, r) => s + r.amount, 0) * 100) / 100,
+        overdueCount: deliveredUnremitted.filter((r) => r.daysPending >= 7).length,
+      },
       openOrders: data.orders
         .filter((row) => row.accountsStatus === 'Open')
         .slice(0, 200)

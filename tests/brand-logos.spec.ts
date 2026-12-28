@@ -65,7 +65,7 @@ describe('Brandfetch Logos & Payment Partner Mapping', () => {
   });
 
   it('resolves full A-Z brand catalog entries, CDN theme polarity, and local fallback files on disk', () => {
-    expect(ALL_BRANDS.length).toBe(22);
+    expect(ALL_BRANDS.length).toBe(25);
     expect(resolveBrandKey('PhonePe PG')).toBe('phonepe');
     expect(resolveBrandKey('KwikEngage')).toBe('gokwik');
     expect(resolveBrandKey('Easebuzz')).toBe('easebuzz');

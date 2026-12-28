@@ -768,6 +768,9 @@ export function OrderDetail() {
         Orders
       </button>
       <div className="shopify-order-actions">
+        <button type="button" className="shopify-btn" aria-label="Open GraphQL API Explorer" title="Open GraphQL API Explorer" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: "'", ctrlKey: true }))}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>&lt;/&gt;</span>
+        </button>
         <button type="button" className="shopify-btn" disabled={refreshShopify.isPending} onClick={() => refreshShopify.mutate()}>
           <Icon name="refresh" size={14} />
           {refreshShopify.isPending ? 'Refreshing…' : 'Refresh from Shopify'}
@@ -1853,6 +1856,24 @@ export function OrderDetail() {
 
 
         {/* ─── Reverse Logistics & Return Management ─────────────── */}
+
+        <Panel className="shopify-order-notes">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+            <h2 style={{ margin: 0 }}>Support CRM</h2>
+            {order.hasUrgentSupport && <span className="tone-chip tone-chip--danger">Flagged</span>}
+          </div>
+          <p style={{ margin: '0 0 10px', fontSize: '12.5px', lineHeight: 1.5, color: 'var(--muted)' }}>
+            Customer emails &amp; AI replies map automatically onto the Order activity trail.
+          </p>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <Link to={`/support?search=${encodeURIComponent(order.shopifyOrderName)}`} className="button button-secondary button-small">
+              View tickets
+            </Link>
+            <Link to={`/communications?orderId=${order.id}`} className="button button-secondary button-small">
+              Email customer
+            </Link>
+          </div>
+        </Panel>
 
         <Panel className="shopify-order-notes">
           <h2>Notes</h2>

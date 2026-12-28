@@ -11,9 +11,13 @@
 .remittance-metrics>div:last-child { border-right:0; }
 .remittance-metrics span { display:block; color:var(--muted); font-size:12px; }
 .remittance-metrics strong { display:block; margin-top:6px; font-size:23px; font-weight:650; font-variant-numeric:tabular-nums; }
-.remittance-provider-nav { display:flex; gap:24px; border-bottom:1px solid var(--line); overflow-x:auto; margin:24px 0; }
-.remittance-provider-nav button { border:0; border-bottom:2px solid transparent; padding:12px 0; background:transparent; color:var(--muted); font-size:14px; white-space:nowrap; }
-.remittance-provider-nav button[aria-pressed="true"] { border-bottom-color:#047857; color:#047857; font-weight:600; }
+.remittance-provider-nav { display:flex; gap:8px; flex-wrap:wrap; overflow-x:auto; margin:20px 0 18px; padding-bottom:2px; }
+.remittance-logo-btn { display:inline-flex; align-items:center; gap:8px; height:36px; padding:0 12px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:var(--ink-secondary); font-size:12.5px; font-weight:500; white-space:nowrap; cursor:pointer; transition:border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.remittance-logo-btn:hover { background:var(--surface-elevated); border-color:var(--border-strong); color:var(--ink); }
+.remittance-logo-btn[aria-pressed="true"] { border-color:var(--ink); background:var(--ink); color:var(--panel); font-weight:600; }
+.remittance-logo-tile { width:20px; height:20px; border-radius:4px; background:#ffffff; border:1px solid rgba(0,0,0,0.08); display:inline-grid; place-items:center; overflow:hidden; flex-shrink:0; padding:1px; color:#18181b; }
+.remittance-tab-count { font-size:10.5px; font-weight:600; padding:1px 6px; border-radius:999px; background:var(--tone-warning-bg); color:var(--tone-warning-fg); border:1px solid var(--tone-warning-border); font-variant-numeric:tabular-nums; }
+.remittance-logo-btn[aria-pressed="true"] .remittance-tab-count { background:rgba(255,255,255,0.18); color:var(--panel); border-color:transparent; }
 .remittance-workspace .panel { border-radius:10px; box-shadow:none; padding:20px; min-width:0; }
 .remittance-workspace .panel-title { font-size:16px; font-weight:650; }
 .remittance-workspace .panel-heading { align-items:center; flex-wrap:wrap; }
@@ -37,7 +41,8 @@
 .remittance-correction p { flex-basis:100%; font-size:12px; margin:0; color:var(--muted); }
 .remittance-warning { padding:12px; margin:16px 0; border:1px solid #d97706; border-radius:8px; }
 .remittance-workspace :is(button,a,input,select):focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
-[data-theme="dark"] .remittance-provider-nav button[aria-pressed="true"] { color:#6ee7b7; border-bottom-color:#6ee7b7; }
+[data-theme="dark"] .remittance-logo-btn[aria-pressed="true"] { background:#f4f4f5; border-color:#f4f4f5; color:#111114; }
+[data-theme="dark"] .remittance-logo-btn[aria-pressed="true"] .remittance-tab-count { background:rgba(17,17,20,0.14); color:#111114; }
 .remittance-workspace .button-secondary { background:var(--panel); color:var(--ink); border-color:var(--line); }
 @media(max-width:900px) { .remittance-header { flex-direction:column; } .remittance-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .remittance-metrics>div { border-bottom:1px solid var(--line); } }
 @media(max-width:560px) { .remittance-form-grid { grid-template-columns:minmax(0,1fr); } .remittance-metrics strong { font-size:20px; } .remittance-workspace .panel { padding:16px; } .remittance-header h1 { font-size:23px; } }

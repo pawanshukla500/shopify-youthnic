@@ -1,0 +1,508 @@
+import crypto from 'crypto';
+import axios from 'axios';
+import prisma from '../../database/prisma';
+import { config } from '../../config';
+
+export type ExtensionKey = 'meta-ads' | 'google-ads' | 'search-console';
+
+export const EXTENSION_KEYS: ExtensionKey[] = ['meta-ads', 'google-ads', 'search-console'];
+
+export function isExtensionKey(value: string): value is ExtensionKey {
+  return (EXTENSION_KEYS as string[]).includes(value);
+}
+
+const SETTING_PREFIX = 'ext_config_';
+
+interface StoredExtensionRecord {
+  fields: Record<string, string>;
+  secretsEnc: Record<string, string>;
+  lastTestedAt?: string | null;
+  lastStatus?: 'CONNECTED' | 'ERROR' | 'NOT_CONFIGURED';
+  lastError?: string | null;
+  accountName?: string | null;
+  currency?: string | null;
+  updatedAt: string;
+}
+
+export interface ExtensionPublicView {
+  key: ExtensionKey;
+  name: string;
+  description: string;
+  configured: boolean;
+  status: 'CONNECTED' | 'ERROR' | 'NOT_CONFIGURED';
+  fields: Record<string, string>;
+  secretStatus: Record<string, { set: boolean; masked: string | null }>;
+  accountName: string | null;
+  currency: string | null;
+  lastTestedAt: string | null;
+  lastError: string | null;
+  updatedAt: string | null;
+}
+
+const EXTENSION_META: Record<
+  ExtensionKey,
+  { name: string; description: string; fieldKeys: string[]; requiredFieldKeys: string[]; secretKeys: string[]; requiredSecretKeys: string[] }
+> = {
+  'meta-ads': {
+    name: 'Meta Ads',
+    description: 'Connect your Meta Marketing API ad account to track spend, CTR, purchases, and ROAS against Shopify revenue.',
+    fieldKeys: ['adAccountId', 'pixelId'],
+    requiredFieldKeys: ['adAccountId'],
+    secretKeys: ['accessToken'],
+    requiredSecretKeys: ['accessToken'],
+  },
+  'google-ads': {
+    name: 'Google Ads',
+    description: 'Connect your Google Ads account to track Search & Shopping spend, clicks, conversions, and ROAS.',
+    fieldKeys: ['customerId', 'loginCustomerId', 'clientId'],
+    requiredFieldKeys: ['customerId', 'clientId'],
+    secretKeys: ['developerToken', 'clientSecret', 'refreshToken'],
+    requiredSecretKeys: ['developerToken', 'clientSecret', 'refreshToken'],
+  },
+  'search-console': {
+    name: 'Search Console',
+    description: 'Connect Google Search Console to monitor organic clicks, impressions, CTR, average position, and top queries.',
+    fieldKeys: ['siteUrl', 'clientId'],
+    requiredFieldKeys: ['siteUrl', 'clientId'],
+    secretKeys: ['clientSecret', 'refreshToken'],
+    requiredSecretKeys: ['clientSecret', 'refreshToken'],
+  },
+};
+
+function getExtKey(): Buffer {
+  const raw =
+    process.env.EXTENSIONS_ENCRYPTION_KEY ||
+    config.gmail.clientSecret ||
+    process.env.RETURN_PORTAL_SECRET ||
+    '';
+  if (!raw) {
+    throw new Error('Set EXTENSIONS_ENCRYPTION_KEY (or GMAIL_CLIENT_SECRET / RETURN_PORTAL_SECRET) to store extension credentials securely.');
+  }
+  return crypto.createHash('sha256').update(`youthnic-extensions:${raw}`).digest();
+}
+
+export function encryptExtSecret(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getExtKey(), iv);
+  const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${ct.toString('base64url')}`;
+}
+
+export function decryptExtSecret(stored: string): string {
+  const parts = stored.split(':');
+  if (parts.length !== 5 || parts[0] !== 'enc' || parts[1] !== 'v1') {
+    throw new Error('Malformed encrypted extension secret.');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getExtKey(), Buffer.from(parts[2], 'base64url'));
+  decipher.setAuthTag(Buffer.from(parts[3], 'base64url'));
+  return Buffer.concat([decipher.update(Buffer.from(parts[4], 'base64url')), decipher.final()]).toString('utf8');
+}
+
+export function maskSecret(value: string | null | undefined): string | null {
+  const clean = (value || '').trim();
+  if (!clean) return null;
+  if (clean.length <= 4) return '••••';
+  return `••••${clean.slice(-4)}`;
+}
+
+export function normalizeMetaAccountId(raw: string): string {
+  const digits = raw.trim().replace(/^act_/i, '').replace(/\D/g, '');
+  return digits ? `act_${digits}` : '';
+}
+
+export function normalizeGoogleCustomerId(raw: string): string {
+  return raw.replace(/\D/g, '');
+}
+
+async function readRecord(key: ExtensionKey): Promise<StoredExtensionRecord | null> {
+  const row = await prisma.setting.findUnique({ where: { key: `${SETTING_PREFIX}${key}` } });
+  if (!row?.value) return null;
+  try {
+    return JSON.parse(String(row.value)) as StoredExtensionRecord;
+  } catch {
+    return null;
+  }
+}
+
+async function writeRecord(key: ExtensionKey, record: StoredExtensionRecord): Promise<void> {
+  await prisma.setting.upsert({
+    where: { key: `${SETTING_PREFIX}${key}` },
+    create: { key: `${SETTING_PREFIX}${key}`, value: JSON.stringify(record) },
+    update: { value: JSON.stringify(record) },
+  });
+}
+
+function toPublicView(key: ExtensionKey, rec: StoredExtensionRecord | null): ExtensionPublicView {
+  const meta = EXTENSION_META[key];
+  const fields: Record<string, string> = {};
+  for (const fk of meta.fieldKeys) fields[fk] = rec?.fields?.[fk] || '';
+  const secretStatus: Record<string, { set: boolean; masked: string | null }> = {};
+  for (const sk of meta.secretKeys) {
+    const enc = rec?.secretsEnc?.[sk];
+    if (!enc) {
+      secretStatus[sk] = { set: false, masked: null };
+    } else {
+      try {
+        secretStatus[sk] = { set: true, masked: maskSecret(decryptExtSecret(enc)) };
+      } catch {
+        secretStatus[sk] = { set: true, masked: '••••' };
+      }
+    }
+  }
+  const hasRequiredField = meta.requiredFieldKeys.every((fk) => Boolean(fields[fk]));
+  const hasRequiredSecret = meta.requiredSecretKeys.every((sk) => secretStatus[sk].set);
+  const configured = hasRequiredField && hasRequiredSecret;
+  return {
+    key,
+    name: meta.name,
+    description: meta.description,
+    configured,
+    status: !configured ? 'NOT_CONFIGURED' : rec?.lastStatus || 'NOT_CONFIGURED',
+    fields,
+    secretStatus,
+    accountName: rec?.accountName || null,
+    currency: rec?.currency || null,
+    lastTestedAt: rec?.lastTestedAt || null,
+    lastError: rec?.lastError || null,
+    updatedAt: rec?.updatedAt || null,
+  };
+}
+
+export async function listExtensions(): Promise<ExtensionPublicView[]> {
+  return Promise.all(EXTENSION_KEYS.map(async (k) => toPublicView(k, await readRecord(k))));
+}
+
+export async function getExtension(key: ExtensionKey): Promise<ExtensionPublicView> {
+  return toPublicView(key, await readRecord(key));
+}
+
+export async function saveExtension(
+  key: ExtensionKey,
+  body: { fields?: Record<string, unknown>; secrets?: Record<string, unknown> }
+): Promise<ExtensionPublicView> {
+  const meta = EXTENSION_META[key];
+  const prev = await readRecord(key);
+  const fields: Record<string, string> = { ...(prev?.fields || {}) };
+  for (const fk of meta.fieldKeys) {
+    if (body.fields && typeof body.fields[fk] === 'string') {
+      let val = String(body.fields[fk]).trim();
+      if (key === 'meta-ads' && fk === 'adAccountId' && val) val = normalizeMetaAccountId(val);
+      if (key === 'google-ads' && (fk === 'customerId' || fk === 'loginCustomerId') && val) {
+        val = normalizeGoogleCustomerId(val);
+      }
+      fields[fk] = val;
+    }
+  }
+  const secretsEnc: Record<string, string> = { ...(prev?.secretsEnc || {}) };
+  for (const sk of meta.secretKeys) {
+    if (body.secrets && typeof body.secrets[sk] === 'string') {
+      const val = String(body.secrets[sk]).trim();
+      if (val) secretsEnc[sk] = encryptExtSecret(val);
+    }
+  }
+  const next: StoredExtensionRecord = {
+    fields,
+    secretsEnc,
+    accountName: prev?.accountName || null,
+    currency: prev?.currency || null,
+    lastTestedAt: prev?.lastTestedAt || null,
+    lastStatus: prev?.lastStatus || 'NOT_CONFIGURED',
+    lastError: prev?.lastError || null,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeRecord(key, next);
+  return toPublicView(key, next);
+}
+
+export async function deleteExtension(key: ExtensionKey): Promise<void> {
+  await prisma.setting.deleteMany({ where: { key: `${SETTING_PREFIX}${key}` } });
+}
+
+async function exchangeGoogleAccessToken(clientId: string, clientSecret: string, refreshToken: string): Promise<string> {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+    grant_type: 'refresh_token',
+  });
+  const res = await axios.post('https://oauth2.googleapis.com/token', params.toString(), {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    timeout: 10_000,
+  });
+  if (!res.data?.access_token) throw new Error('Google OAuth token exchange returned no access_token.');
+  return String(res.data.access_token);
+}
+
+export async function testExtension(key: ExtensionKey): Promise<ExtensionPublicView> {
+  const rec = await readRecord(key);
+  if (!rec) throw new Error('Save extension credentials before testing connection.');
+  const nowIso = new Date().toISOString();
+
+  try {
+    if (key === 'meta-ads') {
+      const actId = normalizeMetaAccountId(rec.fields.adAccountId || '');
+      const tokenEnc = rec.secretsEnc.accessToken;
+      if (!actId || !tokenEnc) throw new Error('Ad Account ID and Access Token are required.');
+      const token = decryptExtSecret(tokenEnc);
+      const { data } = await axios.get(`https://graph.facebook.com/v21.0/${actId}`, {
+        params: { fields: 'name,account_status,currency', access_token: token },
+        timeout: 10_000,
+      });
+      const updated: StoredExtensionRecord = {
+        ...rec,
+        lastTestedAt: nowIso,
+        lastStatus: 'CONNECTED',
+        lastError: null,
+        accountName: data?.name || actId,
+        currency: data?.currency || 'INR',
+        updatedAt: nowIso,
+      };
+      await writeRecord(key, updated);
+      return toPublicView(key, updated);
+    }
+
+    if (key === 'google-ads') {
+      const { customerId, loginCustomerId, clientId } = rec.fields;
+      if (!customerId || !clientId || !rec.secretsEnc.developerToken || !rec.secretsEnc.clientSecret || !rec.secretsEnc.refreshToken) {
+        throw new Error('Customer ID, Client ID, Developer Token, Client Secret, and Refresh Token are required.');
+      }
+      const accessToken = await exchangeGoogleAccessToken(
+        clientId,
+        decryptExtSecret(rec.secretsEnc.clientSecret),
+        decryptExtSecret(rec.secretsEnc.refreshToken)
+      );
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${accessToken}`,
+        'developer-token': decryptExtSecret(rec.secretsEnc.developerToken),
+      };
+      if (loginCustomerId) headers['login-customer-id'] = normalizeGoogleCustomerId(loginCustomerId);
+      await axios.get('https://googleads.googleapis.com/v18/customers:listAccessibleCustomers', {
+        headers,
+        timeout: 10_000,
+      });
+      const updated: StoredExtensionRecord = {
+        ...rec,
+        lastTestedAt: nowIso,
+        lastStatus: 'CONNECTED',
+        lastError: null,
+        accountName: `Google Ads ${customerId}`,
+        currency: rec.currency || 'INR',
+        updatedAt: nowIso,
+      };
+      await writeRecord(key, updated);
+      return toPublicView(key, updated);
+    }
+
+    // search-console
+    const { siteUrl, clientId } = rec.fields;
+    if (!siteUrl || !clientId || !rec.secretsEnc.clientSecret || !rec.secretsEnc.refreshToken) {
+      throw new Error('Site URL, Client ID, Client Secret, and Refresh Token are required.');
+    }
+    const accessToken = await exchangeGoogleAccessToken(
+      clientId,
+      decryptExtSecret(rec.secretsEnc.clientSecret),
+      decryptExtSecret(rec.secretsEnc.refreshToken)
+    );
+    const { data } = await axios.get('https://www.googleapis.com/webmasters/v3/sites', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: 10_000,
+    });
+    const sites: Array<{ siteUrl: string }> = data?.siteEntry || [];
+    const matched = sites.find((s) => s.siteUrl.toLowerCase() === siteUrl.toLowerCase());
+    if (!matched) {
+      throw new Error(`Authenticated account cannot access "${siteUrl}". Verify property permission in Search Console.`);
+    }
+    const updated: StoredExtensionRecord = {
+      ...rec,
+      lastTestedAt: nowIso,
+      lastStatus: 'CONNECTED',
+      lastError: null,
+      accountName: matched.siteUrl,
+      updatedAt: nowIso,
+    };
+    await writeRecord(key, updated);
+    return toPublicView(key, updated);
+  } catch (err: any) {
+    const errMsg = err?.response?.data?.error?.message || err?.response?.data?.error_description || err.message || 'Connection test failed.';
+    const updated: StoredExtensionRecord = {
+      ...rec,
+      lastTestedAt: nowIso,
+      lastStatus: 'ERROR',
+      lastError: errMsg,
+      updatedAt: nowIso,
+    };
+    await writeRecord(key, updated);
+    return toPublicView(key, updated);
+  }
+}
+
+export async function fetchExtensionMetrics(key: ExtensionKey, days = 30) {
+  const safeDays = days === 7 ? 7 : 30;
+  const rec = await readRecord(key);
+  const view = toPublicView(key, rec);
+  if (!rec || !view.configured) {
+    return { success: true, connected: false, days: safeDays, summary: null, rows: [] };
+  }
+
+  const end = new Date();
+  const start = new Date(end.getTime() - (safeDays - 1) * 24 * 3600 * 1000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+
+  if (key === 'meta-ads') {
+    const actId = normalizeMetaAccountId(rec.fields.adAccountId || '');
+    const token = decryptExtSecret(rec.secretsEnc.accessToken);
+    const { data } = await axios.get(`https://graph.facebook.com/v21.0/${actId}/insights`, {
+      params: {
+        time_range: JSON.stringify({ since: fmt(start), until: fmt(end) }),
+        fields: 'spend,impressions,clicks,ctr,cpc,actions,action_values',
+        level: 'campaign',
+        limit: 25,
+        access_token: token,
+      },
+      timeout: 12_000,
+    });
+    const list: any[] = data?.data || [];
+    let spend = 0;
+    let impressions = 0;
+    let clicks = 0;
+    let purchases = 0;
+    let revenue = 0;
+    const rows = list.map((r) => {
+      const sp = Number(r.spend || 0);
+      const im = Number(r.impressions || 0);
+      const cl = Number(r.clicks || 0);
+      const pAct = (r.actions || []).find((a: any) => a.action_type === 'purchase');
+      const vAct = (r.action_values || []).find((a: any) => a.action_type === 'purchase');
+      const pu = Number(pAct?.value || 0);
+      const rv = Number(vAct?.value || 0);
+      spend += sp;
+      impressions += im;
+      clicks += cl;
+      purchases += pu;
+      revenue += rv;
+      return {
+        label: r.campaign_name || 'Campaign',
+        spend: sp,
+        impressions: im,
+        clicks: cl,
+        ctr: Number(r.ctr || 0),
+        conversions: pu,
+        revenue: rv,
+        roas: sp > 0 ? rv / sp : 0,
+      };
+    });
+    return {
+      success: true,
+      connected: true,
+      days: safeDays,
+      summary: {
+        spend: Math.round(spend * 100) / 100,
+        impressions,
+        clicks,
+        ctr: impressions > 0 ? (clicks / impressions) * 100 : 0,
+        conversions: purchases,
+        revenue: Math.round(revenue * 100) / 100,
+        roas: spend > 0 ? revenue / spend : 0,
+      },
+      rows,
+    };
+  }
+
+  if (key === 'search-console') {
+    const accessToken = await exchangeGoogleAccessToken(
+      rec.fields.clientId,
+      decryptExtSecret(rec.secretsEnc.clientSecret),
+      decryptExtSecret(rec.secretsEnc.refreshToken)
+    );
+    const encodedSite = encodeURIComponent(rec.fields.siteUrl);
+    const { data } = await axios.post(
+      `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`,
+      { startDate: fmt(start), endDate: fmt(end), dimensions: ['query'], rowLimit: 20 },
+      { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 12_000 }
+    );
+    const rows = (data?.rows || []).map((r: any) => ({
+      label: r.keys?.[0] || '(query)',
+      clicks: Number(r.clicks || 0),
+      impressions: Number(r.impressions || 0),
+      ctr: Number(r.ctr || 0) * 100,
+      position: Number(r.position || 0),
+    }));
+    const clicks = rows.reduce((s: number, r: any) => s + r.clicks, 0);
+    const impressions = rows.reduce((s: number, r: any) => s + r.impressions, 0);
+    const avgPos = rows.length ? rows.reduce((s: number, r: any) => s + r.position, 0) / rows.length : 0;
+    return {
+      success: true,
+      connected: true,
+      days: safeDays,
+      summary: {
+        clicks,
+        impressions,
+        ctr: impressions > 0 ? (clicks / impressions) * 100 : 0,
+        position: avgPos,
+      },
+      rows,
+    };
+  }
+
+  // Google Ads GAQL campaign summary
+  const accessToken = await exchangeGoogleAccessToken(
+    rec.fields.clientId,
+    decryptExtSecret(rec.secretsEnc.clientSecret),
+    decryptExtSecret(rec.secretsEnc.refreshToken)
+  );
+  const cid = normalizeGoogleCustomerId(rec.fields.customerId || '');
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    'developer-token': decryptExtSecret(rec.secretsEnc.developerToken),
+  };
+  if (rec.fields.loginCustomerId) headers['login-customer-id'] = normalizeGoogleCustomerId(rec.fields.loginCustomerId);
+  const query = `SELECT campaign.name, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '${fmt(start)}' AND '${fmt(end)}' ORDER BY metrics.cost_micros DESC LIMIT 20`;
+  const { data } = await axios.post(
+    `https://googleads.googleapis.com/v18/customers/${cid}/googleAds:search`,
+    { query },
+    { headers, timeout: 12_000 }
+  );
+  let spend = 0;
+  let impressions = 0;
+  let clicks = 0;
+  let conversions = 0;
+  let revenue = 0;
+  const rows = (data?.results || []).map((r: any) => {
+    const sp = Number(r.metrics?.costMicros || 0) / 1_000_000;
+    const im = Number(r.metrics?.impressions || 0);
+    const cl = Number(r.metrics?.clicks || 0);
+    const co = Number(r.metrics?.conversions || 0);
+    const rv = Number(r.metrics?.conversionsValue || 0);
+    spend += sp;
+    impressions += im;
+    clicks += cl;
+    conversions += co;
+    revenue += rv;
+    return {
+      label: r.campaign?.name || 'Campaign',
+      spend: sp,
+      impressions: im,
+      clicks: cl,
+      ctr: im > 0 ? (cl / im) * 100 : 0,
+      conversions: co,
+      revenue: rv,
+      roas: sp > 0 ? rv / sp : 0,
+    };
+  });
+  return {
+    success: true,
+    connected: true,
+    days: safeDays,
+    summary: {
+      spend: Math.round(spend * 100) / 100,
+      impressions,
+      clicks,
+      ctr: impressions > 0 ? (clicks / impressions) * 100 : 0,
+      conversions,
+      revenue: Math.round(revenue * 100) / 100,
+      roas: spend > 0 ? revenue / spend : 0,
+    },
+    rows,
+  };
+}

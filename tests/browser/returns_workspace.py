@@ -385,7 +385,7 @@ def run():
                         smallText,
                     };
                 }""")
-                assert "Plus Jakarta Sans" in typo["h1Font"], typo
+                assert "Inter" in typo["h1Font"], typo
                 assert "JetBrains Mono" in typo["chipFont"], typo
                 assert typo["thTransform"] == "none", typo
                 assert typo["segTransform"] == "none", typo

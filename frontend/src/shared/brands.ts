@@ -24,6 +24,9 @@ export type BrandKey =
   | 'whatsapp'
   | 'firebase'
   | 'google'
+  | 'meta'
+  | 'google-ads'
+  | 'search-console'
   | 'youthnic'
 
 export interface BrandThemeAsset {
@@ -719,14 +722,83 @@ export const BRAND_CATALOG: Record<BrandKey, BrandDefinition> = {
       light: {
         local: '/logos/google-light.svg',
         cdnLogo: bfLogo('google.com', 'dark'),
-        cdnIcon: bfIcon('google.com', 'light'),
+        cdnIcon: 'https://cdn.brandfetch.io/id6O2oGzv-/w/128/h/128/fallback/lettermark/icon.webp?c=1ax1798549690260idZyD0yYjD0K3q5qQU',
       },
       dark: {
         local: '/logos/google-dark.svg',
         cdnLogo: bfLogo('google.com', 'light'),
         cdnSymbol: bfSymbol('google.com', 'dark'),
-        cdnIcon: bfIcon('google.com', 'dark'),
+        cdnIcon: 'https://cdn.brandfetch.io/id6O2oGzv-/w/128/h/128/fallback/lettermark/icon.webp?c=1ax1798549690260idZyD0yYjD0K3q5qQU',
       },
+    },
+  },
+  meta: {
+    key: 'meta',
+    name: 'Meta Ads',
+    domain: 'meta.com',
+    brandfetchId: 'idWvz5T3V7',
+    verified: true,
+    category: 'platform',
+    role: 'Paid Social & Marketing API Attribution',
+    accentHex: '#0064E0',
+    summary: 'Official Meta Marketing API integration tracking ad spend, CTR, purchases, and ROAS.',
+    details: {
+      railOrMode: 'Meta Graph Marketing API v21.0',
+      settlementOrCycle: 'Daily spend & purchase attribution window',
+      trackedIds: ['Ad Account ID (act_...)', 'Pixel / Dataset ID'],
+      highlights: ['Encrypted System User token', 'Campaign-level spend, CTR & ROAS'],
+    },
+    assets: {
+      light: {
+        local: '/logos/meta-light.svg',
+        cdnIcon: 'https://cdn.brandfetch.io/idWvz5T3V7/w/128/h/128/fallback/lettermark/icon.webp?c=1ax1798549689590idZyD0yYjD5CqfUQ05',
+      },
+      dark: {
+        local: '/logos/meta-dark.svg',
+        cdnIcon: 'https://cdn.brandfetch.io/idWvz5T3V7/w/128/h/128/fallback/lettermark/icon.webp?c=1ax1798549689590idZyD0yYjD5CqfUQ05',
+      },
+    },
+  },
+  'google-ads': {
+    key: 'google-ads',
+    name: 'Google Ads',
+    domain: 'ads.google.com',
+    brandfetchId: 'id6O2oGzv-',
+    verified: true,
+    category: 'platform',
+    role: 'Search & Shopping Paid Acquisition',
+    accentHex: '#4285F4',
+    summary: 'Google Ads API v18 integration tracking spend, clicks, conversions, and ROAS.',
+    details: {
+      railOrMode: 'Google Ads API v18 (GAQL)',
+      settlementOrCycle: 'Rolling 7d / 30d campaign summary',
+      trackedIds: ['Customer ID', 'Manager Account ID (MCC)'],
+      highlights: ['Encrypted Developer Token & OAuth refresh token', 'Live campaign ROAS reporting'],
+    },
+    assets: {
+      light: { local: '/logos/google-ads.svg' },
+      dark: { local: '/logos/google-ads.svg', needsContrastWell: true },
+    },
+  },
+  'search-console': {
+    key: 'search-console',
+    name: 'Search Console',
+    domain: 'search.google.com',
+    brandfetchId: 'id6O2oGzv-',
+    verified: true,
+    category: 'platform',
+    role: 'Organic Search Analytics & SEO',
+    accentHex: '#34A853',
+    summary: 'Google Search Console API integration for organic clicks, impressions, CTR, and top queries.',
+    details: {
+      railOrMode: 'Google Search Console Webmasters API v3',
+      settlementOrCycle: 'Rolling 7d / 30d query analytics',
+      trackedIds: ['Property URL (sc-domain / https)'],
+      highlights: ['Encrypted OAuth refresh token', 'Top 20 organic search queries'],
+    },
+    assets: {
+      light: { local: '/logos/search-console.svg' },
+      dark: { local: '/logos/search-console.svg', needsContrastWell: true },
     },
   },
   youthnic: {
@@ -777,6 +849,9 @@ export function resolveBrandKey(nameOrDomain?: string | null): BrandKey | null {
   if (s.includes('resend')) return 'resend'
   if (s.includes('whatsapp') || s.includes('waba')) return 'whatsapp'
   if (s.includes('firebase')) return 'firebase'
+  if (s.includes('search console') || s.includes('search-console') || s.includes('gsc')) return 'search-console'
+  if (s.includes('google ads') || s.includes('google-ads') || s.includes('adwords')) return 'google-ads'
+  if (s.includes('meta') || s.includes('facebook ads')) return 'meta'
   if (s.includes('google') || s.includes('gmail')) return 'google'
   if (s.includes('youthnic')) return 'youthnic'
   return null

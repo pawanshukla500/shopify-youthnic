@@ -27,6 +27,7 @@ const Communications = lazyPage(() => import('./pages/Communications'), 'Communi
 const SupportDesk = lazyPage(() => import('./pages/SupportDesk'), 'SupportDesk')
 const Remittances = lazyPage(() => import('./pages/Remittances'), 'Remittances')
 const ReturnPortal = lazyPage(() => import('./pages/ReturnPortal'), 'ReturnPortal')
+const ExtensionsPage = lazyPage(() => import('./pages/ExtensionsPage'), 'ExtensionsPage')
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -88,6 +89,8 @@ export function App() {
                       <Route path="/remittances" element={<Navigate to="/remittance" replace />} />
                       <Route path="/communications" element={<Communications />} />
                       <Route path="/support" element={<SupportDesk />} />
+                      <Route path="/extensions" element={<Navigate to="/extensions/meta-ads" replace />} />
+                      <Route path="/extensions/:slug" element={<ExtensionsPage />} />
                       <Route path="/settings" element={<Settings />} />
                     </Route>
                   </Routes>

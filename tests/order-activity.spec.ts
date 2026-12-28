@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { db, record } = vi.hoisted(() => ({
-  db: { order: { findUnique: vi.fn() }, accountTrailEvent: { findMany: vi.fn() }, emailLog: { findMany: vi.fn() }, notification: { findMany: vi.fn() } },
+  db: { order: { findUnique: vi.fn() }, accountTrailEvent: { findMany: vi.fn() }, emailLog: { findMany: vi.fn() }, notification: { findMany: vi.fn() }, inboundEmail: { findMany: vi.fn() } },
   record: vi.fn(async () => ({ id: 7 })),
 }));
 vi.mock('../src/database/prisma', () => ({ default: db }));
@@ -12,6 +12,7 @@ beforeEach(() => {
   db.accountTrailEvent.findMany.mockResolvedValue([]);
   db.emailLog.findMany.mockResolvedValue([]);
   db.notification.findMany.mockResolvedValue([]);
+  db.inboundEmail.findMany.mockResolvedValue([]);
 });
 describe('staff order activity', () => {
   it('validates notes and snapshots the authenticated actor and replay key', async () => {

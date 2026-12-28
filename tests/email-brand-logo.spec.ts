@@ -192,6 +192,10 @@ describe('Youthnic email brand identity', () => {
     const customHtml = templates.renderCustomEmail({ ...baseData, customMessage: xss }).html;
     expect(customHtml).not.toContain('<script>alert(1)</script>');
     expect(customHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+    const ampHtml = templates.renderCustomEmail({ ...baseData, customMessage: "We're checking Size M & L" }).html;
+    expect(ampHtml).toContain('We&#39;re checking Size M &amp; L');
+    expect(ampHtml).not.toContain('&amp;amp;');
   });
 
   it('ndr: brand invariants hold', () => {

@@ -1,0 +1,207 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { axiosGet, axiosPost } = vi.hoisted(() => ({ axiosGet: vi.fn(), axiosPost: vi.fn() }));
+vi.mock('axios', () => ({ default: { get: axiosGet, post: axiosPost } }));
+
+vi.mock('../src/utils/logger', () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+const settingStore = new Map<string, string>();
+const createdTickets: any[] = [];
+const prismaMock = vi.hoisted(() => ({
+  setting: {
+    findUnique: vi.fn(),
+    upsert: vi.fn(),
+  },
+  inboundEmail: {
+    create: vi.fn(),
+  },
+}));
+vi.mock('../src/database/prisma', () => ({ default: prismaMock }));
+
+const analyzeInboundEmail = vi.hoisted(() => vi.fn());
+vi.mock('../src/modules/ai/email-analyzer.service', () => ({ default: { analyzeInboundEmail } }));
+
+const syncInboundEmail = vi.hoisted(() => vi.fn());
+const syncCustomerHistory = vi.hoisted(() => vi.fn());
+vi.mock('../src/modules/firebase/firebase.service', () => ({
+  default: { syncInboundEmail, syncCustomerHistory },
+}));
+
+vi.mock('../src/config', () => ({
+  config: {
+    gmail: { clientId: 'cid', clientSecret: 'csecret' },
+    supportGmail: {
+      refreshToken: 'rtok',
+      userEmail: 'contact@youthnic.com',
+      query: 'in:inbox -from:me',
+      enabled: true,
+    },
+  },
+}));
+
+import {
+  SUPPORT_GMAIL_WATERMARK_KEY,
+  SupportGmailSyncService,
+  extractEmailBodyText,
+  parseFromHeader,
+} from '../src/modules/support/support-gmail-sync.service';
+
+const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
+
+describe('SupportGmailSyncService', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    settingStore.clear();
+    createdTickets.length = 0;
+
+    prismaMock.setting.findUnique.mockImplementation(async ({ where }: any) =>
+      settingStore.has(where.key) ? { key: where.key, value: settingStore.get(where.key) } : null
+    );
+    prismaMock.setting.upsert.mockImplementation(async ({ where, create, update }: any) => {
+      const val = settingStore.has(where.key) ? update.value : create.value;
+      settingStore.set(where.key, val);
+      return { key: where.key, value: val };
+    });
+    prismaMock.inboundEmail.create.mockImplementation(async ({ data }: any) => {
+      const row = { id: createdTickets.length + 1, createdAt: new Date('2026-12-28T07:00:00Z'), ...data };
+      createdTickets.push(row);
+      return row;
+    });
+    analyzeInboundEmail.mockResolvedValue({
+      matchedOrderId: 7009,
+      extractedOrderNumber: '26YOU7009',
+      category: 'RETURN_REQUEST',
+      urgency: 'HIGH',
+      sentiment: 'NEUTRAL',
+      flagReason: 'Size swap request',
+      confidence: 0.92,
+      isLearnedMatch: false,
+      suggestedAction: 'Approve return',
+      suggestedReply: 'We can swap your size.',
+    });
+    axiosPost.mockResolvedValue({ data: { access_token: 'tok', expires_in: 3600 } });
+  });
+
+  it('parses display name + email and decodes plain/html bodies', () => {
+    expect(parseFromHeader('"Priya Sharma" <Priya@Gmail.com>')).toEqual({
+      fromName: 'Priya Sharma',
+      fromEmail: 'priya@gmail.com',
+    });
+    expect(
+      extractEmailBodyText({
+        mimeType: 'multipart/alternative',
+        parts: [
+          { mimeType: 'text/html', body: { data: b64u('<p>Hi<br>Order #26YOU7009</p>') } },
+          { mimeType: 'text/plain', body: { data: b64u('Hi\nOrder #26YOU7009') } },
+        ],
+      })
+    ).toBe('Hi\nOrder #26YOU7009');
+    expect(
+      extractEmailBodyText({
+        mimeType: 'text/html',
+        body: { data: b64u('<p>Need help<br/>please</p>') },
+      })
+    ).toBe('Need help\nplease');
+  });
+
+  it('initializes watermark on first run without ingesting historical inbox messages', async () => {
+    const svc = new SupportGmailSyncService();
+    const res = await svc.syncSupportEmails();
+    expect(res).toMatchObject({ success: true, configured: true, initialized: true, ingested: 0 });
+    expect(settingStore.has(SUPPORT_GMAIL_WATERMARK_KEY)).toBe(true);
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it('ingests new customer mail, skips self/auto-reply/duplicates, and advances watermark', async () => {
+    settingStore.set(SUPPORT_GMAIL_WATERMARK_KEY, '1798440000');
+    settingStore.set('support_gmail_processed_m_dup', '{}');
+
+    axiosGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/messages')) {
+        return { data: { messages: [{ id: 'm_new' }, { id: 'm_self' }, { id: 'm_auto' }, { id: 'm_dup' }] } };
+      }
+      if (url.endsWith('/m_self')) {
+        return {
+          data: {
+            internalDate: '1798440100000',
+            payload: { headers: [{ name: 'From', value: 'contact@youthnic.com' }] },
+          },
+        };
+      }
+      if (url.endsWith('/m_auto')) {
+        return {
+          data: {
+            internalDate: '1798440200000',
+            payload: {
+              headers: [
+                { name: 'From', value: 'mailer@example.com' },
+                { name: 'Auto-Submitted', value: 'auto-replied' },
+              ],
+            },
+          },
+        };
+      }
+      return {
+        data: {
+          internalDate: '1798440300000',
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: 'Priya Sharma <priya@example.com>' },
+              { name: 'To', value: 'contact@youthnic.com' },
+              { name: 'Subject', value: 'Return for #26YOU7009' },
+            ],
+            body: { data: b64u('Please swap size M to L.') },
+          },
+        },
+      };
+    });
+
+    const svc = new SupportGmailSyncService();
+    const res = await svc.syncSupportEmails();
+
+    expect(res).toMatchObject({ success: true, scanned: 4, ingested: 1, skipped: 3, errors: [] });
+    expect(createdTickets).toHaveLength(1);
+    expect(createdTickets[0]).toMatchObject({
+      fromEmail: 'priya@example.com',
+      fromName: 'Priya Sharma',
+      toEmail: 'contact@youthnic.com',
+      subject: 'Return for #26YOU7009',
+      bodyText: 'Please swap size M to L.',
+    });
+    expect(syncInboundEmail).toHaveBeenCalledTimes(1);
+    expect(syncCustomerHistory).toHaveBeenCalledTimes(1);
+    expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440300');
+  });
+
+  it('leaves failed message unmarked and holds watermark for retry', async () => {
+    settingStore.set(SUPPORT_GMAIL_WATERMARK_KEY, '1798440000');
+    axiosGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/messages')) return { data: { messages: [{ id: 'm_fail' }] } };
+      return {
+        data: {
+          internalDate: '1798440500000',
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: 'buyer@example.com' },
+              { name: 'Subject', value: 'Help' },
+            ],
+            body: { data: b64u('Hello') },
+          },
+        },
+      };
+    });
+    analyzeInboundEmail.mockRejectedValueOnce(new Error('LLM timeout'));
+
+    const svc = new SupportGmailSyncService();
+    const res = await svc.syncSupportEmails();
+
+    expect(res.success).toBe(false);
+    expect(res.ingested).toBe(0);
+    expect(settingStore.has('support_gmail_processed_m_fail')).toBe(false);
+    expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440000');
+  });
+});

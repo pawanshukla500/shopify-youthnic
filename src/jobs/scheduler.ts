@@ -11,6 +11,7 @@ import { sendDueMonthlyPack } from '../modules/accounts/monthly-pack.service';
 import { estimatePendingShippingCosts } from '../modules/accounts/shipping-cost.service';
 import { syncGatewaySettlements } from '../modules/accounts/gateway-settlement.service';
 import gmailSettlementService from '../modules/accounts/gmail-settlement.service';
+import supportGmailSyncService from '../modules/support/support-gmail-sync.service';
 import logger from '../utils/logger';
 import { processPickupBatches } from '../modules/delhivery/pickup-batch.service';
 import returnScanService from '../modules/returns/return-scan.service';
@@ -205,6 +206,27 @@ class Scheduler {
               }
             } catch (error: any) {
               logger.error('[CRON] Gmail settlement sync error', { error: error.message });
+            }
+          },
+          { timezone: 'Asia/Kolkata' }
+        )
+      );
+    }
+
+    // 7c. Support Gmail Sync (read-only contact@youthnic.com -> Support Desk)
+    if (config.supportGmail.enabled) {
+      this.jobs.push(
+        cron.schedule(
+          config.cron.supportGmailSync || '*/5 * * * *',
+          async () => {
+            if (!supportGmailSyncService.isConfigured()) return;
+            try {
+              const res = await supportGmailSyncService.syncSupportEmails();
+              if (res.ingested > 0 || res.errors.length > 0 || res.initialized) {
+                logger.info('[CRON] Support Gmail sync finished', res);
+              }
+            } catch (error: any) {
+              logger.error('[CRON] Support Gmail sync error', { error: error.message });
             }
           },
           { timezone: 'Asia/Kolkata' }

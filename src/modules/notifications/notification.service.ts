@@ -6,7 +6,7 @@ import emailLogService from '../email/email-log.service';
 import firebaseService from '../firebase/firebase.service';
 import logger from '../../utils/logger';
 import { Order, Return } from '@prisma/client';
-import { EmailTemplateData, escapeEmailHtml } from '../email/email-templates';
+import { EmailTemplateData } from '../email/email-templates';
 import { isVelocityCourier } from '../../utils/courier';
 import { returnPortalLink } from '../returns/portal-link';
 import {
@@ -409,7 +409,7 @@ class NotificationEngine {
     await this.sendLifecycleEmail(
       order,
       'CUSTOM',
-      { customMessage: escapeEmailHtml(text), waybillNumber: returnRecord.returnWaybillNumber || undefined, ...(link ? { actionUrl: link } : {}) },
+      { customMessage: text, waybillNumber: returnRecord.returnWaybillNumber || undefined, ...(link ? { actionUrl: link } : {}) },
       { replyTo: 'contact@youthnic.com', subject: `Return pickup not completed for order ${order.shopifyOrderName}` }
     );
   }
@@ -432,7 +432,7 @@ class NotificationEngine {
     await this.sendLifecycleEmail(
       order,
       'CUSTOM',
-      { customMessage: escapeEmailHtml(text), actionUrl: link },
+      { customMessage: text, actionUrl: link },
       { replyTo: 'contact@youthnic.com', subject: `Share your refund details for order ${order.shopifyOrderName}` }
     );
   }
@@ -468,7 +468,7 @@ class NotificationEngine {
     await this.sendLifecycleEmail(
       order,
       'CUSTOM',
-      { customMessage: escapeEmailHtml(text) },
+      { customMessage: text },
       { replyTo: 'contact@youthnic.com', subject: `Update on your return for order ${order.shopifyOrderName}` }
     );
   }
@@ -489,7 +489,7 @@ class NotificationEngine {
 
   /**
    * Refund processed — sent when Shopify, GoKwik, RTO, or manual COD refund is completed.
-   * Dispatches WhatsApp refund notice + official Refund Receipt Email from refunds@youthnic.com
+   * Dispatches WhatsApp refund notice + official Refund Receipt Email from contact@youthnic.com
    * with exact Refund RRN, Gateway ARN, Shopify Refund ID, Refund Source, and refunded items.
    */
   async notifyRefundProcessed(

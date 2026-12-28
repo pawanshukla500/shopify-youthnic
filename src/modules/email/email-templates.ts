@@ -1001,7 +1001,7 @@ export function renderSupportReplyEmail(data: EmailTemplateData): { subject: str
 
     <table role="presentation" class="email-subcard" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; margin-bottom: 20px;">
       <tr>
-        <td class="email-text" style="padding: 18px 20px; font-size: 14px; color: #1e293b; line-height: 1.65; white-space: pre-wrap;">${data.customMessage || 'Thank you for reaching out to Youthnic. Our team has reviewed your request and is happy to help.'}</td>
+        <td class="email-text" style="padding: 18px 20px; font-size: 14px; color: #1e293b; line-height: 1.65; white-space: pre-wrap;">${escapeEmailHtml(data.customMessage || 'Thank you for reaching out to Youthnic. Our team has reviewed your request and is happy to help.')}</td>
       </tr>
     </table>
 
@@ -1401,7 +1401,7 @@ export function renderCustomEmail(data: EmailTemplateData): { subject: string; h
       Hi ${safeCustomerName},
     </p>
     <div class="email-text" style="font-size: 14px; line-height: 1.65; color: #334155; margin-bottom: 22px;">
-      ${data.customHtml ? data.customHtml : `<div style="white-space: pre-line;">${data.customMessage || 'Thank you for shopping with Youthnic.'}</div>`}
+      ${data.customHtml ? data.customHtml : `<div style="white-space: pre-line;">${escapeEmailHtml(data.customMessage || 'Thank you for shopping with Youthnic.')}</div>`}
     </div>
 
     ${

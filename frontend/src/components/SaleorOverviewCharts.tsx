@@ -138,11 +138,10 @@ export function SalesTrendChart({
           </p>
         </div>
 
-        <div className="chart-seg" role="tablist" aria-label="Chart metric">
+        <div className="chart-seg" role="group" aria-label="Chart metric">
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === 'revenue'}
+            aria-pressed={mode === 'revenue'}
             className={`chart-seg-btn ${mode === 'revenue' ? 'active' : ''}`}
             onClick={() => setMode('revenue')}
           >
@@ -150,8 +149,7 @@ export function SalesTrendChart({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === 'orders'}
+            aria-pressed={mode === 'orders'}
             className={`chart-seg-btn ${mode === 'orders' ? 'active' : ''}`}
             onClick={() => setMode('orders')}
           >
@@ -295,7 +293,7 @@ export function SalesTrendChart({
               )
             })}
 
-            {/* Interactive hit zones */}
+            {/* Pointer-only hover hit zones (kept non-focusable inside role="img") */}
             {data.map((pt, i) => {
               const x = mode === 'revenue' ? xOf(i) - barSlot / 2 : barCenterX(i) - barSlot / 2
               return (
@@ -306,11 +304,7 @@ export function SalesTrendChart({
                   width={barSlot}
                   height={plotH}
                   fill="transparent"
-                  tabIndex={0}
-                  aria-label={`${pt.label}: ${formatMoney(pt.revenue, 'INR')}, ${pt.orders} orders`}
                   onMouseEnter={() => setHoverIdx(i)}
-                  onFocus={() => setHoverIdx(i)}
-                  onBlur={() => setHoverIdx(null)}
                 />
               )
             })}
@@ -474,11 +468,20 @@ export function DonutChartCard({
                 key={s.key}
                 className={`donut-leg-item ${isDim ? 'is-dim' : ''} ${activeKey === s.key ? 'is-active' : ''}`}
                 onMouseEnter={() => setActiveKey(s.key)}
+                onFocus={() => setActiveKey(s.key)}
+                onBlur={() => setActiveKey(null)}
               >
                 {s.to ? (
                   <Link to={s.to} className="donut-leg-link">{content}</Link>
                 ) : (
-                  <div className="donut-leg-link">{content}</div>
+                  <button
+                    type="button"
+                    className="donut-leg-link"
+                    style={{ width: '100%', background: 'none', border: 0, textAlign: 'left', cursor: 'pointer' }}
+                    onClick={() => setActiveKey((prev) => (prev === s.key ? null : s.key))}
+                  >
+                    {content}
+                  </button>
                 )}
               </li>
             )

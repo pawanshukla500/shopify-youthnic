@@ -768,7 +768,7 @@ export function OrderDetail() {
         Orders
       </button>
       <div className="shopify-order-actions">
-        <button type="button" className="shopify-btn" title="Open GraphQL API Explorer" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: "'", ctrlKey: true }))}>
+        <button type="button" className="shopify-btn" aria-label="Open GraphQL API Explorer" title="Open GraphQL API Explorer" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: "'", ctrlKey: true }))}>
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>&lt;/&gt;</span>
         </button>
         <button type="button" className="shopify-btn" disabled={refreshShopify.isPending} onClick={() => refreshShopify.mutate()}>

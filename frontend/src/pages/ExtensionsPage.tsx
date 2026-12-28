@@ -187,9 +187,9 @@ export function ExtensionsPage() {
         </div>
 
         <div className="ext-header-actions">
-          <div className="ext-period-seg" role="tablist" aria-label="Metrics window">
-            <button type="button" role="tab" aria-selected={days === 7} className={days === 7 ? 'active' : ''} onClick={() => setDays(7)}>7 days</button>
-            <button type="button" role="tab" aria-selected={days === 30} className={days === 30 ? 'active' : ''} onClick={() => setDays(30)}>30 days</button>
+          <div className="ext-period-seg" role="group" aria-label="Metrics window">
+            <button type="button" aria-pressed={days === 7} className={days === 7 ? 'active' : ''} onClick={() => setDays(7)}>7 days</button>
+            <button type="button" aria-pressed={days === 30} className={days === 30 ? 'active' : ''} onClick={() => setDays(30)}>30 days</button>
           </div>
           {current?.configured && (
             <>
@@ -206,7 +206,7 @@ export function ExtensionsPage() {
       </header>
 
       {/* Extension tabs matching sidebar */}
-      <div className="ext-tabs" role="tablist" aria-label="Connected extensions">
+      <nav className="ext-tabs" aria-label="Connected extensions">
         {VALID_KEYS.map((k) => {
           const item = listQuery.data?.extensions?.find((e) => e.key === k)
           const st = item?.status || 'NOT_CONFIGURED'
@@ -214,8 +214,7 @@ export function ExtensionsPage() {
             <button
               key={k}
               type="button"
-              role="tab"
-              aria-selected={activeKey === k}
+              aria-pressed={activeKey === k}
               className={`ext-tab ${activeKey === k ? 'active' : ''}`}
               onClick={() => navigate(`/extensions/${k}`)}
             >
@@ -225,7 +224,7 @@ export function ExtensionsPage() {
             </button>
           )
         })}
-      </div>
+      </nav>
 
       {listQuery.isLoading ? (
         <LoadingState label={`Loading ${meta.label}…`} />

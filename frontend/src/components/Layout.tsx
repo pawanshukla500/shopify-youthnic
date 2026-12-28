@@ -469,13 +469,14 @@ export function Layout() {
         <form onSubmit={handleNavigatorSubmit}>
           <input
             autoFocus
+            aria-label="Search pages, order number, or AWB"
             placeholder="Type a page name, order #, or AWB…"
             value={navigatorQuery}
             onChange={(e) => setNavigatorQuery(e.target.value)}
             style={{ width: '100%', height: '40px', padding: '0 12px', borderRadius: '6px', border: '1px solid var(--border-strong)', background: 'var(--panel)', color: 'var(--ink)' }}
           />
         </form>
-        <div className="navigator-list" role="listbox" aria-label="Navigation shortcuts">
+        <div className="navigator-list" aria-label="Navigation shortcuts">
           {navigatorMatches.map((item) => (
             <button
               key={item.to}

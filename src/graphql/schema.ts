@@ -183,7 +183,6 @@ export const rootResolvers = {
       urgentTickets,
       revenueAgg,
       codOrders,
-      prepaidOrders,
     ] = await Promise.all([
       prisma.order.count({ where: whereOrder }),
       prisma.order.count({ where: { ...whereOrder, status: { in: ['NEW', 'DISPATCH_PENDING'] } } }),
@@ -193,8 +192,15 @@ export const rootResolvers = {
       prisma.inboundEmail.count({ where: { status: 'OPEN' } }),
       prisma.inboundEmail.count({ where: { status: 'OPEN', urgency: 'URGENT' } }),
       prisma.order.aggregate({ where: whereOrder, _sum: { totalAmount: true } }),
-      prisma.order.count({ where: { ...whereOrder, paymentMethod: { equals: 'COD', mode: 'insensitive' } } }),
-      prisma.order.count({ where: { ...whereOrder, NOT: { paymentMethod: { equals: 'COD', mode: 'insensitive' } } } }),
+      prisma.order.count({
+        where: {
+          ...whereOrder,
+          OR: [
+            { paymentMethod: { equals: 'COD', mode: 'insensitive' } },
+            { paymentGateway: { contains: 'cash', mode: 'insensitive' } },
+          ],
+        },
+      }),
     ]);
 
     return {
@@ -207,7 +213,7 @@ export const rootResolvers = {
       urgentTickets,
       totalRevenue: Number(revenueAgg._sum.totalAmount || 0),
       codOrders,
-      prepaidOrders,
+      prepaidOrders: Math.max(0, totalOrders - codOrders),
     };
   },
 

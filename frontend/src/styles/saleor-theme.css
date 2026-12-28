@@ -21,8 +21,8 @@
   --chart-track: #f1f2f5;
   --ink: #18181b;
   --ink-secondary: #3f3f46;
-  --muted: #686873;
-  --muted-light: #8c8c96;
+  --muted: #52525b;
+  --muted-light: #64748b;
   --canvas: #ffffff;
   --panel: #ffffff;
   --surface-elevated: #f8f9fa;
@@ -75,7 +75,7 @@
   --ink: #f4f4f5;
   --ink-secondary: #d4d4d8;
   --muted: #a1a1aa;
-  --muted-light: #71717a;
+  --muted-light: #94a3b8;
   --canvas: #111114;
   --panel: #19191e;
   --surface-elevated: #202027;

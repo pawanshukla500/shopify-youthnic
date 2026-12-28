@@ -399,7 +399,16 @@ export function SupportDesk() {
   const lastSummary = gmailStatus?.lastSyncSummary
   const redirectUri = gmailStatus?.redirectUri || `${window.location.origin}/api/support/gmail/oauth/callback`
   const latestReturn = activeTicket?.order?.returns?.[0]
-  const codReturn = activeTicket?.order?.returns?.find((r) => !r.isExchange && r.returnStatus !== 'CANCELLED')
+  const isOrderRefunded = String(activeTicket?.order?.status || '').toUpperCase() === 'REFUNDED'
+  const codReturn = !isOrderRefunded
+    ? activeTicket?.order?.returns?.find(
+        (r) =>
+          !r.isExchange &&
+          r.returnStatus !== 'CANCELLED' &&
+          r.returnStatus !== 'REFUNDED' &&
+          r.refundStatus !== 'PROCESSED'
+      )
+    : undefined
   const isCodTicketOrder = /cod|cash/i.test(String(activeTicket?.order?.paymentMethod || ''))
   const codShared = codReturn?.refundDetails && !codReturn.refundDetails.purgedAt ? codReturn.refundDetails : null
   const exchangeAlert = activeTicket?.aiAnalysis?.exchangeAlert

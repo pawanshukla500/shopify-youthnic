@@ -190,6 +190,29 @@ describe('support-shopify-filter', () => {
     });
     expect(codReply).toContain('Cash on Delivery (COD)');
     expect(codReply).toContain('https://shopify.youthnic.shop/r/88.1999999999.abc');
+
+    // Non-refund/return inquiry (e.g. TRANSIT_DELAY) still gets courier tracking instead of payout link.
+    const transitReply = buildOrderGroundedReply({
+      customerName: 'Naina Tomar',
+      category: 'TRANSIT_DELAY',
+      order: { ...nainaOrder, status: 'IN_TRANSIT', shipment: { courier: 'Delhivery', waybillNumber: '1234567890123' } },
+      codPortalLink: 'https://shopify.youthnic.shop/r/88.1999999999.abc',
+    });
+    expect(transitReply).toContain('delhivery.com/track/package/1234567890123');
+    expect(transitReply).not.toContain('/r/88.');
+
+    // Missing sibling order must NOT fabricate a fake -EX-FWD order name.
+    const noSiblingAlert = detectExchangeDispatchIssue([
+      { id: 10, shopifyOrderName: '#26YOU9001', status: 'DELIVERED', returns: [{ isExchange: true, returnStatus: 'PICKED_UP' }] },
+    ]);
+    expect(noSiblingAlert?.exchangeOrderName).toBeUndefined();
+    const noSiblingReply = buildOrderGroundedReply({
+      customerName: 'Nikita',
+      category: 'EXCHANGE_REQUEST',
+      order: { id: 10, shopifyOrderName: '#26YOU9001', status: 'DELIVERED' },
+      exchangeAlert: noSiblingAlert,
+    });
+    expect(noSiblingReply).not.toContain('#26YOU9001-EX-FWD');
     expect(shouldAutoReplyTicket({
       config: { ...DEFAULT_AUTOMATION_CONFIG, autoReplyRefundStatus: true },
       category: 'REFUND_STATUS',

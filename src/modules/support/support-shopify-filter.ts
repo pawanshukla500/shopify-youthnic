@@ -244,9 +244,11 @@ export function detectExchangeDispatchIssue(orders: any[]): ExchangeDispatchAler
         isCritical: true,
         parentOrderName: ord.shopifyOrderName,
         exchangeOrderId: sibling?.id,
-        exchangeOrderName: sibling?.shopifyOrderName || `${ord.shopifyOrderName}-EX-FWD`,
+        exchangeOrderName: sibling?.shopifyOrderName || undefined,
         exchangeStatus: sibling?.status || exRet.exchangeForwardStatus || 'PENDING',
-        reason: `CRITICAL: Exchange replacement for ${ord.shopifyOrderName} has no forward AWB or dispatch scan yet.`,
+        reason: sibling?.shopifyOrderName
+          ? `CRITICAL: Exchange replacement order ${sibling.shopifyOrderName} for ${ord.shopifyOrderName} has no forward AWB or dispatch scan yet.`
+          : `CRITICAL: Exchange replacement for ${ord.shopifyOrderName} has no forward AWB or dispatch scan yet.`,
       };
     }
   }
@@ -303,8 +305,12 @@ export function buildOrderGroundedReply(params: {
 
   if (params.exchangeAlert?.isCritical) {
     const parent = params.exchangeAlert.parentOrderName || order?.shopifyOrderName || 'your order';
-    const exName = params.exchangeAlert.exchangeOrderName || `${parent}-EX-FWD`;
-    return `Hi ${name},\n\nThank you for following up on your exchange for order ${parent}. We checked our system and see that your replacement order (${exName}) has been created but has not been dispatched yet.\n\nI have escalated ${exName} as CRITICAL with our Surat dispatch team so it is prioritized immediately. As soon as the shipment is handed over to the courier, we will email and WhatsApp you the live tracking number right away.\n\nWe sincerely apologize for the delay and thank you for your patience.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+    const exName = params.exchangeAlert.exchangeOrderName;
+    const replacementPhrase = exName
+      ? `your replacement order (${exName}) has been created but has not been dispatched yet`
+      : `your replacement shipment has not been dispatched yet`;
+    const escalateTarget = exName || `the exchange for ${parent}`;
+    return `Hi ${name},\n\nThank you for following up on your exchange for order ${parent}. We checked our system and see that ${replacementPhrase}.\n\nI have escalated ${escalateTarget} as CRITICAL with our Surat dispatch team so it is prioritized immediately. As soon as the shipment is handed over to the courier, we will email and WhatsApp you the live tracking number right away.\n\nWe sincerely apologize for the delay and thank you for your patience.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 
   if (!order) {
@@ -334,7 +340,11 @@ export function buildOrderGroundedReply(params: {
   }
 
   const codPendingReturn = findCodReturnNeedingDetails(order);
-  if (codPendingReturn) {
+  const isRefundOrReturnQuery =
+    params.category === 'REFUND_STATUS' ||
+    params.category === 'RETURN_REQUEST' ||
+    params.category === 'GENERAL_INQUIRY';
+  if (codPendingReturn && isRefundOrReturnQuery) {
     const retState = String(codPendingReturn.returnStatus || 'INITIATED').replace(/_/g, ' ').toLowerCase();
     const formBlock = params.codPortalLink
       ? `\nPlease submit your UPI ID or bank account securely using this link (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nFor your safety, please do not share raw bank details over email or chat.`

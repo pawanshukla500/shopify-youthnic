@@ -8,9 +8,11 @@ interface PortalView {
   orderName: string
   customerFirstName: string
   status: string
+  returnStatusCode?: string
   returnAwb: string | null
   carrier: string | null
   isExchange: boolean
+  orderTotal?: number
   locked: boolean
   pickup: {
     canRespond: boolean
@@ -20,8 +22,17 @@ interface PortalView {
   refund: {
     cod: boolean
     refunded: boolean
+    detailsLocked?: boolean
     canShareDetails: boolean
     shared: { masked: string; at: string } | null
+    amount?: number | null
+    rrn?: string | null
+    arn?: string | null
+    source?: string | null
+    gatewayStatus?: string | null
+    processedAt?: string | null
+    creditedAt?: string | null
+    referenceNote?: string | null
   }
 }
 
@@ -33,7 +44,6 @@ const ACTION_TEXT: Record<PickupAction, string> = {
   RESCHEDULE: 'Pick up on another date',
 }
 
-/** Plain fetch: this page is public, so it must not use the staff API client and its sign-in token. */
 async function portalCall(path: string, body?: unknown): Promise<PortalView> {
   const res = await fetch(`/api/portal/returns/${path}`, {
     method: body ? 'POST' : 'GET',
@@ -49,15 +59,28 @@ function istDate(offsetDays: number): string {
   return new Date(Date.now() + 5.5 * 3600_000 + offsetDays * 86400_000).toISOString().slice(0, 10)
 }
 
+function stepIndex(code?: string, refunded?: boolean): number {
+  if (refunded || code === 'REFUNDED') return 4
+  if (code === 'QC_APPROVED' || code === 'REFUND_PENDING') return 3
+  if (code === 'RECEIVED' || code === 'QC_PENDING') return 3
+  if (code === 'PICKED_UP' || code === 'IN_TRANSIT') return 2
+  return 1
+}
+
+function fmtInr(amount?: number | null): string {
+  if (!amount || amount <= 0) return '—'
+  return `₹${Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
 export function ReturnPortal() {
-  useDocumentTitle('Your Youthnic return')
+  useDocumentTitle('Your Youthnic Order & Refund Status')
   const { token = '' } = useParams()
   const [view, setView] = useState<PortalView | null>(null)
   const [loadError, setLoadError] = useState('')
   const [issueOpen, setIssueOpen] = useState(false)
+  const [copiedRrn, setCopiedRrn] = useState(false)
 
   useEffect(() => {
-    // A slower response for an earlier token must not overwrite this one.
     let current = true
     setView(null)
     setLoadError('')
@@ -86,25 +109,111 @@ export function ReturnPortal() {
   if (!view) {
     return (
       <PortalShell>
-        <LoadingState label="Loading your return…" />
+        <LoadingState label="Loading your order details…" />
       </PortalShell>
     )
   }
 
+  const stage = stepIndex(view.returnStatusCode, view.refund.refunded)
+  const hasRrnReceipt = Boolean(view.refund.rrn || view.refund.arn || view.refund.refunded)
+
   return (
     <PortalShell>
+      {/* Highlighted Refund RRN / Reference Card */}
+      {hasRrnReceipt && (
+        <section className="portal-card portal-card-rrn" aria-live="polite">
+          <span className="portal-rrn-badge">
+            {view.refund.refunded ? 'Refund completed' : 'Refund reference updated'}
+          </span>
+          <h2 className="portal-heading" style={{ color: '#14532d' }}>
+            {view.refund.amount ? `${fmtInr(view.refund.amount)} refund processed` : 'Your refund is processed'}
+          </h2>
+          {view.refund.rrn && (
+            <div className="portal-rrn-box">
+              <div>
+                <div style={{ fontSize: '11.5px', color: '#166534', fontWeight: 600 }}>Bank / UPI Refund RRN</div>
+                <div className="portal-rrn-value">{view.refund.rrn}</div>
+              </div>
+              <button
+                type="button"
+                className="portal-copy-btn"
+                onClick={() => {
+                  navigator.clipboard
+                    ?.writeText(view.refund.rrn || '')
+                    .then(() => {
+                      setCopiedRrn(true)
+                      setTimeout(() => setCopiedRrn(false), 2000)
+                    })
+                    .catch(() => {})
+                }}
+              >
+                {copiedRrn ? 'Copied' : 'Copy RRN'}
+              </button>
+            </div>
+          )}
+          <dl className="portal-facts" style={{ borderTopColor: '#bbf7d0' }}>
+            {view.refund.arn && (
+              <div>
+                <dt>Gateway ARN / Ref</dt>
+                <dd>{view.refund.arn}</dd>
+              </div>
+            )}
+            {view.refund.source && (
+              <div>
+                <dt>Sent to</dt>
+                <dd>{view.refund.source}</dd>
+              </div>
+            )}
+            {view.refund.creditedAt && (
+              <div>
+                <dt>Updated on</dt>
+                <dd>{new Date(view.refund.creditedAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })}</dd>
+              </div>
+            )}
+            {view.refund.referenceNote && (
+              <div>
+                <dt>Reference note</dt>
+                <dd>{view.refund.referenceNote}</dd>
+              </div>
+            )}
+          </dl>
+          <p className="portal-muted" style={{ marginTop: '10px', marginBottom: 0, color: '#166534' }}>
+            UPI refunds typically appear within 2 hours; bank/card refunds take 2–5 business days.
+          </p>
+        </section>
+      )}
+
+      {/* Order & Return Status Card */}
       <section className="portal-card">
-        <p className="portal-eyebrow">Return for order {view.orderName}</p>
-        <h1 className="portal-title">Hi {view.customerFirstName}</h1>
+        <p className="portal-eyebrow">
+          {view.isExchange ? 'Exchange' : 'Return'} for order {view.orderName}
+        </p>
+        <h1 className="portal-title">Hi {view.customerFirstName},</h1>
+
+        <div className="portal-stepper" aria-label="Return progress">
+          {['Requested', 'Picked up', 'Quality check', 'Refund sent'].map((label, i) => (
+            <div key={label} className={`portal-step ${i + 1 <= stage ? 'is-done' : ''}`}>
+              <span className="portal-step-bar" />
+              <span>{label}</span>
+            </div>
+          ))}
+        </div>
+
         <dl className="portal-facts">
           <div>
-            <dt>Status</dt>
+            <dt>Current status</dt>
             <dd>{view.status}</dd>
           </div>
+          {view.orderTotal ? (
+            <div>
+              <dt>Order amount</dt>
+              <dd>{fmtInr(view.orderTotal)}{view.refund.cod ? ' (Cash on Delivery)' : ''}</dd>
+            </div>
+          ) : null}
           {view.returnAwb && (
             <div>
-              <dt>Return AWB</dt>
-              <dd className="mono">
+              <dt>Reverse AWB</dt>
+              <dd style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                 {view.returnAwb}
                 {view.carrier ? ` · ${view.carrier}` : ''}
               </dd>
@@ -116,23 +225,28 @@ export function ReturnPortal() {
       {view.locked && (
         <div className="portal-card portal-alert" role="alert">
           <Icon name="alert" size={18} />
-          <p>Too many wrong attempts. Please reply to our WhatsApp message and we will help you.</p>
+          <p>Too many wrong attempts. Please reply to our email at contact@youthnic.com and our team will assist you.</p>
         </div>
       )}
 
       {view.pickup.canRespond && <PickupSection token={token} view={view} onSaved={setView} />}
-      {view.refund.canShareDetails && <RefundSection token={token} view={view} onSaved={setView} />}
-      {view.refund.cod && view.refund.shared && !view.refund.canShareDetails && !view.refund.refunded && (
-        <section className="portal-card">
-          <h2 className="portal-heading">Refund details received</h2>
-          <p className="portal-muted">{view.refund.shared.masked}</p>
-        </section>
-      )}
-      {view.refund.refunded && (
-        <section className="portal-card portal-done">
-          <Icon name="check" size={18} />
-          <p>Your refund has been sent. Thank you for shopping with Youthnic.</p>
-        </section>
+      {view.refund.cod && !view.isExchange && (
+        view.refund.shared && !view.refund.canShareDetails ? (
+          <section className="portal-card">
+            <h2 className="portal-heading">Refund details saved</h2>
+            <p className="portal-muted">
+              Your payout details were submitted once and locked securely. As soon as your refund is sent, your bank RRN will appear highlighted at the top of this page.
+            </p>
+            <div className="portal-locked-box">
+              <strong style={{ fontSize: '13.5px', color: '#171513' }}>{view.refund.shared.masked}</strong>
+              <span style={{ fontSize: '12px', color: '#78716c' }}>
+                Submitted on {new Date(view.refund.shared.at).toLocaleDateString('en-IN', { dateStyle: 'medium' })} · Need a correction? Email contact@youthnic.com
+              </span>
+            </div>
+          </section>
+        ) : view.refund.canShareDetails ? (
+          <RefundSection token={token} view={view} onSaved={setView} />
+        ) : null
       )}
 
       <Modal
@@ -142,7 +256,7 @@ export function ReturnPortal() {
         description={`The courier could not pick up your return for order ${view.orderName}.`}
         footer={
           <Button
-            className="button-primary"
+            className="button-primary portal-submit-btn"
             onClick={() => {
               setIssueOpen(false)
               const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -154,7 +268,7 @@ export function ReturnPortal() {
         }
       >
         <p style={{ margin: 0, fontSize: '14px' }}>
-          Tell us you are available, give us a new phone number or address, or pick another date, and we will arrange the pickup again.
+          Confirm you are available, share an updated phone number or address, or choose another pickup date below.
         </p>
       </Modal>
     </PortalShell>
@@ -164,9 +278,16 @@ export function ReturnPortal() {
 function PortalShell({ children }: { children: React.ReactNode }) {
   return (
     <main className="portal-page">
-      <header className="portal-brand">youthnic</header>
+      <header className="portal-topbar">
+        <div className="portal-brand">Youthnic</div>
+        <div className="portal-tagline">Modernly Ethnic · Surat</div>
+      </header>
       <div className="portal-stack">{children}</div>
-      <footer className="portal-footer">Need help? Reply to our WhatsApp message or write to contact@youthnic.com</footer>
+      <footer className="portal-footer">
+        Questions? Email <a href="mailto:contact@youthnic.com">contact@youthnic.com</a> · Visit <a href="https://youthnic.com" target="_blank" rel="noreferrer">youthnic.com</a>
+        <br />
+        This link is permanent for your order — bookmark it anytime to check your refund &amp; RRN status.
+      </footer>
     </main>
   )
 }
@@ -199,6 +320,7 @@ function PhoneDigits({ value, onChange, id }: { value: string; onChange: (v: str
         inputMode="numeric"
         autoComplete="off"
         maxLength={4}
+        placeholder="e.g. 4321"
         value={value}
         onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 4))}
       />
@@ -207,7 +329,7 @@ function PhoneDigits({ value, onChange, id }: { value: string; onChange: (v: str
 }
 
 function PickupSection({ token, view, onSaved }: { token: string; view: PortalView; onSaved: (v: PortalView) => void }) {
-  const [action, setAction] = useState<PickupAction>(view.pickup.response?.action as PickupAction || 'CONFIRM_AVAILABLE')
+  const [action, setAction] = useState<PickupAction>((view.pickup.response?.action as PickupAction) || 'CONFIRM_AVAILABLE')
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
   const [pincode, setPincode] = useState('')
@@ -227,23 +349,17 @@ function PickupSection({ token, view, onSaved }: { token: string; view: PortalVi
           preferredDate: preferredDate || undefined,
           ...(action === 'UPDATE_CONTACT' ? { phone: phone || undefined, address: address || undefined, pincode: pincode || undefined } : {}),
         }),
-      'Thank you. Our team will arrange the pickup and message you the details.'
+      'Thank you. Our team will update the courier pickup shortly.'
     )
   }
 
   return (
     <section className={`portal-card ${view.pickup.issue ? 'portal-card-warning' : ''}`} id="pickup-section">
-      <h2 className="portal-heading">{view.pickup.issue ? 'Fix your pickup' : 'Your pickup'}</h2>
+      <h2 className="portal-heading">{view.pickup.issue ? 'Fix your pickup' : 'Pickup preferences'}</h2>
       {view.pickup.issue && <p className="portal-warning-text">{view.pickup.issue}</p>}
-      {view.pickup.response && (
-        <p className="portal-muted">
-          You asked: {ACTION_TEXT[view.pickup.response.action as PickupAction] || view.pickup.response.action}
-          {view.pickup.response.preferredDate ? ` (${view.pickup.response.preferredDate})` : ''}. You can change it below.
-        </p>
-      )}
       <form onSubmit={submit} className="portal-form">
         <fieldset className="portal-options">
-          <legend>What should we do?</legend>
+          <legend>How should we proceed?</legend>
           {(Object.keys(ACTION_TEXT) as PickupAction[]).map((key) => (
             <label key={key} className={`portal-option ${action === key ? 'active' : ''}`}>
               <input type="radio" name="pickup-action" value={key} checked={action === key} onChange={() => setAction(key)} />
@@ -269,14 +385,14 @@ function PickupSection({ token, view, onSaved }: { token: string; view: PortalVi
         <FormField label={action === 'RESCHEDULE' ? 'Pickup date' : 'Preferred date (optional)'} required={action === 'RESCHEDULE'} htmlFor="portal-date">
           <input id="portal-date" type="date" min={istDate(0)} max={istDate(7)} value={preferredDate} onChange={(e) => setPreferredDate(e.target.value)} />
         </FormField>
-        <FormField label="Anything the courier should know? (optional)" htmlFor="portal-note">
-          <input id="portal-note" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Call before coming, available after 4 pm" />
+        <FormField label="Note for courier (optional)" htmlFor="portal-note">
+          <input id="portal-note" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Call before arriving" />
         </FormField>
         <PhoneDigits id="portal-digits-pickup" value={digits} onChange={setDigits} />
         {error && <p className="portal-error" role="alert">{error}</p>}
         {done && <p className="portal-success" role="status">{done}</p>}
-        <Button type="submit" className="button-primary" loading={busy} disabled={busy || digits.length !== 4 || view.locked}>
-          Send
+        <Button type="submit" className="button-primary portal-submit-btn" loading={busy} disabled={busy || digits.length !== 4 || view.locked}>
+          Save pickup request
         </Button>
       </form>
     </section>
@@ -284,7 +400,6 @@ function PickupSection({ token, view, onSaved }: { token: string; view: PortalVi
 }
 
 function RefundSection({ token, view, onSaved }: { token: string; view: PortalView; onSaved: (v: PortalView) => void }) {
-  const [editing, setEditing] = useState(!view.refund.shared)
   const [method, setMethod] = useState<'UPI' | 'BANK'>('UPI')
   const [holder, setHolder] = useState('')
   const [upiId, setUpiId] = useState('')
@@ -292,10 +407,7 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
   const [accountNumberConfirm, setAccountNumberConfirm] = useState('')
   const [ifsc, setIfsc] = useState('')
   const [digits, setDigits] = useState('')
-  const { busy, error, done, run } = useSubmit((v) => {
-    onSaved(v)
-    setEditing(false)
-  })
+  const { busy, error, done, run } = useSubmit(onSaved)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -307,60 +419,53 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
           phoneLast4: digits,
           ...(method === 'UPI' ? { upiId } : { accountNumber, accountNumberConfirm, ifsc }),
         }),
-      'Thank you. We will send your refund to these details.'
+      'Thank you. Your payout details are saved securely and locked.'
     )
   }
 
   return (
     <section className="portal-card">
-      <h2 className="portal-heading">Where should we send your refund?</h2>
-      <p className="portal-muted">You paid cash on delivery, so we refund to your bank account or UPI. Your details are encrypted and used only for this refund.</p>
-      {done && <p className="portal-success" role="status">{done}</p>}
-      {view.refund.shared && !editing ? (
-        <div className="portal-shared">
-          <span>{view.refund.shared.masked}</span>
-          <Button className="button-secondary button-small" onClick={() => setEditing(true)}>
-            Change
-          </Button>
-        </div>
-      ) : (
-        <form onSubmit={submit} className="portal-form" autoComplete="off">
-          <fieldset className="portal-options portal-options-row">
-            <legend>Refund to</legend>
-            {(['UPI', 'BANK'] as const).map((m) => (
-              <label key={m} className={`portal-option ${method === m ? 'active' : ''}`}>
-                <input type="radio" name="refund-method" value={m} checked={method === m} onChange={() => setMethod(m)} />
-                {m === 'UPI' ? 'UPI' : 'Bank account'}
-              </label>
-            ))}
-          </fieldset>
-          <FormField label="Account holder name" required htmlFor="portal-holder">
-            <input id="portal-holder" maxLength={100} value={holder} onChange={(e) => setHolder(e.target.value)} />
+      <h2 className="portal-heading">COD refund payout details</h2>
+      <p className="portal-muted">
+        Please enter your UPI ID or bank account once. Details are encrypted (AES-256-GCM) and locked after submission for your safety.
+      </p>
+      <form onSubmit={submit} className="portal-form" autoComplete="off">
+        <fieldset className="portal-options portal-options-row">
+          <legend>Refund method</legend>
+          {(['UPI', 'BANK'] as const).map((m) => (
+            <label key={m} className={`portal-option ${method === m ? 'active' : ''}`}>
+              <input type="radio" name="refund-method" value={m} checked={method === m} onChange={() => setMethod(m)} />
+              {m === 'UPI' ? 'UPI (fastest)' : 'Bank account'}
+            </label>
+          ))}
+        </fieldset>
+        <FormField label="Account holder name" required htmlFor="portal-holder">
+          <input id="portal-holder" maxLength={100} value={holder} onChange={(e) => setHolder(e.target.value)} />
+        </FormField>
+        {method === 'UPI' ? (
+          <FormField label="UPI ID" required htmlFor="portal-upi" hint="Example: name@okaxis or 98xxxxxx@ybl">
+            <input id="portal-upi" maxLength={100} autoCapitalize="none" value={upiId} onChange={(e) => setUpiId(e.target.value.trim())} />
           </FormField>
-          {method === 'UPI' ? (
-            <FormField label="UPI ID" required htmlFor="portal-upi" hint="Like name@okaxis or 98xxxxxx@ybl">
-              <input id="portal-upi" maxLength={100} autoCapitalize="none" value={upiId} onChange={(e) => setUpiId(e.target.value.trim())} />
+        ) : (
+          <>
+            <FormField label="Bank account number" required htmlFor="portal-acct">
+              <input id="portal-acct" inputMode="numeric" maxLength={18} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))} />
             </FormField>
-          ) : (
-            <>
-              <FormField label="Account number" required htmlFor="portal-acct">
-                <input id="portal-acct" inputMode="numeric" maxLength={18} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))} />
-              </FormField>
-              <FormField label="Confirm account number" required htmlFor="portal-acct2">
-                <input id="portal-acct2" inputMode="numeric" maxLength={18} value={accountNumberConfirm} onChange={(e) => setAccountNumberConfirm(e.target.value.replace(/\D/g, ''))} onPaste={(e) => e.preventDefault()} />
-              </FormField>
-              <FormField label="IFSC code" required htmlFor="portal-ifsc">
-                <input id="portal-ifsc" maxLength={11} autoCapitalize="characters" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
-              </FormField>
-            </>
-          )}
-          <PhoneDigits id="portal-digits-refund" value={digits} onChange={setDigits} />
-          {error && <p className="portal-error" role="alert">{error}</p>}
-          <Button type="submit" className="button-primary" loading={busy} disabled={busy || digits.length !== 4 || view.locked}>
-            Save refund details
-          </Button>
-        </form>
-      )}
+            <FormField label="Confirm account number" required htmlFor="portal-acct2">
+              <input id="portal-acct2" inputMode="numeric" maxLength={18} value={accountNumberConfirm} onChange={(e) => setAccountNumberConfirm(e.target.value.replace(/\D/g, ''))} onPaste={(e) => e.preventDefault()} />
+            </FormField>
+            <FormField label="IFSC code" required htmlFor="portal-ifsc">
+              <input id="portal-ifsc" maxLength={11} autoCapitalize="characters" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+            </FormField>
+          </>
+        )}
+        <PhoneDigits id="portal-digits-refund" value={digits} onChange={setDigits} />
+        {error && <p className="portal-error" role="alert">{error}</p>}
+        {done && <p className="portal-success" role="status">{done}</p>}
+        <Button type="submit" className="button-primary portal-submit-btn" loading={busy} disabled={busy || digits.length !== 4 || view.locked}>
+          Submit once &amp; lock securely
+        </Button>
+      </form>
     </section>
   )
 }

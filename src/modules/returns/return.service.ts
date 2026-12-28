@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeEvidence, recordAccountTrailEvent, type AccountTrailActor, type ManualRefundInput } from '../accounts/account-trail.service';
 import firebaseService from '../firebase/firebase.service';
 import { requestCodRefundDetails } from './return-portal';
-import { returnPortalLink } from './portal-link';
+import { orderPortalLink, returnPortalLink } from './portal-link';
 import whatsappGatewayService from '../whatsapp/whatsapp-gateway.service';
 import logger from '../../utils/logger';
 import {
@@ -2710,7 +2710,7 @@ class ReturnService {
       return {
         ...row,
         pickupAction: pickupActionState(row, now, slaHours),
-        portalLink: returnPortalLink(row.id),
+        portalLink: row.isExchange ? returnPortalLink(row.id) : (orderPortalLink(row.orderId) || returnPortalLink(row.id)),
         refundRrn: row.refundRrn || ord.refundRrn || extracted.refundRrn || null,
         refundArn: row.refundArn || ord.refundArn || extracted.refundArn || null,
         refundSource: row.refundSource || ord.refundSource || extracted.refundSource || null,

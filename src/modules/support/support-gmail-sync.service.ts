@@ -17,7 +17,7 @@ import logger from '../../utils/logger';
 import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseService from '../firebase/firebase.service';
 import resendService from '../email/resend.service';
-import { returnPortalLink } from '../returns/portal-link';
+import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
   buildOrderGroundedReply,
   classifyShopifySupportEmail,
@@ -26,6 +26,7 @@ import {
   findCodReturnNeedingDetails,
   getAutomationConfig,
   shouldAutoReplyTicket,
+  splitEmailQuotes,
   summarizeRelatedOrders,
   type ExchangeDispatchAlert,
   type ShopifyMatchSource,
@@ -184,12 +185,16 @@ function getHeader(headers: Array<{ name?: string; value?: string }> | undefined
 export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const toEmail = input.toEmail || config.supportGmail.userEmail || 'contact@youthnic.com';
   const fromName = input.fromName || input.fromEmail.split('@')[0];
+  const { latest: cleanLatest, quoted: quotedText, lastYouthnicNote } = splitEmailQuotes(input.bodyText);
+  const analysisBody = lastYouthnicNote
+    ? `${cleanLatest}\n\n[Prior Youthnic reply in this thread: ${lastYouthnicNote}]`
+    : cleanLatest || input.bodyText;
 
   const analysis = await emailAnalyzerService.analyzeInboundEmail({
     fromEmail: input.fromEmail,
     fromName,
     subject: input.orderNumber ? `[${input.orderNumber}] ${input.subject}` : input.subject,
-    bodyText: input.bodyText,
+    bodyText: analysisBody,
     toEmail,
   });
 
@@ -242,7 +247,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
 
   const exchangeAlert: ExchangeDispatchAlert | null = detectExchangeDispatchIssue(relatedOrders);
   const codPendingReturn = findCodReturnNeedingDetails(fullOrder);
-  const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+  const codPortalLink = codPendingReturn ? (orderPortalLink(fullOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
   const relatedSummary = summarizeRelatedOrders(relatedOrders);
 
   const groundedDraft = fullOrder || exchangeAlert?.isCritical
@@ -252,6 +257,8 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         order: fullOrder,
         exchangeAlert,
         codPortalLink,
+        lastYouthnicNote,
+        latestCustomerText: cleanLatest,
       })
     : analysis.suggestedReply;
 
@@ -282,6 +289,9 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
         codRefundNeeded: Boolean(codPendingReturn),
         codReturnId: codPendingReturn?.id || null,
+        cleanLatestText: cleanLatest,
+        hasQuotedHistory: Boolean(quotedText),
+        ...(lastYouthnicNote ? { lastYouthnicNote } : {}),
         ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
         ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
         ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
@@ -960,21 +970,24 @@ export class SupportGmailSyncService {
         }
       }
 
-      const summary: SupportGmailSyncSummary = {
-        ranAt: new Date().toISOString(),
-        scanned,
-        ingested,
-        filteredNonShopify,
-        skipped,
-        autoReplied,
-        errorsCount: errors.length,
-        ...(lookbackDays ? { lookbackDays } : {}),
-      };
-      await prisma.setting.upsert({
-        where: { key: SUPPORT_GMAIL_SUMMARY_KEY },
-        create: { key: SUPPORT_GMAIL_SUMMARY_KEY, value: JSON.stringify(summary) },
-        update: { value: JSON.stringify(summary) },
-      }).catch(() => {});
+      // Keep previous non-zero scan counters when a quiet cron poll finds 0 messages.
+      if (scanned > 0 || lookbackDays || errors.length > 0) {
+        const summary: SupportGmailSyncSummary = {
+          ranAt: new Date().toISOString(),
+          scanned,
+          ingested,
+          filteredNonShopify,
+          skipped,
+          autoReplied,
+          errorsCount: errors.length,
+          ...(lookbackDays ? { lookbackDays } : {}),
+        };
+        await prisma.setting.upsert({
+          where: { key: SUPPORT_GMAIL_SUMMARY_KEY },
+          create: { key: SUPPORT_GMAIL_SUMMARY_KEY, value: JSON.stringify(summary) },
+          update: { value: JSON.stringify(summary) },
+        }).catch(() => {});
+      }
 
       return { success: errors.length === 0, configured: true, scanned, ingested, filteredNonShopify, skipped, autoReplied, errors };
     } catch (err: any) {

@@ -338,6 +338,16 @@ export async function regenerateSupportDraft(id: number | string): Promise<{
   return response.data
 }
 
+export async function retriageOpenSupportEmails(): Promise<{
+  success: boolean
+  updated: number
+  refundDetected: number
+  exchangeCritical: number
+}> {
+  const response = await api.post('/api/support/emails/retriage')
+  return response.data
+}
+
 export async function sendCodRefundFormLink(
   ticketId: number | string,
   returnId?: number

@@ -15,9 +15,11 @@ import {
   classifyShopifySupportEmail,
   detectExchangeDispatchIssue,
   extractCandidateOrderNumbers,
+  extractLearningKeywords,
   findCodReturnNeedingDetails,
   getAutomationConfig,
   shouldAutoReplyTicket,
+  splitEmailQuotes,
   updateAutomationConfig,
 } from '../src/modules/support/support-shopify-filter';
 
@@ -213,6 +215,25 @@ describe('support-shopify-filter', () => {
       exchangeAlert: noSiblingAlert,
     });
     expect(noSiblingReply).not.toContain('#26YOU9001-EX-FWD');
+
+    // Quote stripping & learning keyword extraction on Naina's Judge.me reply thread.
+    const rawNaina = `I have already sent it.\n\nOn Mon, 28 Dec 2026, 2:46 pm Youthnic Care, <contact@youthnic.com> wrote:\n> Hi Naina,\n> Your return is currently in transit. Please reply with your UPI ID or bank details.`;
+    const split = splitEmailQuotes(rawNaina);
+    expect(split.latest).toBe('I have already sent it.');
+    expect(split.quoted).toContain('Your return is currently in transit');
+    expect(split.lastYouthnicNote).toContain('UPI ID');
+    expect(extractLearningKeywords('Re: Naina, what did you think about Kurta refund?', 'Mera refund nahi aaya')).toContain('refund');
+    expect(extractLearningKeywords('Re: Naina, what did you think about Kurta refund?', 'Mera refund nahi aaya')).not.toContain('what');
+    const claimedSentReply = buildOrderGroundedReply({
+      customerName: 'Naina Tomar',
+      category: 'REFUND_STATUS',
+      order: nainaOrder,
+      codPortalLink: 'https://shopify.youthnic.shop/r/o.3.abc',
+      latestCustomerText: split.latest,
+      lastYouthnicNote: split.lastYouthnicNote,
+    });
+    expect(claimedSentReply).toContain("already shared your details");
+    expect(claimedSentReply).toContain('https://shopify.youthnic.shop/r/o.3.abc');
     expect(shouldAutoReplyTicket({
       config: { ...DEFAULT_AUTOMATION_CONFIG, autoReplyRefundStatus: true },
       category: 'REFUND_STATUS',

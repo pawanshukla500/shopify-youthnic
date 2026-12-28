@@ -87,7 +87,8 @@ describe('SupportGmailSyncService', () => {
       return { key: where.key };
     });
     prismaMock.inboundEmail.create.mockImplementation(async ({ data }: any) => {
-      const row = { id: createdTickets.length + 1, createdAt: new Date('2026-12-28T07:00:00Z'), ...data };
+      const matched = data.orderId ? await prismaMock.order.findUnique({ where: { id: data.orderId } }) : null;
+      const row = { id: createdTickets.length + 1, createdAt: new Date('2026-12-28T07:00:00Z'), order: matched, ...data };
       createdTickets.push(row);
       return row;
     });
@@ -459,6 +460,37 @@ describe('SupportGmailSyncService', () => {
     prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
     const dedup = await svc.syncSupportEmails();
     expect(dedup).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
+    expect(resendSendEmail).toHaveBeenCalledTimes(1);
+
+    // First-ever lookback backfill initializes watermark so subsequent live mail isn't skipped.
+    settingStore.delete(SUPPORT_GMAIL_WATERMARK_KEY);
+    settingStore.delete('support_gmail_processed_m_order');
+    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    const firstBackfill = await svc.syncSupportEmails({ lookbackDays: 7 });
+    expect(firstBackfill.success).toBe(true);
+    expect(Number(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY))).toBeGreaterThanOrEqual(1798440500);
+
+    // Exact-match query (never substring contains) protects unrelated orders.
+    expect(prismaMock.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: expect.arrayContaining([
+            { shopifyOrderName: { equals: '26YOU7009', mode: 'insensitive' } },
+            { shopifyOrderName: { equals: '#26YOU7009', mode: 'insensitive' } },
+          ]),
+        },
+      })
+    );
+    expect(JSON.stringify(prismaMock.order.findFirst.mock.calls)).not.toContain('"contains"');
+
+    // Different sender email than order.customerEmail blocks auto-reply disclosure even outside the 24h dedup window.
+    settingStore.delete('support_auto_replied_order_7009');
+    settingStore.delete('support_gmail_processed_m_order');
+    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    prismaMock.order.findFirst.mockResolvedValue({ ...matchedOrder, customerEmail: 'realowner@example.com' });
+    prismaMock.order.findUnique.mockResolvedValue({ ...matchedOrder, customerEmail: 'realowner@example.com' });
+    const otherSender = await svc.syncSupportEmails();
+    expect(otherSender).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
     expect(resendSendEmail).toHaveBeenCalledTimes(1);
   });
 });

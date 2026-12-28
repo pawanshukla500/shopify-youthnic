@@ -197,8 +197,8 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     ? await prisma.order.findUnique({
         where: { id: resolvedOrderId },
         include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
-      }).catch(() => input.matchedOrderOverride || null)
-    : input.matchedOrderOverride || null;
+      }).catch(() => (input.matchedOrderOverride?.id === resolvedOrderId ? input.matchedOrderOverride : null))
+    : null;
 
   const groundedDraft = fullOrder
     ? buildOrderGroundedReply({
@@ -532,14 +532,19 @@ export class SupportGmailSyncService {
 
   private async findMatchingOrder(fromEmail: string, text: string): Promise<{ order: any | null; by: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | null }> {
     const candidates = extractCandidateOrderNumbers(text);
-    for (const num of candidates) {
+    for (const rawNum of candidates) {
+      const clean = rawNum.replace(/^#/, '').trim();
+      if (!clean) continue;
+      const orClauses: any[] = [
+        { shopifyOrderName: { equals: clean, mode: 'insensitive' } },
+        { shopifyOrderName: { equals: `#${clean}`, mode: 'insensitive' } },
+        { shopifyOrderId: { equals: clean } },
+      ];
+      if (/^\d+$/.test(clean)) {
+        orClauses.push({ shopifyOrderNumber: Number(clean) });
+      }
       const hit = await prisma.order.findFirst({
-        where: {
-          OR: [
-            { shopifyOrderName: { contains: num, mode: 'insensitive' } },
-            { shopifyOrderId: { contains: num, mode: 'insensitive' } },
-          ],
-        },
+        where: { OR: orClauses },
         include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
       }).catch(() => null);
       if (hit) return { order: hit, by: 'ORDER_NUMBER' };
@@ -586,10 +591,11 @@ export class SupportGmailSyncService {
         return { success: true, configured: true, initialized: true, scanned: 0, ingested: 0, filteredNonShopify: 0, skipped: 0, autoReplied: 0, errors: [] };
       }
 
-      const watermarkEpoch = Math.max(0, Number(watermarkRow?.value) || Math.floor(Date.now() / 1000));
-      // Explicit backfill uses lookbackDays without moving the live watermark backwards.
+      const runStartEpoch = Math.floor(Date.now() / 1000);
+      const watermarkEpoch = Math.max(0, Number(watermarkRow?.value) || runStartEpoch);
+      // Explicit backfill uses lookbackDays without moving an existing live watermark backwards.
       const afterEpoch = lookbackDays
-        ? Math.max(0, Math.floor(Date.now() / 1000) - lookbackDays * 86400)
+        ? Math.max(0, runStartEpoch - lookbackDays * 86400)
         : Math.max(0, watermarkEpoch - 60);
       const query = `${config.supportGmail.query} after:${afterEpoch}`.trim();
       const automationConfig = await getAutomationConfig();
@@ -712,10 +718,17 @@ export class SupportGmailSyncService {
             matchedOrderOverride: matchedOrder,
           });
 
-          // Optional safe auto-reply (strictly OFF by default; requires verified order + high confidence + 24h dedup).
+          // Optional safe auto-reply (strictly OFF by default; requires verified matching order + customer email ownership + high confidence + 24h dedup).
+          const ticketOrder = ticket.order || null;
+          const orderOwnerMatches =
+            Boolean(ticketOrder?.customerEmail) &&
+            String(ticketOrder?.customerEmail).trim().toLowerCase() === ticket.fromEmail.trim().toLowerCase();
+          const autoMatchedSameOrder = Boolean(ticketOrder?.id && (!matchedOrder?.id || ticketOrder.id === matchedOrder.id));
           if (
             !lookbackDays &&
-            ticket.orderId &&
+            ticketOrder?.id &&
+            autoMatchedSameOrder &&
+            orderOwnerMatches &&
             ticket.suggestedReply &&
             shouldAutoReplyTicket({
               config: automationConfig,
@@ -727,7 +740,7 @@ export class SupportGmailSyncService {
               matchedBy: filter.matchedBy,
             })
           ) {
-            const autoKey = `${AUTO_REPLY_DEDUP_PREFIX}${ticket.orderId}`;
+            const autoKey = `${AUTO_REPLY_DEDUP_PREFIX}${ticketOrder.id}`;
             const prevAuto = await prisma.setting.findUnique({ where: { key: autoKey } });
             const lastTs = prevAuto?.value ? Number(prevAuto.value) : 0;
             if (!lastTs || Date.now() - lastTs > 24 * 60 * 60 * 1000) {
@@ -735,17 +748,17 @@ export class SupportGmailSyncService {
                 const sendRes = await resendService.sendEmail({
                   to: ticket.fromEmail,
                   templateType: 'SUPPORT_REPLY',
-                  orderId: ticket.orderId,
+                  orderId: ticketOrder.id,
                   subject: `Re: ${ticket.subject}`,
                   inReplyTo: rfcMessageId,
                   references: rfcMessageId,
                   syncWhatsApp: false,
                   data: {
-                    orderName: ticket.shopifyOrderName || matchedOrder?.shopifyOrderName || '',
+                    orderName: ticket.shopifyOrderName || ticketOrder.shopifyOrderName || '',
                     customerName: ticket.fromName || 'Customer',
                     customMessage: ticket.suggestedReply,
-                    waybillNumber: matchedOrder?.shipment?.waybillNumber || undefined,
-                    courier: matchedOrder?.shipment?.courier || undefined,
+                    waybillNumber: ticketOrder.shipment?.waybillNumber || undefined,
+                    courier: ticketOrder.shipment?.courier || undefined,
                   },
                 });
                 if (sendRes?.success) {
@@ -789,13 +802,22 @@ export class SupportGmailSyncService {
         }
       }
 
-      // Only advance watermark when no messages failed, not a historical lookback, and no older page remains truncated.
-      if (!lookbackDays && !hadFailure && !hasMorePages && maxSeenEpoch > watermarkEpoch) {
-        await prisma.setting.upsert({
-          where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
-          create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(maxSeenEpoch) },
-          update: { value: String(maxSeenEpoch) },
-        });
+      // Advance live watermark on clean completion; on first-ever backfill, initialize it to runStartEpoch/maxSeenEpoch to prevent gaps.
+      if (!hadFailure && !hasMorePages) {
+        if (!watermarkRow && lookbackDays) {
+          const initialEpoch = Math.max(runStartEpoch, maxSeenEpoch);
+          await prisma.setting.upsert({
+            where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
+            create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(initialEpoch) },
+            update: { value: String(initialEpoch) },
+          });
+        } else if (!lookbackDays && maxSeenEpoch > watermarkEpoch) {
+          await prisma.setting.upsert({
+            where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
+            create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(maxSeenEpoch) },
+            update: { value: String(maxSeenEpoch) },
+          });
+        }
       }
 
       const summary: SupportGmailSyncSummary = {

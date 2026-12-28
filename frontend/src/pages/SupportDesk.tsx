@@ -388,10 +388,11 @@ export function SupportDesk() {
   const activeRefundArn = latestReturn?.refundArn || activeTicket?.order?.refundArn
   const activeMatchLabel = matchSourceLabel(activeTicket?.aiAnalysis?.matchedBy)
   const isThreaded = Boolean(activeTicket?.aiAnalysis?.rfcMessageId)
+  const savedAutomation = automationQuery.data?.config ?? DEFAULT_AUTOMATION
   const activeAutoReplyCount =
-    Number(automationDraft.autoReplyOrderStatus) +
-    Number(automationDraft.autoReplyTransitDelay) +
-    Number(automationDraft.autoReplyRefundStatus)
+    Number(savedAutomation.autoReplyOrderStatus) +
+    Number(savedAutomation.autoReplyTransitDelay) +
+    Number(savedAutomation.autoReplyRefundStatus)
 
   return (
     <div className="support-page">
@@ -438,7 +439,7 @@ export function SupportDesk() {
       </div>
 
       {/* Quiet service health strip */}
-      <div className="support-health-strip" aria-label="Connected service status">
+      <div className="support-health-strip" role="group" aria-label="Connected service status">
         <span className="support-health-item" title={diag?.delhivery?.message}>
           <span className="status-dot" style={{ background: diag?.delhivery?.status === 'ok' ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)' }} />
           Delhivery {diag?.delhivery?.status === 'ok' ? `${diag.delhivery.latencyMs}ms` : 'offline'}
@@ -502,19 +503,22 @@ export function SupportDesk() {
         style={{ marginBottom: '16px' }}
         onKeyDown={(e) => {
           const order: DeskSection[] = ['INBOX', 'AUTOMATION', 'GMAIL', 'KNOWLEDGE']
+          const tabIds: Record<DeskSection, string> = {
+            INBOX: 'support-tab-inbox',
+            AUTOMATION: 'support-tab-automation',
+            GMAIL: 'support-tab-gmail',
+            KNOWLEDGE: 'support-tab-knowledge',
+          }
           const idx = order.indexOf(deskSection)
-          if (e.key === 'ArrowRight') {
+          let next: DeskSection | null = null
+          if (e.key === 'ArrowRight') next = order[(idx + 1) % order.length]
+          else if (e.key === 'ArrowLeft') next = order[(idx - 1 + order.length) % order.length]
+          else if (e.key === 'Home') next = order[0]
+          else if (e.key === 'End') next = order[order.length - 1]
+          if (next) {
             e.preventDefault()
-            setDeskSection(order[(idx + 1) % order.length])
-          } else if (e.key === 'ArrowLeft') {
-            e.preventDefault()
-            setDeskSection(order[(idx - 1 + order.length) % order.length])
-          } else if (e.key === 'Home') {
-            e.preventDefault()
-            setDeskSection(order[0])
-          } else if (e.key === 'End') {
-            e.preventDefault()
-            setDeskSection(order[order.length - 1])
+            setDeskSection(next)
+            document.getElementById(tabIds[next])?.focus()
           }
         }}
       >
@@ -791,7 +795,7 @@ export function SupportDesk() {
             </div>
 
             {lastSummary && (
-              <div style={{ fontSize: '12.5px', color: 'var(--ink-secondary)', background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginBottom: '18px' }}>
+              <div style={{ fontSize: '12.5px', color: 'var(--ink-secondary)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginBottom: '18px' }}>
                 Last run ({formatDate(lastSummary.ranAt)}{lastSummary.lookbackDays ? `, ${lastSummary.lookbackDays}d scan` : ''}):{' '}
                 <strong>{lastSummary.scanned}</strong> scanned ·{' '}
                 <strong>{lastSummary.ingested}</strong> Shopify ticket(s) ·{' '}
@@ -870,7 +874,7 @@ export function SupportDesk() {
               )}
             </div>
 
-            <div style={{ fontSize: '12px', color: 'var(--muted)', background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px 14px', lineHeight: 1.65 }}>
+            <div style={{ fontSize: '12px', color: 'var(--muted)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '12px 14px', lineHeight: 1.65 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span><strong>Authorized redirect URI:</strong> <code style={{ userSelect: 'all' }}>{redirectUri}</code></span>
                 <button
@@ -1193,7 +1197,7 @@ export function SupportDesk() {
                       )}
                     </div>
                   ) : (
-                    <div style={{ fontSize: '12.5px', color: 'var(--muted)', background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
+                    <div style={{ fontSize: '12.5px', color: 'var(--muted)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
                       No matching Shopify order found automatically. Ask the customer for their order number (for example #26YOU7009) before promising status or refunds.
                     </div>
                   )}
@@ -1389,7 +1393,7 @@ export function SupportDesk() {
                       {customerHistoryQuery.data?.firebaseEvents?.map((ev, idx) => (
                         <div
                           key={ev.id || idx}
-                          style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--panel-2)', fontSize: '12.5px' }}
+                          style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--surface-elevated)', fontSize: '12.5px' }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px', gap: '8px' }}>
                             <strong style={{ color: 'var(--ink)' }}>{ev.channel === 'WHATSAPP' ? 'WhatsApp' : 'Email'}: {ev.title}</strong>
@@ -1509,7 +1513,7 @@ export function SupportDesk() {
             </div>
             <div className="form-field">
               <label htmlFor="sim-dest-inbox" className="field-label">Destination inbox</label>
-              <input id="sim-dest-inbox" disabled value="contact@youthnic.com" style={{ background: 'var(--panel-2)' }} />
+              <input id="sim-dest-inbox" disabled value="contact@youthnic.com" style={{ background: 'var(--surface-elevated)' }} />
             </div>
           </div>
 

@@ -25,6 +25,7 @@ export interface IngestSupportEmailInput {
   subject: string;
   bodyText: string;
   orderNumber?: string;
+  gmailMessageId?: string;
 }
 
 export interface SupportGmailSyncResult {
@@ -126,6 +127,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         isLearnedMatch: analysis.isLearnedMatch,
         suggestedAction: analysis.suggestedAction,
         reasoning: analysis.flagReason,
+        ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
       },
       suggestedReply: analysis.suggestedReply,
       status: 'OPEN',
@@ -247,14 +249,25 @@ export class SupportGmailSyncService {
       const token = await this.getAccessToken();
       const headers = { Authorization: `Bearer ${token}` };
 
-      const listRes = await axios.get('https://gmail.googleapis.com/gmail/v1/users/me/messages', {
-        params: { q: query, maxResults: 50 },
-        headers,
-        timeout: 20000,
-      });
+      const messages: Array<{ id: string }> = [];
+      let pageToken: string | undefined;
+      let hasMorePages = false;
+      const MAX_PAGES = 10;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const listRes = await axios.get('https://gmail.googleapis.com/gmail/v1/users/me/messages', {
+          params: { q: query, maxResults: 50, ...(pageToken ? { pageToken } : {}) },
+          headers,
+          timeout: 20000,
+        });
+        messages.push(...(listRes.data?.messages || []));
+        pageToken = listRes.data?.nextPageToken;
+        if (!pageToken) {
+          hasMorePages = false;
+          break;
+        }
+        hasMorePages = true;
+      }
 
-      const messages: Array<{ id: string }> = listRes.data?.messages || [];
-      const hasMorePages = Boolean(listRes.data?.nextPageToken);
       scanned = messages.length;
       const ownEmail = config.supportGmail.userEmail.toLowerCase();
       let maxSeenEpoch = watermarkEpoch;
@@ -265,6 +278,13 @@ export class SupportGmailSyncService {
         const processedKey = `${PROCESSED_PREFIX}${ref.id}`;
         const existing = await prisma.setting.findUnique({ where: { key: processedKey } });
         if (existing) {
+          try {
+            const meta = JSON.parse(String(existing.value || '{}'));
+            const storedEpoch = Number(meta?.msgEpoch || 0);
+            if (storedEpoch > maxSeenEpoch) maxSeenEpoch = storedEpoch;
+          } catch {
+            // Ignore malformed legacy marker value.
+          }
           skipped++;
           continue;
         }
@@ -284,8 +304,24 @@ export class SupportGmailSyncService {
           if (!fromEmail || fromEmail === ownEmail || (autoSubmitted && autoSubmitted !== 'no')) {
             await prisma.setting.upsert({
               where: { key: processedKey },
-              create: { key: processedKey, value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted }) },
-              update: { value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted }) },
+              create: { key: processedKey, value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted, msgEpoch }) },
+              update: { value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted, msgEpoch }) },
+            });
+            if (msgEpoch > maxSeenEpoch) maxSeenEpoch = msgEpoch;
+            skipped++;
+            continue;
+          }
+
+          // Guard against duplicate tickets if a previous run created the row before marker upsert failed.
+          const alreadyIngested = await prisma.inboundEmail.findFirst({
+            where: { aiAnalysis: { path: ['gmailMessageId'], equals: ref.id } },
+            select: { id: true },
+          });
+          if (alreadyIngested) {
+            await prisma.setting.upsert({
+              where: { key: processedKey },
+              create: { key: processedKey, value: JSON.stringify({ ticketId: alreadyIngested.id, msgEpoch, recovered: true }) },
+              update: { value: JSON.stringify({ ticketId: alreadyIngested.id, msgEpoch, recovered: true }) },
             });
             if (msgEpoch > maxSeenEpoch) maxSeenEpoch = msgEpoch;
             skipped++;
@@ -302,12 +338,13 @@ export class SupportGmailSyncService {
             toEmail: toHeader,
             subject,
             bodyText,
+            gmailMessageId: ref.id,
           });
 
           await prisma.setting.upsert({
             where: { key: processedKey },
-            create: { key: processedKey, value: JSON.stringify({ ticketId: ticket.id, ingestedAt: new Date().toISOString() }) },
-            update: { value: JSON.stringify({ ticketId: ticket.id, ingestedAt: new Date().toISOString() }) },
+            create: { key: processedKey, value: JSON.stringify({ ticketId: ticket.id, msgEpoch, ingestedAt: new Date().toISOString() }) },
+            update: { value: JSON.stringify({ ticketId: ticket.id, msgEpoch, ingestedAt: new Date().toISOString() }) },
           });
           if (msgEpoch > maxSeenEpoch) maxSeenEpoch = msgEpoch;
           ingested++;

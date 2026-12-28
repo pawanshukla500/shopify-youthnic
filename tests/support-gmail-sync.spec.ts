@@ -16,6 +16,7 @@ const prismaMock = vi.hoisted(() => ({
   },
   inboundEmail: {
     create: vi.fn(),
+    findFirst: vi.fn(),
   },
 }));
 vi.mock('../src/database/prisma', () => ({ default: prismaMock }));
@@ -68,6 +69,11 @@ describe('SupportGmailSyncService', () => {
       const row = { id: createdTickets.length + 1, createdAt: new Date('2026-12-28T07:00:00Z'), ...data };
       createdTickets.push(row);
       return row;
+    });
+    prismaMock.inboundEmail.findFirst.mockImplementation(async ({ where }: any) => {
+      const gid = where?.aiAnalysis?.equals;
+      const found = createdTickets.find((t) => t.aiAnalysis?.gmailMessageId === gid);
+      return found ? { id: found.id } : null;
     });
     analyzeInboundEmail.mockResolvedValue({
       matchedOrderId: 7009,
@@ -203,5 +209,52 @@ describe('SupportGmailSyncService', () => {
     expect(res.ingested).toBe(0);
     expect(settingStore.has('support_gmail_processed_m_fail')).toBe(false);
     expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440000');
+  });
+
+  it('follows nextPageToken pagination, advances watermark past processed markers, and avoids duplicate tickets on marker-write failure', async () => {
+    settingStore.set(SUPPORT_GMAIL_WATERMARK_KEY, '1798440000');
+    settingStore.set('support_gmail_processed_m_newer_done', JSON.stringify({ ticketId: 99, msgEpoch: 1798440900 }));
+
+    axiosGet.mockImplementation(async (url: string, opts?: any) => {
+      if (url.endsWith('/messages')) {
+        if (!opts?.params?.pageToken) {
+          return { data: { messages: [{ id: 'm_newer_done' }], nextPageToken: 'page2' } };
+        }
+        return { data: { messages: [{ id: 'm_older_page2' }] } };
+      }
+      return {
+        data: {
+          internalDate: '1798440200000',
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: 'buyer2@example.com' },
+              { name: 'Subject', value: 'Page 2 ticket' },
+            ],
+            body: { data: b64u('Hello from page 2') },
+          },
+        },
+      };
+    });
+
+    // Simulate marker upsert failure after ticket creation on the first run.
+    const origUpsert = prismaMock.setting.upsert.getMockImplementation()!;
+    prismaMock.setting.upsert.mockImplementationOnce(async () => {
+      throw new Error('DB transient error');
+    });
+
+    const svc = new SupportGmailSyncService();
+    const first = await svc.syncSupportEmails();
+    expect(first).toMatchObject({ success: false, scanned: 2, ingested: 0, skipped: 1 });
+    expect(createdTickets).toHaveLength(1);
+    expect(createdTickets[0].aiAnalysis.gmailMessageId).toBe('m_older_page2');
+    expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440000');
+
+    // Retry recovers marker without creating a duplicate ticket and advances watermark to 1798440900.
+    prismaMock.setting.upsert.mockImplementation(origUpsert);
+    const second = await svc.syncSupportEmails();
+    expect(second).toMatchObject({ success: true, scanned: 2, ingested: 0, skipped: 2, errors: [] });
+    expect(createdTickets).toHaveLength(1);
+    expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440900');
   });
 });

@@ -152,6 +152,7 @@ def run():
                     body="export const auth = {currentUser:null}; export const googleProvider = {};",
                 ))
                 mutations = []
+                allow_refreshed_video = [False]
                 current = dict(ORDER)
                 refunded = json.loads(json.dumps(REFUNDED_ORDER))
 
@@ -195,7 +196,7 @@ def run():
                                     "durationMs": 19000, "sizeBytes": 11657871,
                                     "mimeType": "video/mp4", "width": 2560, "height": 1440, "fps": 30,
                                     "uploadStatus": "completed",
-                                    "playbackUrl": "/mock-packing-video.mp4?refreshed=1",
+                                    "playbackUrl": "/mock-packing-video.mp4?refreshed=1" if allow_refreshed_video[0] else "/mock-packing-video.mp4",
                                     "playbackExpiresAt": "2099-01-01T00:00:00Z",
                                     "syncedAt": "2026-12-23T11:42:00Z",
                                     "createdAt": "2026-12-23T11:42:00Z",
@@ -315,6 +316,7 @@ def run():
                 expect(video_panel).to_contain_text("26YOU6061")
                 expect(video_panel).to_contain_text("VELP1645734349")
                 expect(video_panel).to_contain_text("PC-5")
+                allow_refreshed_video[0] = True
                 video_panel.get_by_role("button", name="Refresh link").click()
                 expect(video_panel.locator("video")).to_have_attribute("src", "/mock-packing-video.mp4?refreshed=1")
                 page.set_viewport_size({"width": 375, "height": 900})

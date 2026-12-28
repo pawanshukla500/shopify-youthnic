@@ -27,16 +27,20 @@ export async function requireAuth(
   // Public API endpoints that do not require user authentication:
   // - /health: Required by Docker container healthcheck & Traefik ping
   // - /communications/track/:id (GET/HEAD): Public customer email/SMS tracking link redirect.
+  // - /support/gmail/oauth/callback (GET): Public Google OAuth redirect (protected by single-use DB state).
   // - /webhooks/whatsapp: Inbound provider webhook (KwikEngage / Meta Cloud API).
   // - /webhooks/gokwik: Inbound GoKwik payment & refund webhooks.
   //   Must stay public — customers and external dispatchers cannot present a Firebase user token.
   const isPublicTrackingRedirect =
     (req.method === 'GET' || req.method === 'HEAD') &&
     /^\/communications\/track\/\d+\/?$/.test(req.path);
+  const isPublicGmailOAuthCallback =
+    req.method === 'GET' && /^\/support\/gmail\/oauth\/callback\/?$/.test(req.path);
   if (
     req.path === '/health' ||
     req.path === '/health/' ||
     isPublicTrackingRedirect ||
+    isPublicGmailOAuthCallback ||
     req.path === '/webhooks/whatsapp' ||
     req.path.startsWith('/webhooks/whatsapp/') ||
     req.path === '/webhooks/gokwik' ||

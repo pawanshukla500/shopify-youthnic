@@ -1,9 +1,13 @@
-import { useState, useMemo, type FormEvent } from 'react'
+import { useState, useMemo, useEffect, type FormEvent } from 'react'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   getSupportDiagnostics,
+  getSupportGmailStatus,
+  getSupportGmailOAuthUrl,
+  syncSupportGmailNow,
+  disconnectSupportGmail,
   getSupportEmails,
   getSupportEmail,
   ingestInboundEmail,
@@ -18,18 +22,29 @@ import {
   apiError,
 } from '../shared/api'
 import { ErrorBox, Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
+import { GmailLogo } from '../components/GmailLogo'
 import type { InboundEmail, CustomerHistoryEvent } from '../shared/types'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 
 type FilterTab = 'ALL' | 'URGENT' | 'RETURNS' | 'DELAYS' | 'RESOLVED'
+type DeskSection = 'INBOX' | 'GMAIL' | 'KNOWLEDGE'
 
 export function SupportDesk() {
   useDocumentTitle('Customer Support & Returns Mail Desk')
   const toast = useToast()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
 
+  const initialSection: DeskSection =
+    searchParams.get('tab') === 'gmail'
+      ? 'GMAIL'
+      : searchParams.get('tab') === 'knowledge'
+        ? 'KNOWLEDGE'
+        : 'INBOX'
+  const [deskSection, setDeskSection] = useState<DeskSection>(initialSection)
+  const [gmailHint, setGmailHint] = useState('contact@youthnic.com')
+  const [isConnectingGmail, setIsConnectingGmail] = useState(false)
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL')
   const [searchQuery, setSearchQuery] = useState(searchParams.get('search') || '')
   const debouncedSearch = useDebouncedValue(searchQuery, 400)
@@ -66,6 +81,74 @@ export function SupportDesk() {
     queryFn: getSupportDiagnostics,
     refetchInterval: 30_000,
   })
+
+  const gmailStatusQuery = useQuery({
+    queryKey: ['support-gmail-status'],
+    queryFn: getSupportGmailStatus,
+    refetchInterval: 30_000,
+  })
+
+  useEffect(() => {
+    const gmailParam = searchParams.get('gmail')
+    if (!gmailParam) return
+    if (gmailParam === 'connected') {
+      const email = searchParams.get('email') || 'Gmail'
+      toast.toast('success', `Connected ${email} (read-only Gmail sync enabled)!`)
+      setDeskSection('GMAIL')
+      queryClient.invalidateQueries({ queryKey: ['support-gmail-status'] })
+      queryClient.invalidateQueries({ queryKey: ['support-diagnostics'] })
+    } else if (gmailParam === 'error') {
+      const reason = searchParams.get('reason') || 'OAuth failed'
+      toast.toast('error', `Gmail connect failed: ${reason}`)
+      setDeskSection('GMAIL')
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('gmail')
+    next.delete('email')
+    next.delete('reason')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, queryClient, toast])
+
+  const gmailSyncMutation = useMutation({
+    mutationFn: syncSupportGmailNow,
+    onSuccess: (res) => {
+      if (res.initialized) {
+        toast.toast('success', 'Gmail sync initialized — new incoming emails will sync automatically every 5 minutes.')
+      } else if (res.success) {
+        toast.toast('success', `Synced Gmail: ${res.ingested} new ticket(s), ${res.skipped} skipped.`)
+      } else {
+        toast.toast('error', `Gmail sync issue: ${res.errors[0] || 'Check connection'}`)
+      }
+      queryClient.invalidateQueries({ queryKey: ['support-gmail-status'] })
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+    },
+    onError: (err) => toast.toast('error', `Gmail sync failed: ${apiError(err)}`),
+  })
+
+  const gmailDisconnectMutation = useMutation({
+    mutationFn: disconnectSupportGmail,
+    onSuccess: (res) => {
+      if (res.disconnected) {
+        toast.toast('success', 'Gmail disconnected and OAuth token revoked.')
+      } else {
+        toast.toast('error', res.note || 'Could not disconnect env-configured token.')
+      }
+      queryClient.invalidateQueries({ queryKey: ['support-gmail-status'] })
+      queryClient.invalidateQueries({ queryKey: ['support-diagnostics'] })
+    },
+    onError: (err) => toast.toast('error', `Disconnect failed: ${apiError(err)}`),
+  })
+
+  const handleConnectGmail = async () => {
+    try {
+      setIsConnectingGmail(true)
+      const { authUrl } = await getSupportGmailOAuthUrl(gmailHint.trim() || undefined)
+      window.location.href = authUrl
+    } catch (err) {
+      setIsConnectingGmail(false)
+      toast.toast('error', `Could not start Gmail OAuth: ${apiError(err)}`)
+    }
+  }
 
   const emailsQuery = useQuery({
     queryKey: ['support-emails', activeTab, debouncedSearch],
@@ -234,6 +317,7 @@ export function SupportDesk() {
   }
 
   const diag = diagnosticsQuery.data
+  const gmailStatus = gmailStatusQuery.data || diag?.supportGmail
 
   return (
     <div className="orders-page" style={{ maxWidth: '1440px', margin: '0 auto', paddingBottom: '60px' }}>
@@ -280,6 +364,18 @@ export function SupportDesk() {
             <span className="status-dot" />
             <span>Meta LLM: muse-spark-1.3-contributor</span>
             <Icon name="settings" size={12} />
+          </button>
+
+          {/* Gmail Connect / Connected Status Button */}
+          <button
+            type="button"
+            className={gmailStatus?.configured ? 'tone-chip tone-chip--success' : 'button button-secondary'}
+            onClick={() => setDeskSection('GMAIL')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}
+            title={gmailStatus?.configured ? `Connected: ${gmailStatus.connectedEmail}` : 'Connect support Gmail inbox (read-only)'}
+          >
+            <GmailLogo size={15} />
+            <span>{gmailStatus?.configured ? gmailStatus.connectedEmail || 'Gmail Connected' : 'Connect Gmail'}</span>
           </button>
 
           <button
@@ -347,6 +443,182 @@ export function SupportDesk() {
         </div>
       </div>
 
+      {/* ─── Top-Level Support Desk Tabs ─────────────────────────── */}
+      <div className="segmented-tabs-container" style={{ marginBottom: '18px' }}>
+        <button
+          type="button"
+          className={`tab-trigger-21st ${deskSection === 'INBOX' ? 'active' : ''}`}
+          onClick={() => setDeskSection('INBOX')}
+        >
+          <Icon name="mail" size={14} /> Inbox &amp; Tickets <span className="tab-badge">{emailsQuery.data?.total ?? 0}</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-trigger-21st ${deskSection === 'GMAIL' ? 'active' : ''}`}
+          onClick={() => setDeskSection('GMAIL')}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+        >
+          <GmailLogo size={15} /> Gmail Connection
+          <span
+            className="tab-badge"
+            style={
+              gmailStatus?.configured
+                ? { background: 'var(--tone-success-bg)', color: 'var(--tone-success-fg)' }
+                : undefined
+            }
+          >
+            {gmailStatus?.configured ? 'Connected' : 'Not Connected'}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`tab-trigger-21st ${deskSection === 'KNOWLEDGE' ? 'active' : ''}`}
+          onClick={() => setDeskSection('KNOWLEDGE')}
+        >
+          <Icon name="zap" size={14} /> Knowledge Base <span className="tab-badge">{patternsQuery.data?.patterns?.length ?? 0}</span>
+        </button>
+      </div>
+
+      {deskSection === 'GMAIL' && (
+        <Panel style={{ padding: '24px', maxWidth: '820px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', marginBottom: '20px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{ width: '44px', height: '44px', borderRadius: '12px', border: '1px solid var(--line)', background: 'var(--panel)', display: 'grid', placeItems: 'center' }}>
+                <GmailLogo size={26} />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--ink)' }}>
+                  Support Gmail Connection
+                </h3>
+                <p style={{ margin: '2px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
+                  Read-only inbound sync (`gmail.readonly`) — outbound replies continue via Resend (`Youthnic &lt;contact@youthnic.com&gt;`).
+                </p>
+              </div>
+            </div>
+            <span className={`tone-chip ${gmailStatus?.configured ? 'tone-chip--success' : 'tone-chip--warning'}`}>
+              <span className="status-dot" />
+              <span>{gmailStatus?.configured ? 'Connected' : 'Not Connected'}</span>
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+            <div className="surface-card" style={{ padding: '14px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>Connected Mailbox</div>
+              <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--ink)', marginTop: '4px' }}>
+                {gmailStatus?.connectedEmail || 'None connected'}
+              </div>
+            </div>
+            <div className="surface-card" style={{ padding: '14px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>Sync Cadence</div>
+              <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--ink)', marginTop: '4px' }}>
+                Every 5 min (IST)
+              </div>
+            </div>
+            <div className="surface-card" style={{ padding: '14px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>Last Sync Watermark</div>
+              <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--ink)', marginTop: '4px' }}>
+                {gmailStatus?.lastWatermarkEpoch
+                  ? formatDate(new Date(gmailStatus.lastWatermarkEpoch * 1000).toISOString())
+                  : 'Initializes on first sync'}
+              </div>
+            </div>
+          </div>
+
+          <div className="form-field" style={{ marginBottom: '16px', maxWidth: '380px' }}>
+            <label className="field-label">Google Account Hint (optional)</label>
+            <input
+              type="email"
+              value={gmailHint}
+              onChange={(e) => setGmailHint(e.target.value)}
+              placeholder="contact@youthnic.com"
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '18px' }}>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={isConnectingGmail || gmailStatus?.oauthConfigured === false}
+              onClick={handleConnectGmail}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#ffffff', color: '#0f172a', border: '1px solid var(--border-strong)' }}
+            >
+              <GmailLogo size={17} />
+              <span>
+                {isConnectingGmail
+                  ? 'Redirecting to Google…'
+                  : gmailStatus?.configured
+                    ? 'Reconnect Gmail'
+                    : 'Connect Gmail'}
+              </span>
+            </button>
+
+            {gmailStatus?.configured && (
+              <>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={gmailSyncMutation.isPending}
+                  onClick={() => gmailSyncMutation.mutate()}
+                >
+                  <Icon name="refresh" size={14} />
+                  <span>{gmailSyncMutation.isPending ? 'Syncing…' : 'Sync Inbox Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  style={{ color: 'var(--tone-danger-fg)' }}
+                  disabled={gmailDisconnectMutation.isPending}
+                  onClick={() => gmailDisconnectMutation.mutate()}
+                >
+                  {gmailDisconnectMutation.isPending ? 'Disconnecting…' : 'Disconnect Gmail'}
+                </button>
+              </>
+            )}
+          </div>
+
+          <div style={{ fontSize: '12px', color: 'var(--muted)', background: 'var(--canvas)', border: '1px solid var(--line)', borderRadius: '8px', padding: '12px 14px', lineHeight: 1.6 }}>
+            <strong>Authorized Redirect URI (Google Cloud Console):</strong>{' '}
+            <code style={{ userSelect: 'all' }}>{gmailStatus?.redirectUri || `${window.location.origin}/api/support/gmail/oauth/callback`}</code>
+            <br />
+            Token is stored encrypted (`AES-256-GCM`) in PostgreSQL and isolated from the Easebuzz settlement Gmail mailbox (`returnorders@vbexports.co.in`).
+          </div>
+        </Panel>
+      )}
+
+      {deskSection === 'KNOWLEDGE' && (
+        <Panel style={{ padding: '20px' }}>
+          <PanelHeading
+            title="Self-Learned Resolution Patterns"
+            subtitle="Offline zero-token replies matched before calling the AI model."
+          />
+          <div style={{ display: 'grid', gap: '10px', marginTop: '14px' }}>
+            {(patternsQuery.data?.patterns || []).length === 0 && (
+              <div style={{ padding: '24px', textAlign: 'center', fontSize: '13px', color: 'var(--muted)' }}>
+                No learned resolution patterns yet. Toggle "Teach to Knowledge Base" when replying to a ticket.
+              </div>
+            )}
+            {(patternsQuery.data?.patterns || []).map((pat: any) => (
+              <div key={pat.id || pat.patternKey} className="surface-card" style={{ padding: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '13px', color: 'var(--ink)' }}>{pat.patternKey}</strong>
+                  <span className="tone-chip tone-chip--purple">{pat.intent || pat.recommendedUrgency || 'PATTERN'}</span>
+                </div>
+                {pat.keywords && (
+                  <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '4px' }}>Keywords: {pat.keywords}</div>
+                )}
+                {pat.approvedReply && (
+                  <div style={{ fontSize: '12.5px', color: 'var(--ink)', marginTop: '8px', whiteSpace: 'pre-wrap' }}>
+                    {pat.approvedReply}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {deskSection === 'INBOX' && (
+      <>
       {/* ─── Filters & Search Bar ─────────────────────────────────── */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '14px', flexWrap: 'wrap', marginBottom: '18px' }}>
         <div className="segmented-tabs-container">
@@ -888,6 +1160,8 @@ export function SupportDesk() {
           </Panel>
         )}
       </div>
+      </>
+      )}
 
       {/* ─── Simulation Modal for Testing Inbound Customer Emails ──── */}
       <Modal

@@ -219,7 +219,7 @@ class Scheduler {
         cron.schedule(
           config.cron.supportGmailSync || '*/5 * * * *',
           async () => {
-            if (!supportGmailSyncService.isConfigured()) return;
+            if (!(await supportGmailSyncService.hasCredentials())) return;
             try {
               const res = await supportGmailSyncService.syncSupportEmails();
               if (res.ingested > 0 || res.errors.length > 0 || res.initialized) {

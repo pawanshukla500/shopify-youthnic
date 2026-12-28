@@ -278,6 +278,44 @@ export async function getSupportDiagnostics(): Promise<import('./types').Support
   return response.data
 }
 
+export async function getSupportGmailStatus(): Promise<import('./types').SupportGmailStatus> {
+  const response = await api.get('/api/support/gmail/status')
+  return response.data
+}
+
+export async function getSupportGmailOAuthUrl(loginHint?: string): Promise<{
+  success: boolean
+  authUrl: string
+  redirectUri: string
+}> {
+  const response = await api.get('/api/support/gmail/oauth/url', {
+    params: loginHint ? { loginHint } : undefined,
+  })
+  return response.data
+}
+
+export async function syncSupportGmailNow(): Promise<{
+  success: boolean
+  configured: boolean
+  initialized?: boolean
+  scanned: number
+  ingested: number
+  skipped: number
+  errors: string[]
+}> {
+  const response = await api.post('/api/support/gmail/sync')
+  return response.data
+}
+
+export async function disconnectSupportGmail(): Promise<{
+  disconnected: boolean
+  source: 'db' | 'env' | 'none'
+  note?: string
+}> {
+  const response = await api.post('/api/support/gmail/disconnect')
+  return response.data
+}
+
 export async function getSupportEmails(params?: {
   page?: number
   limit?: number

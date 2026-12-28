@@ -540,12 +540,15 @@
   line-height: 1.2;
 }
 
-/* Force crisp Inter everywhere (prevents Plus Jakarta Sans & faux-bold 750/800) */
+/* Force crisp Inter everywhere without overriding explicit monospace chips */
 html,
 body,
-.app-shell,
-.app-shell :is(button, input, select, textarea, h1, h2, h3, h4, h5, p, span, a, th, td, label, strong) {
+.app-shell {
   font-family: var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+}
+
+:where(button, input, select, textarea) {
+  font-family: inherit;
 }
 
 .app-shell :is(code, pre, .dash-mono-code, .gql-indicator-pill, .sidebar-search-kbd, .mono) {

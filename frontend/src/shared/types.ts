@@ -1352,7 +1352,7 @@ export interface InboundEmail {
   subject: string
   bodyText?: string | null
   bodyHtml?: string | null
-  category: 'RETURN_REQUEST' | 'EXCHANGE_REQUEST' | 'TRANSIT_DELAY' | 'DAMAGED_ITEM' | 'CANCELLATION' | 'GENERAL_INQUIRY'
+  category: 'RETURN_REQUEST' | 'EXCHANGE_REQUEST' | 'TRANSIT_DELAY' | 'DAMAGED_ITEM' | 'CANCELLATION' | 'GENERAL_INQUIRY' | 'ORDER_STATUS' | 'REFUND_STATUS'
   urgency: 'URGENT' | 'HIGH' | 'NORMAL' | 'LOW'
   sentiment: 'FRUSTRATED' | 'URGENT' | 'NEUTRAL' | 'POSITIVE'
   flagReason?: string | null
@@ -1361,6 +1361,12 @@ export interface InboundEmail {
     confidence?: number
     isLearnedMatch?: boolean
     suggestedAction?: string
+    orderGrounded?: boolean
+    matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'KEYWORD'
+    filterReason?: string
+    gmailMessageId?: string
+    gmailThreadId?: string
+    rfcMessageId?: string
   } | null
   suggestedReply?: string | null
   status: 'OPEN' | 'IN_REVIEW' | 'REPLIED' | 'RESOLVED' | 'CLOSED'
@@ -1380,6 +1386,11 @@ export interface InboundEmail {
     customerEmail?: string | null
     hasUrgentSupport?: boolean
     supportFlag?: string | null
+    paymentMethod?: string | null
+    refundRrn?: string | null
+    refundArn?: string | null
+    refundSource?: string | null
+    refundGatewayStatus?: string | null
     shipment?: {
       waybillNumber?: string | null
       status?: string
@@ -1387,6 +1398,23 @@ export interface InboundEmail {
       trackingLocation?: string | null
       trackingStatus?: string | null
     } | null
+    items?: Array<{
+      id: number
+      title: string
+      variantTitle?: string | null
+      quantity: number
+    }>
+    returns?: Array<{
+      id: number
+      returnStatus: string
+      refundStatus?: string | null
+      returnWaybillNumber?: string | null
+      carrier?: string | null
+      isExchange?: boolean
+      refundRrn?: string | null
+      refundArn?: string | null
+      refundAmount?: number | null
+    }>
   } | null
 }
 
@@ -1462,6 +1490,17 @@ export interface SupportDiagnosticsData {
   supportGmail?: SupportGmailStatus
 }
 
+export interface SupportGmailSyncSummary {
+  ranAt: string
+  scanned: number
+  ingested: number
+  filteredNonShopify: number
+  skipped: number
+  autoReplied: number
+  errorsCount: number
+  lookbackDays?: number
+}
+
 export interface SupportGmailStatus {
   configured: boolean
   enabled: boolean
@@ -1469,5 +1508,16 @@ export interface SupportGmailStatus {
   connectedEmail: string | null
   source: 'db' | 'env' | 'none'
   lastWatermarkEpoch: number | null
+  lastSyncSummary?: SupportGmailSyncSummary | null
   redirectUri: string
+}
+
+export interface SupportAutomationConfig {
+  shopifyOnlyFilter: boolean
+  skipNewsletters: boolean
+  autoReplyOrderStatus: boolean
+  autoReplyTransitDelay: boolean
+  autoReplyRefundStatus: boolean
+  autoFlagUrgentDamage: boolean
+  minConfidence: number
 }

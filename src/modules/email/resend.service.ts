@@ -45,6 +45,8 @@ export interface SendEmailOptions {
   data: EmailTemplateData;
   subject?: string;
   replyTo?: string;
+  inReplyTo?: string;
+  references?: string;
   syncWhatsApp?: boolean;
   customerPhone?: string;
   /** Bypass duplicate suppression ONLY for explicit operator-triggered resends. */
@@ -333,6 +335,12 @@ class ResendService {
 
       if (effectiveReplyTo) {
         payload.reply_to = effectiveReplyTo;
+      }
+      if (options.inReplyTo) {
+        payload.headers = {
+          'In-Reply-To': options.inReplyTo,
+          References: options.references || options.inReplyTo,
+        };
       }
 
       const response = await axios.post(`${this.apiUrl}/emails`, payload, {

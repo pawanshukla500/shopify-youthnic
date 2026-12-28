@@ -18,9 +18,19 @@ const prismaMock = vi.hoisted(() => ({
   inboundEmail: {
     create: vi.fn(),
     findFirst: vi.fn(),
+    update: vi.fn(),
+  },
+  order: {
+    findFirst: vi.fn(),
+    findUnique: vi.fn(),
   },
 }));
 vi.mock('../src/database/prisma', () => ({ default: prismaMock }));
+
+const resendSendEmail = vi.hoisted(() => vi.fn());
+vi.mock('../src/modules/email/resend.service', () => ({
+  default: { sendEmail: resendSendEmail },
+}));
 
 const analyzeInboundEmail = vi.hoisted(() => vi.fn());
 vi.mock('../src/modules/ai/email-analyzer.service', () => ({ default: { analyzeInboundEmail } }));
@@ -45,6 +55,7 @@ vi.mock('../src/config', () => ({ config: mockConfig }));
 
 import {
   SUPPORT_GMAIL_EMAIL_KEY,
+  SUPPORT_GMAIL_SUMMARY_KEY,
   SUPPORT_GMAIL_TOKEN_KEY,
   SUPPORT_GMAIL_WATERMARK_KEY,
   SupportGmailSyncService,
@@ -53,6 +64,7 @@ import {
   extractEmailBodyText,
   parseFromHeader,
 } from '../src/modules/support/support-gmail-sync.service';
+import { SUPPORT_AUTOMATION_KEY } from '../src/modules/support/support-shopify-filter';
 
 const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
 
@@ -84,6 +96,14 @@ describe('SupportGmailSyncService', () => {
       const found = createdTickets.find((t) => t.aiAnalysis?.gmailMessageId === gid);
       return found ? { id: found.id } : null;
     });
+    prismaMock.inboundEmail.update.mockImplementation(async ({ where, data }: any) => {
+      const found = createdTickets.find((t) => t.id === where.id);
+      if (found) Object.assign(found, data);
+      return found;
+    });
+    prismaMock.order.findFirst.mockResolvedValue(null);
+    prismaMock.order.findUnique.mockResolvedValue(null);
+    resendSendEmail.mockResolvedValue({ success: true });
     analyzeInboundEmail.mockResolvedValue({
       matchedOrderId: 7009,
       extractedOrderNumber: '26YOU7009',
@@ -177,7 +197,7 @@ describe('SupportGmailSyncService', () => {
     const svc = new SupportGmailSyncService();
     const res = await svc.syncSupportEmails();
 
-    expect(res).toMatchObject({ success: true, scanned: 4, ingested: 1, skipped: 3, errors: [] });
+    expect(res).toMatchObject({ success: true, scanned: 4, ingested: 1, filteredNonShopify: 2, skipped: 3, autoReplied: 0, errors: [] });
     expect(createdTickets).toHaveLength(1);
     expect(createdTickets[0]).toMatchObject({
       fromEmail: 'priya@example.com',
@@ -202,9 +222,9 @@ describe('SupportGmailSyncService', () => {
             mimeType: 'text/plain',
             headers: [
               { name: 'From', value: 'buyer@example.com' },
-              { name: 'Subject', value: 'Help' },
+              { name: 'Subject', value: 'Help with my order #26YOU7009' },
             ],
-            body: { data: b64u('Hello') },
+            body: { data: b64u('Where is my order?') },
           },
         },
       };
@@ -238,9 +258,9 @@ describe('SupportGmailSyncService', () => {
             mimeType: 'text/plain',
             headers: [
               { name: 'From', value: 'buyer2@example.com' },
-              { name: 'Subject', value: 'Page 2 ticket' },
+              { name: 'Subject', value: 'Order #26YOU7009 status' },
             ],
-            body: { data: b64u('Hello from page 2') },
+            body: { data: b64u('Checking delivery status from page 2') },
           },
         },
       };
@@ -329,5 +349,116 @@ describe('SupportGmailSyncService', () => {
     expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
     mockConfig.supportGmail.refreshToken = 'rtok';
     mockConfig.gmail.clientSecret = 'csecret';
+  });
+
+  it('filters non-Shopify noise, preserves live watermark on lookbackDays backfill, and sends safe threaded auto-replies only when enabled', async () => {
+    settingStore.set(SUPPORT_GMAIL_WATERMARK_KEY, '1798440000');
+    settingStore.set(
+      SUPPORT_AUTOMATION_KEY,
+      JSON.stringify({
+        shopifyOnlyFilter: true,
+        skipNewsletters: true,
+        autoReplyOrderStatus: true,
+        autoReplyTransitDelay: false,
+        autoReplyRefundStatus: false,
+        autoFlagUrgentDamage: true,
+        minConfidence: 0.9,
+      })
+    );
+
+    const matchedOrder = {
+      id: 7009,
+      shopifyOrderName: '#26YOU7009',
+      customerName: 'Priya Sharma',
+      customerEmail: 'priya@example.com',
+      status: 'IN_TRANSIT',
+      shipment: { courier: 'Velocity', waybillNumber: 'VEHR9988', trackingLocation: 'Mumbai Hub' },
+      returns: [],
+    };
+    prismaMock.order.findFirst.mockResolvedValue(matchedOrder);
+    prismaMock.order.findUnique.mockResolvedValue(matchedOrder);
+    analyzeInboundEmail.mockResolvedValue({
+      matchedOrderId: 7009,
+      extractedOrderNumber: '26YOU7009',
+      category: 'ORDER_STATUS',
+      urgency: 'NORMAL',
+      sentiment: 'NEUTRAL',
+      flagReason: 'Order tracking inquiry',
+      confidence: 0.95,
+      isLearnedMatch: false,
+      suggestedAction: 'Share live tracking',
+      suggestedReply: 'Fallback',
+    });
+
+    axiosGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/messages')) {
+        return { data: { messages: [{ id: 'm_order' }, { id: 'm_news' }] } };
+      }
+      if (url.endsWith('/m_news')) {
+        return {
+          data: {
+            internalDate: '1798440100000',
+            payload: {
+              headers: [
+                { name: 'From', value: 'deals@shopifyemail.com' },
+                { name: 'List-Unsubscribe', value: '<mailto:u@shopifyemail.com>' },
+                { name: 'Subject', value: 'Big Sale' },
+              ],
+              body: { data: b64u('Unsubscribe anytime') },
+            },
+          },
+        };
+      }
+      return {
+        data: {
+          threadId: 'thr_7009',
+          internalDate: '1798440500000',
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: 'Priya Sharma <priya@example.com>' },
+              { name: 'Subject', value: 'Status of #26YOU7009' },
+              { name: 'Message-ID', value: '<msg-7009@mail.gmail.com>' },
+            ],
+            body: { data: b64u('Where is my order #26YOU7009?') },
+          },
+        },
+      };
+    });
+
+    // Backfill run skips auto-reply and leaves live watermark unchanged.
+    const svc = new SupportGmailSyncService();
+    const backfill = await svc.syncSupportEmails({ lookbackDays: 7 });
+    expect(backfill).toMatchObject({ success: true, scanned: 2, ingested: 1, filteredNonShopify: 1, autoReplied: 0 });
+    expect(resendSendEmail).not.toHaveBeenCalled();
+    expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440000');
+    expect(createdTickets[0].suggestedReply).toContain('https://www.velocityshipping.in/track/VEHR9988');
+    expect(createdTickets[0].aiAnalysis.rfcMessageId).toBe('<msg-7009@mail.gmail.com>');
+
+    // Live run sends threaded auto-reply via Resend with In-Reply-To / References headers.
+    settingStore.delete('support_gmail_processed_m_order');
+    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    const live = await svc.syncSupportEmails();
+    expect(live).toMatchObject({ success: true, ingested: 1, autoReplied: 1 });
+    expect(resendSendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'priya@example.com',
+        inReplyTo: '<msg-7009@mail.gmail.com>',
+        references: '<msg-7009@mail.gmail.com>',
+        syncWhatsApp: false,
+      })
+    );
+    expect(JSON.parse(settingStore.get(SUPPORT_GMAIL_SUMMARY_KEY) || '{}')).toMatchObject({
+      scanned: 2,
+      ingested: 1,
+      autoReplied: 1,
+    });
+
+    // Reprocessing within 24h must not send a duplicate auto-reply for the same order.
+    settingStore.delete('support_gmail_processed_m_order');
+    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    const dedup = await svc.syncSupportEmails();
+    expect(dedup).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
+    expect(resendSendEmail).toHaveBeenCalledTimes(1);
   });
 });

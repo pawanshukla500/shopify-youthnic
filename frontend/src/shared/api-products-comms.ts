@@ -294,16 +294,47 @@ export async function getSupportGmailOAuthUrl(loginHint?: string): Promise<{
   return response.data
 }
 
-export async function syncSupportGmailNow(): Promise<{
+export async function syncSupportGmailNow(lookbackDays?: number): Promise<{
   success: boolean
   configured: boolean
   initialized?: boolean
   scanned: number
   ingested: number
+  filteredNonShopify?: number
   skipped: number
+  autoReplied?: number
   errors: string[]
 }> {
-  const response = await api.post('/api/support/gmail/sync')
+  const response = await api.post(
+    '/api/support/gmail/sync',
+    lookbackDays ? { lookbackDays } : undefined
+  )
+  return response.data
+}
+
+export async function getSupportAutomationConfig(): Promise<{
+  success: boolean
+  config: import('./types').SupportAutomationConfig
+}> {
+  const response = await api.get('/api/support/automation')
+  return response.data
+}
+
+export async function updateSupportAutomationConfig(
+  patch: Partial<import('./types').SupportAutomationConfig>
+): Promise<{
+  success: boolean
+  config: import('./types').SupportAutomationConfig
+}> {
+  const response = await api.post('/api/support/automation', patch)
+  return response.data
+}
+
+export async function regenerateSupportDraft(id: number | string): Promise<{
+  success: boolean
+  draft: string
+}> {
+  const response = await api.post(`/api/support/emails/${id}/draft`)
   return response.data
 }
 

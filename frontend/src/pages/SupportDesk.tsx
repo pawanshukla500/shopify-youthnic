@@ -11,6 +11,7 @@ import {
   getSupportAutomationConfig,
   updateSupportAutomationConfig,
   regenerateSupportDraft,
+  retriageOpenSupportEmails,
   sendCodRefundFormLink,
   getSupportEmails,
   getSupportEmail,
@@ -208,6 +209,19 @@ export function SupportDesk() {
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
     },
     onError: (err) => toast.toast('error', `Could not rebuild draft: ${apiError(err)}`),
+  })
+
+  const retriageMutation = useMutation({
+    mutationFn: retriageOpenSupportEmails,
+    onSuccess: (res) => {
+      toast.toast(
+        'success',
+        `Updated ${res.updated} open ticket(s): ${res.refundDetected} refund status, ${res.exchangeCritical} critical exchange.`
+      )
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+      queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
+    },
+    onError: (err) => toast.toast('error', `Could not re-triage tickets: ${apiError(err)}`),
   })
 
   const codFormMutation = useMutation({
@@ -994,14 +1008,27 @@ export function SupportDesk() {
               </button>
             </div>
 
-            <div className="search-field" style={{ maxWidth: '340px' }}>
-              <Icon name="search" size={14} />
-              <input
-                aria-label="Search support tickets by customer, email, or order"
-                placeholder="Search customer, email, or order #…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ height: '36px', padding: '0 12px', fontSize: '12.5px' }}
+                disabled={retriageMutation.isPending}
+                onClick={() => retriageMutation.mutate()}
+                title="Re-clean quoted mail, re-classify refund/exchange intent, and refresh grounded drafts"
+              >
+                <Icon name="refresh" size={13} />
+                <span>{retriageMutation.isPending ? 'Refreshing…' : 'Re-triage open'}</span>
+              </button>
+              <div className="search-field" style={{ maxWidth: '300px' }}>
+                <Icon name="search" size={14} />
+                <input
+                  aria-label="Search support tickets by customer, email, or order"
+                  placeholder="Search customer, email, or order #…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
@@ -1095,7 +1122,7 @@ export function SupportDesk() {
                         {ticket.subject}
                       </div>
                       <div style={{ fontSize: '12px', color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {ticket.bodyText}
+                        {ticket.cleanLatestText || ticket.bodyText}
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', fontSize: '12px', color: 'var(--muted)' }}>
                         <span>{ticket.fromName || ticket.fromEmail}</span>
@@ -1271,24 +1298,41 @@ export function SupportDesk() {
                       {isCodTicketOrder && codReturn && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
                           <div>
-                            <strong style={{ color: 'var(--ink)' }}>COD refund payout details:</strong>{' '}
+                            <strong style={{ color: 'var(--ink)' }}>COD refund link:</strong>{' '}
                             {codShared ? (
-                              <span style={{ color: 'var(--tone-success-fg)' }}>Received ({codShared.masked})</span>
+                              <span style={{ color: 'var(--tone-success-fg)' }}>Submitted &amp; locked ({codShared.masked})</span>
                             ) : (
-                              <span style={{ color: 'var(--muted)' }}>Not shared yet — send the secure UPI / bank form link.</span>
+                              <span style={{ color: 'var(--muted)' }}>Permanent order link ready (one-time UPI / bank form, shows RRN once paid).</span>
                             )}
                           </div>
-                          {!codShared && (
-                            <button
-                              type="button"
-                              className="button button-secondary"
-                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                              disabled={codFormMutation.isPending}
-                              onClick={() => codFormMutation.mutate({ ticketId: activeTicket.id, returnId: codReturn.id })}
-                            >
-                              {codFormMutation.isPending ? 'Sending…' : 'Send refund form (WhatsApp + Email)'}
-                            </button>
-                          )}
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {activeTicket.codPortalLink && (
+                              <button
+                                type="button"
+                                className="button button-ghost"
+                                style={{ height: '30px', padding: '0 8px', fontSize: '12px' }}
+                                onClick={() => {
+                                  navigator.clipboard
+                                    ?.writeText(activeTicket.codPortalLink || '')
+                                    .then(() => toast.toast('success', 'Permanent order refund link copied.'))
+                                    .catch(() => window.prompt('Copy permanent link:', activeTicket.codPortalLink || ''))
+                                }}
+                              >
+                                <Icon name="copy" size={12} /> Copy link
+                              </button>
+                            )}
+                            {!codShared && (
+                              <button
+                                type="button"
+                                className="button button-secondary"
+                                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                                disabled={codFormMutation.isPending}
+                                onClick={() => codFormMutation.mutate({ ticketId: activeTicket.id, returnId: codReturn.id })}
+                              >
+                                {codFormMutation.isPending ? 'Sending…' : 'Send form (WhatsApp + Email)'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1299,16 +1343,29 @@ export function SupportDesk() {
                   )}
                 </Panel>
 
-                {/* Customer message */}
+                {/* Customer message — clean latest reply above the fold */}
                 <Panel style={{ padding: '18px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                     <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--ink)' }}>{activeTicket.subject}</h4>
                     <span style={{ fontSize: '12px', color: 'var(--muted)' }}>To {activeTicket.toEmail}</span>
                   </div>
-                  <div className="support-message-body">{activeTicket.bodyText}</div>
+                  {activeTicket.lastYouthnicNote && (
+                    <div style={{ fontSize: '12px', color: 'var(--muted)', background: 'var(--surface-elevated)', borderLeft: '3px solid var(--tone-info-fg)', borderRadius: '4px', padding: '6px 10px', marginBottom: '10px' }}>
+                      <strong style={{ color: 'var(--ink-secondary)' }}>Prior Youthnic reply:</strong> {activeTicket.lastYouthnicNote}
+                    </div>
+                  )}
+                  <div className="support-message-body">{activeTicket.cleanLatestText || activeTicket.bodyText}</div>
+                  {activeTicket.hasQuotedHistory && activeTicket.bodyText && (
+                    <details style={{ marginTop: '8px', fontSize: '12px', color: 'var(--muted)' }}>
+                      <summary style={{ cursor: 'pointer', userSelect: 'none' }}>Show quoted email history</summary>
+                      <pre style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'inherit', fontSize: '11.5px', lineHeight: 1.5, maxHeight: '200px', overflowY: 'auto', padding: '10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--surface-elevated)' }}>
+                        {activeTicket.bodyText}
+                      </pre>
+                    </details>
+                  )}
 
-                  {/* Compact triage line inside message card — avoids extra nested box */}
-                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--line)', fontSize: '12.5px' }}>
+                  {/* Compact triage line */}
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)', fontSize: '12.5px' }}>
                     <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
                       <span><span style={{ color: 'var(--muted)' }}>Category:</span> <strong>{categoryLabel(activeTicket.category)}</strong></span>
                       <span><span style={{ color: 'var(--muted)' }}>Urgency:</span> <strong style={{ color: activeTicket.urgency === 'URGENT' ? 'var(--tone-danger-fg)' : 'var(--ink)' }}>{activeTicket.urgency}</strong></span>
@@ -1329,52 +1386,9 @@ export function SupportDesk() {
                       <span>{isReanalyzing ? 'Analyzing…' : 'Re-analyze'}</span>
                     </button>
                   </div>
-                  {(activeTicket.aiAnalysis?.suggestedAction || activeTicket.flagReason) && (
-                    <div style={{ marginTop: '8px', fontSize: '12.5px', color: 'var(--ink-secondary)' }}>
-                      Recommended next step: {activeTicket.aiAnalysis?.suggestedAction || activeTicket.flagReason}
-                    </div>
-                  )}
                 </Panel>
 
-                {/* Optional customer memory — flattened with clean tokens */}
-                {agentMemoryQuery.data?.memory && (
-                  <Panel style={{ padding: '16px 18px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-                      <strong style={{ fontSize: '13.5px', color: 'var(--ink)' }}>Customer memory</strong>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                        <span className="tone-chip tone-chip--purple">
-                          Trust {agentMemoryQuery.data.memory.profile?.trustScore ?? 85}/100
-                        </span>
-                        {agentMemoryQuery.data.memory.profile?.totalOrders > 0 && (
-                          <span className="tone-chip tone-chip--success">
-                            {agentMemoryQuery.data.memory.profile.totalOrders} orders
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {agentMemoryQuery.data.memory.longTermFacts?.length > 0 ? (
-                      <div style={{ fontSize: '12.5px', color: 'var(--ink-secondary)', lineHeight: 1.6 }}>
-                        {agentMemoryQuery.data.memory.longTermFacts.join(' · ')}
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                        No prior facts recorded yet.
-                      </div>
-                    )}
-                    {agentMemoryQuery.data.memory.actionHistory?.length > 0 && (
-                      <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--line)', display: 'grid', gap: '4px', fontSize: '12px' }}>
-                        {agentMemoryQuery.data.memory.actionHistory.slice(-3).map((act: any, idx: number) => (
-                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: 'var(--ink-secondary)' }}>
-                            <span><strong style={{ color: 'var(--ink)' }}>{act.actionType}</strong> — {act.reason}</span>
-                            <span style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>{formatDate(act.timestamp)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </Panel>
-                )}
-
-                {/* Reply composer */}
+                {/* Reply composer right above the fold */}
                 <Panel style={{ padding: '18px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
                     <div>
@@ -1468,6 +1482,34 @@ export function SupportDesk() {
                     </div>
                   </div>
                 </Panel>
+
+                {agentMemoryQuery.data?.memory && (
+                  <Panel style={{ padding: '14px 18px' }}>
+                    <details>
+                      <summary style={{ cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px', fontWeight: 600, color: 'var(--ink)' }}>
+                        <span>Customer memory &amp; learned facts</span>
+                        <span className="tone-chip tone-chip--info">
+                          Trust {agentMemoryQuery.data.memory.profile?.trustScore ?? 85}/100
+                        </span>
+                      </summary>
+                      <div style={{ marginTop: '10px', fontSize: '12.5px', color: 'var(--ink-secondary)', lineHeight: 1.6 }}>
+                        {agentMemoryQuery.data.memory.longTermFacts?.length > 0
+                          ? agentMemoryQuery.data.memory.longTermFacts.join(' · ')
+                          : 'No prior facts recorded yet.'}
+                      </div>
+                      {agentMemoryQuery.data.memory.actionHistory?.length > 0 && (
+                        <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid var(--line)', display: 'grid', gap: '4px', fontSize: '12px' }}>
+                          {agentMemoryQuery.data.memory.actionHistory.slice(-3).map((act: any, idx: number) => (
+                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: 'var(--ink-secondary)' }}>
+                              <span><strong style={{ color: 'var(--ink)' }}>{act.actionType}</strong> — {act.reason}</span>
+                              <span style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>{formatDate(act.timestamp)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </details>
+                  </Panel>
+                )}
 
                 {showHistoryDrawer && (
                   <Panel style={{ padding: '16px 18px' }}>

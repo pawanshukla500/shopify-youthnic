@@ -5,7 +5,7 @@ import firebaseService from '../firebase/firebase.service';
 import delhiveryService from '../delhivery/delhivery.service';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
-import { returnPortalLink } from '../returns/portal-link';
+import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
   detectExchangeDispatchIssue,
   extractCandidateOrderNumbers,
@@ -142,7 +142,7 @@ export class ConversationAgentService {
 
     const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
     const codPendingReturn = findCodReturnNeedingDetails(matchedOrder);
-    const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+    const codPortalLink = codPendingReturn ? (orderPortalLink(matchedOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
 
     // 3. Run Meta LLM Analysis using muse-spark-1.3-contributor with full multi-order context
     const analysis = await metaLlmService.analyzeConversation({

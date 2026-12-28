@@ -188,10 +188,12 @@ contact@youthnic.com`,
         .catch(() => {});
 
       let category = 'GENERAL_INQUIRY';
-      if (bestMatch.patternKey.includes('return') || bestMatch.patternKey.includes('damaged')) {
-        category = 'RETURN_REQUEST';
+      if (bestMatch.patternKey.includes('refund')) {
+        category = 'REFUND_STATUS';
       } else if (bestMatch.patternKey.includes('exchange')) {
         category = 'EXCHANGE_REQUEST';
+      } else if (bestMatch.patternKey.includes('return') || bestMatch.patternKey.includes('damaged')) {
+        category = 'RETURN_REQUEST';
       } else if (bestMatch.patternKey.includes('delay') || bestMatch.patternKey.includes('tracking')) {
         category = 'TRANSIT_DELAY';
       } else if (bestMatch.patternKey.includes('ndr')) {

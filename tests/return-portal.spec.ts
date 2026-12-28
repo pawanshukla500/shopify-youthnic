@@ -12,7 +12,7 @@ vi.mock('../src/utils/logger', () => ({
 const { prismaStub, notifyStub, delhiveryStub } = vi.hoisted(() => ({
   prismaStub: {
     order: { updateMany: vi.fn() },
-    return: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    return: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     customerRefundDetails: { upsert: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
     syncLog: { create: vi.fn() },
@@ -25,8 +25,9 @@ vi.mock('../src/modules/notifications/notification.service', () => ({ default: n
 vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiveryStub }));
 
 import { config } from '../src/config';
-import { redactLoggedUrl, returnPortalLink, signPortalToken, verifyPortalToken } from '../src/modules/returns/portal-link';
+import { orderPortalLink, redactLoggedUrl, returnPortalLink, signOrderPortalToken, signPortalToken, verifyPortalTarget, verifyPortalToken } from '../src/modules/returns/portal-link';
 import {
+  buildPortalView,
   decryptRefundDetails,
   encryptRefundDetails,
   normalizeRefundDetails,
@@ -223,14 +224,58 @@ describe('COD refund details', () => {
     await expect(revealRefundDetails(7, { uid: 'u1' })).rejects.toMatchObject({ status: 410 });
   });
 
+  it('produces one permanent deterministic link per order and verifies it', () => {
+    const t1 = signOrderPortalToken(123)!;
+    const t2 = signOrderPortalToken(123)!;
+    expect(t1).toBe(t2);
+    expect(t1).toMatch(/^o\.123\.[A-Za-z0-9_-]{43}$/);
+    expect(verifyPortalTarget(t1)).toEqual({ kind: 'order', id: 123 });
+    expect(verifyPortalTarget(t1.replace('o.123.', 'o.124.'))).toBeNull();
+    expect(orderPortalLink(123)).toBe(orderPortalLink(123));
+    expect(orderPortalLink(123)).toContain('/r/o.123.');
+    expect(redactLoggedUrl('/r/o.123.abcDEF_-123')).toBe('/r/[REDACTED]');
+  });
+
+  it('locks COD payout details after one submission and exposes highlighted RRN fields', async () => {
+    const lockedRec = record({
+      refundStatus: 'PROCESSED',
+      refundAmount: 769,
+      refundRrn: '104519502377',
+      refundArn: 'RVL9Z7IJ39',
+      refundSource: 'UPI ra••••@okaxis',
+      issueReason: 'Manual COD UPI refund processed',
+      refundDetails: { method: 'UPI', masked: 'Naina · UPI na••••@okaxis', encrypted: 'v1:x:y:z', purgedAt: null, updatedAt: new Date() },
+    });
+    prismaStub.return.findFirst.mockResolvedValue(lockedRec);
+    const view = buildPortalView(lockedRec as any);
+    expect(view.refund).toMatchObject({
+      detailsLocked: true,
+      canShareDetails: false,
+      amount: 769,
+      rrn: '104519502377',
+      arn: 'RVL9Z7IJ39',
+      referenceNote: 'Manual COD UPI refund processed',
+    });
+
+    // Second submission on an open return with details already saved is blocked with 409.
+    const openLocked = record({
+      returnStatus: 'IN_TRANSIT',
+      refundDetails: { method: 'UPI', masked: 'Naina · UPI na••••@okaxis', encrypted: 'v1:x:y:z', purgedAt: null, updatedAt: new Date() },
+    });
+    prismaStub.return.findFirst.mockResolvedValue(openLocked);
+    await expect(
+      submitRefundDetails(signOrderPortalToken(1)!, { method: 'UPI', accountHolder: 'Naina', upiId: 'new@okaxis', phoneLast4: '3210' })
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
   it('asks the COD customer for details once, with the signed link', async () => {
-    prismaStub.return.findUnique.mockResolvedValue({ id: 7, order: record().order });
+    prismaStub.return.findUnique.mockResolvedValue({ id: 7, orderId: 1, order: record().order });
     expect(await requestCodRefundDetails(7)).toBe(true);
     expect(prismaStub.return.updateMany).toHaveBeenCalledWith({
       where: { id: 7, refundDetailsRequestedAt: null, isExchange: false, refundDetails: { is: null } },
       data: { refundDetailsRequestedAt: expect.any(Date) },
     });
-    expect(notifyStub.notifyCodRefundDetailsRequest).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/\/r\/7\.\d+\./));
+    expect(notifyStub.notifyCodRefundDetailsRequest).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/\/r\/o\.1\./));
 
     prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
     expect(await requestCodRefundDetails(7)).toBe(false);

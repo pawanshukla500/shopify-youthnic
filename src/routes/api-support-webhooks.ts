@@ -16,11 +16,14 @@ import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/
 import {
   buildOrderGroundedReply,
   detectExchangeDispatchIssue,
+  extractLearningKeywords,
   findCodReturnNeedingDetails,
   getAutomationConfig,
+  splitEmailQuotes,
+  summarizeRelatedOrders,
   updateAutomationConfig,
 } from '../modules/support/support-shopify-filter';
-import { returnPortalLink } from '../modules/returns/portal-link';
+import { orderPortalLink, returnPortalLink } from '../modules/returns/portal-link';
 import { sendCodRefundDetailsLink } from '../modules/returns/return-portal';
 import emailAnalyzerService from '../modules/ai/email-analyzer.service';
 import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
@@ -219,13 +222,27 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       prisma.inboundEmail.count({ where: { category: 'RETURN_REQUEST', status: 'OPEN' } }),
     ]);
 
+    const enriched = emails.map((t: any) => {
+      const codRet = t.order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
+      const isCod = /cod|cash/i.test(String(t.order?.paymentMethod || ''));
+      const codPortalLink = isCod && codRet ? orderPortalLink(t.order.id) : null;
+      const q = splitEmailQuotes(t.bodyText);
+      return {
+        ...t,
+        codPortalLink,
+        cleanLatestText: q.latest,
+        hasQuotedHistory: Boolean(q.quoted),
+        lastYouthnicNote: (t.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote || null,
+      };
+    });
+
     res.json({
       success: true,
       total,
       urgentCount,
       openCount,
       returnCount,
-      emails,
+      emails: enriched,
     });
   } catch (error: any) {
     logger.error('Failed to list support emails', { error: error.message });
@@ -291,10 +308,20 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
 
     // Also fetch customer history from Firebase RTDB
     const history = await firebaseService.getCustomerHistory(email.fromEmail);
+    const codRet = (email as any).order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
+    const isCod = /cod|cash/i.test(String((email as any).order?.paymentMethod || ''));
+    const codPortalLink = isCod && codRet ? orderPortalLink((email as any).order.id) : null;
+    const q = splitEmailQuotes(email.bodyText);
 
     res.json({
       success: true,
-      email,
+      email: {
+        ...email,
+        codPortalLink,
+        cleanLatestText: q.latest,
+        hasQuotedHistory: Boolean(q.quoted),
+        lastYouthnicNote: (email.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote || null,
+      },
       customerHistory: history,
     });
   } catch (error: any) {
@@ -393,14 +420,16 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       createdAt: updatedTicket.createdAt,
     });
 
-    // 6. If requested, save to Self-Learning Knowledge Base
+    // 6. If requested, save to Self-Learning Knowledge Base using clean quote-stripped keywords
     let learnedPatternResult: any = null;
     if (learnPattern) {
+      const q = splitEmailQuotes(ticket.bodyText);
+      const cleanKeywords = extractLearningKeywords(ticket.subject, q.latest);
       const generatedKey = patternKey || `learned_${ticket.category.toLowerCase()}_${Date.now()}`;
       learnedPatternResult = await knowledgeLearnerService.learnPattern({
         patternKey: generatedKey,
-        intent: `Auto-learned from Ticket #${ticket.id}: ${ticket.subject.substring(0, 60)}`,
-        keywords: ticket.subject.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').slice(0, 5).join(', '),
+        intent: `Learned from Ticket #${ticket.id} (${ticket.category})`,
+        keywords: cleanKeywords || ticket.category.toLowerCase().replace(/_/g, ' '),
         recommendedUrgency: ticket.urgency,
         suggestedAction: `Standard resolution for ${ticket.category}`,
         approvedReply: replyText,
@@ -960,7 +989,10 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
 
     const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
     const codPendingReturn = findCodReturnNeedingDetails(ticket.order);
-    const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+    const codPortalLink = codPendingReturn && ticket.order
+      ? (orderPortalLink(ticket.order.id) || returnPortalLink(codPendingReturn.id))
+      : null;
+    const q = splitEmailQuotes(ticket.bodyText);
 
     const draft = buildOrderGroundedReply({
       customerName: ticket.fromName,
@@ -968,9 +1000,11 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
       order: ticket.order,
       exchangeAlert,
       codPortalLink,
+      lastYouthnicNote: (ticket.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote,
+      latestCustomerText: q.latest,
     });
     await prisma.inboundEmail.update({ where: { id }, data: { suggestedReply: draft } });
-    res.json({ success: true, draft, exchangeAlert, codReturnId: codPendingReturn?.id || null });
+    res.json({ success: true, draft, exchangeAlert, codReturnId: codPendingReturn?.id || null, codPortalLink });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1012,9 +1046,114 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
   }
 };
 
+const handle_post_support_emails_retriage = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const orderInclude = {
+      shipment: true,
+      items: true,
+      returns: { orderBy: { createdAt: 'desc' as const }, take: 3, include: { refundDetails: true } },
+    };
+    const openTickets = await prisma.inboundEmail.findMany({
+      where: { status: { in: ['OPEN', 'IN_REVIEW'] } },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      include: { order: { include: orderInclude } },
+    });
+
+    let updated = 0;
+    let refundDetected = 0;
+    let exchangeCritical = 0;
+
+    for (const t of openTickets) {
+      const q = splitEmailQuotes(t.bodyText);
+      const customerLower = `${t.subject} ${q.latest}`.toLowerCase();
+      const priorAskedRefundOrPayout = Boolean(q.lastYouthnicNote && /\b(upi|bank\s+details|refund|account\s+number|ifsc)\b/i.test(q.lastYouthnicNote));
+      const claimedSentReply = /\b(already\s+sent|sent\s+it|shared\s+it|bhej\s+diya|bheja\s+hai|de\s+diya)\b/i.test(q.latest);
+
+      let relatedOrders: any[] = t.order ? [t.order] : [];
+      if (t.order?.shopifyOrderName) {
+        const baseName = String(t.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+        const siblings = await prisma.order
+          .findMany({
+            where: {
+              OR: [
+                { shopifyOrderName: { equals: baseName, mode: 'insensitive' } },
+                { shopifyOrderName: { startsWith: `${baseName}-`, mode: 'insensitive' } },
+              ],
+            },
+            include: orderInclude,
+          })
+          .catch(() => []);
+        const byId = new Map<number, any>();
+        for (const o of [...relatedOrders, ...siblings]) {
+          if (o?.id) byId.set(o.id, o);
+        }
+        relatedOrders = [...byId.values()];
+      }
+
+      const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
+      let nextCategory = t.category;
+      let nextUrgency = t.urgency;
+      if (exchangeAlert?.isCritical) {
+        nextCategory = 'EXCHANGE_REQUEST';
+        nextUrgency = 'URGENT';
+        exchangeCritical++;
+      } else if (
+        /\b(refund|paise|wapas|nhi\s*aaya|nahi\s*aaya|upi|bank\s+details|rrn|amount\s+not\s+received)\b/i.test(customerLower) ||
+        (priorAskedRefundOrPayout && claimedSentReply)
+      ) {
+        nextCategory = 'REFUND_STATUS';
+        nextUrgency = t.urgency === 'URGENT' ? 'URGENT' : 'HIGH';
+        refundDetected++;
+      }
+
+      const codPendingReturn = findCodReturnNeedingDetails(t.order);
+      const codPortalLink = codPendingReturn && t.order
+        ? (orderPortalLink(t.order.id) || returnPortalLink(codPendingReturn.id))
+        : null;
+      const draft = buildOrderGroundedReply({
+        customerName: t.fromName,
+        category: nextCategory,
+        order: t.order,
+        exchangeAlert,
+        codPortalLink,
+        lastYouthnicNote: q.lastYouthnicNote,
+        latestCustomerText: q.latest,
+      });
+
+      const { exchangeAlert: _staleExchangeAlert, ...restPrevAi } = (t.aiAnalysis as Record<string, any>) || {};
+      await prisma.inboundEmail.update({
+        where: { id: t.id },
+        data: {
+          category: nextCategory,
+          urgency: nextUrgency,
+          flagReason: exchangeAlert?.isCritical ? exchangeAlert.reason : t.flagReason,
+          suggestedReply: draft,
+          aiAnalysis: {
+            ...restPrevAi,
+            relatedOrders: summarizeRelatedOrders(relatedOrders) as any,
+            ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
+            codRefundNeeded: Boolean(codPendingReturn),
+            codReturnId: codPendingReturn?.id || null,
+            cleanLatestText: q.latest,
+            hasQuotedHistory: Boolean(q.quoted),
+            ...(q.lastYouthnicNote ? { lastYouthnicNote: q.lastYouthnicNote } : {}),
+          },
+        },
+      });
+      updated++;
+    }
+
+    res.json({ success: true, updated, refundDetected, exchangeCritical });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
+  router.post('/support/emails/retriage', handle_post_support_emails_retriage);
   router.post('/support/inbound', handle_post_support_inbound);
   router.get('/support/automation', handle_get_support_automation);
   router.post('/support/automation', handle_post_support_automation);

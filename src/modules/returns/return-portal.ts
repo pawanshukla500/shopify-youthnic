@@ -5,7 +5,7 @@ import logger from '../../utils/logger';
 import notificationEngine from '../notifications/notification.service';
 import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
 import { PRE_PICKUP_STATUSES } from './return-tracking';
-import { returnPortalLink, verifyPortalToken } from './portal-link';
+import { orderPortalLink, returnPortalLink, verifyPortalTarget } from './portal-link';
 
 /**
  * Customer return portal (/r/:token, no login):
@@ -126,17 +126,25 @@ const STATUS_TEXT: Record<string, string> = {
   CANCELLED: 'Return cancelled',
 };
 
-/** What the customer sees. No address, phone or full payout details. */
+/** What the customer sees. No address, phone or raw bank/UPI account numbers. */
 export function buildPortalView(r: PortalRecord) {
   const response = (r.pickupCustomerResponse as any) || null;
   const prePickup = PRE_PICKUP_STATUSES.includes(r.returnStatus);
+  const refundRrn = r.refundRrn || r.order.refundRrn || null;
+  const refundArn = r.refundArn || r.order.refundArn || null;
+  const refundSource = r.refundSource || r.order.refundSource || null;
+  const refundGatewayStatus = r.refundGatewayStatus || r.order.refundGatewayStatus || null;
+  const detailsShared = Boolean(r.refundDetails && !r.refundDetails.purgedAt);
+  const refunded = isRefunded(r);
   return {
     orderName: r.order.shopifyOrderName,
     customerFirstName: (r.order.customerName || '').trim().split(/\s+/)[0] || 'there',
     status: STATUS_TEXT[r.returnStatus] || 'In progress',
+    returnStatusCode: r.returnStatus,
     returnAwb: r.returnWaybillNumber,
     carrier: r.carrier,
     isExchange: r.isExchange,
+    orderTotal: Number(r.order.totalAmount || 0),
     locked: r.portalFailedAttempts >= PORTAL_MAX_FAILED_ATTEMPTS,
     pickup: {
       canRespond: prePickup,
@@ -145,9 +153,18 @@ export function buildPortalView(r: PortalRecord) {
     },
     refund: {
       cod: isCodOrder(r.order),
-      refunded: isRefunded(r),
-      canShareDetails: canShareRefundDetails(r) && Boolean(refundDetailsKey()),
+      refunded,
+      detailsLocked: detailsShared,
+      canShareDetails: canShareRefundDetails(r) && !detailsShared && Boolean(refundDetailsKey()),
       shared: r.refundDetails ? { masked: r.refundDetails.masked, at: r.refundDetails.updatedAt } : null,
+      amount: r.refundAmount ?? (refunded ? Number(r.order.totalAmount || 0) : null),
+      rrn: refundRrn,
+      arn: refundArn,
+      source: refundSource,
+      gatewayStatus: refundGatewayStatus,
+      processedAt: r.refundProcessedAt || null,
+      creditedAt: r.refundCreditedAt || null,
+      referenceNote: r.issueReason || null,
     },
   };
 }
@@ -158,10 +175,28 @@ function loadRecord(id: number) {
   return prisma.return.findUnique({ where: { id }, include: { order: true, refundDetails: true } });
 }
 
+async function loadLatestCodOrActiveReturnByOrder(orderId: number) {
+  const nonEx = await prisma.return.findFirst({
+    where: { orderId, isExchange: false, returnStatus: { not: 'CANCELLED' } },
+    orderBy: { createdAt: 'desc' },
+    include: { order: true, refundDetails: true },
+  });
+  if (nonEx) return nonEx;
+  return prisma.return.findFirst({
+    where: { orderId, returnStatus: { not: 'CANCELLED' } },
+    orderBy: { createdAt: 'desc' },
+    include: { order: true, refundDetails: true },
+  });
+}
+
 async function loadByToken(token: string): Promise<PortalRecord> {
-  const id = verifyPortalToken(token);
-  const record = id ? await loadRecord(id) : null;
-  if (!record) throw new PortalError('This link is invalid or has expired. Reply to our WhatsApp message for a new one.', 404);
+  const target = verifyPortalTarget(token);
+  const record = target
+    ? target.kind === 'order'
+      ? await loadLatestCodOrActiveReturnByOrder(target.id)
+      : await loadRecord(target.id)
+    : null;
+  if (!record) throw new PortalError('This link is invalid or no active return exists for this order. Write to contact@youthnic.com for help.', 404);
   return record;
 }
 
@@ -231,6 +266,9 @@ export async function submitRefundDetails(token: string, body: any) {
   if (!key) throw new PortalError('We cannot collect bank details online right now. Please reply to our WhatsApp message.', 503);
   const r = await loadByToken(token);
   if (!canShareRefundDetails(r)) throw new PortalError('This return does not need bank or UPI details.', 409);
+  if (r.refundDetails && !r.refundDetails.purgedAt && r.refundDetails.encrypted) {
+    throw new PortalError('Your payout details are already submitted and locked for security. Write to contact@youthnic.com if you need a change.', 409);
+  }
   await checkPhoneDigits(r, body?.phoneLast4);
   const details = normalizeRefundDetails(body);
   const { masked, ...secret } = details;
@@ -288,7 +326,7 @@ export async function requestCodRefundDetails(returnId: number): Promise<boolean
   });
   if (!claimed.count) return false;
   const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
-  const link = returnPortalLink(returnId);
+  const link = record ? orderPortalLink(record.orderId) || returnPortalLink(returnId) : null;
   if (!record?.order || !link || !isCodOrder(record.order)) return false;
   try {
     await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
@@ -319,7 +357,7 @@ export async function sendCodRefundDetailsLink(returnId: number): Promise<{
   if (record.refundDetails && !record.refundDetails.purgedAt) {
     return {
       sent: false,
-      link: returnPortalLink(returnId),
+      link: orderPortalLink(record.orderId) || returnPortalLink(returnId),
       alreadyShared: true,
       masked: record.refundDetails.masked,
       reason: 'Customer already submitted payout details.',
@@ -328,7 +366,7 @@ export async function sendCodRefundDetailsLink(returnId: number): Promise<{
   if (!canShareRefundDetails(record)) {
     return { sent: false, link: null, reason: 'This return is not eligible for COD payout details collection.' };
   }
-  const link = returnPortalLink(returnId);
+  const link = orderPortalLink(record.orderId) || returnPortalLink(returnId);
   if (!link) return { sent: false, link: null, reason: 'Could not sign return portal link.' };
 
   await prisma.return.update({

@@ -1396,6 +1396,10 @@ export interface InboundEmail {
   resolvedBy?: string | null
   channel: string
   firebaseRtdbPath?: string | null
+  codPortalLink?: string | null
+  cleanLatestText?: string | null
+  hasQuotedHistory?: boolean
+  lastYouthnicNote?: string | null
   createdAt: string
   updatedAt: string
   order?: {

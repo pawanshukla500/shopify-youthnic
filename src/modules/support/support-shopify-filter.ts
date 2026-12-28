@@ -12,6 +12,58 @@ import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
 
 export const SUPPORT_AUTOMATION_KEY = 'support_automation_config';
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'you', 'your', 'with', 'have', 'has', 'had', 'this', 'that', 'from',
+  'are', 'was', 'were', 'not', 'but', 'what', 'did', 'think', 'about', 'can', 'will', 'would',
+  'please', 'kindly', 'hi', 'hello', 'dear', 'sir', 'mam', 'maam', 'regards', 'thanks', 'thank',
+  're', 'fwd', 'order', 'youthnic', 'com', 'http', 'https', 'wrote', 'sent', 'mail', 'email',
+]);
+
+/** Separate the customer's latest reply from quoted thread history / Judge.me URL blobs. */
+export function splitEmailQuotes(rawBody: string | null | undefined): { latest: string; quoted: string; lastYouthnicNote: string | null } {
+  const text = String(rawBody || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return { latest: '', quoted: '', lastYouthnicNote: null };
+
+  // Find common email quote boundaries: "On Mon, ... wrote:", "-----Original Message-----", first "> " block.
+  const quoteIdx = text.search(/^(?:On\s+.{8,140}\bwrote:|From:\s+.+|-----Original Message-----|_{5,}|>{1,}\s)/m);
+  let latest = quoteIdx > 0 ? text.slice(0, quoteIdx).trim() : quoteIdx === 0 ? '' : text;
+  let quoted = quoteIdx >= 0 ? text.slice(quoteIdx).trim() : '';
+
+  // Strip stray URL-encoded review/tracking noise left inline.
+  latest = latest.replace(/https?:\/\/\S{60,}/g, '').replace(/%[0-9A-Fa-f]{2}\S{25,}/g, '').trim();
+  if (!latest && quoteIdx > 0) {
+    const cleanLine = text
+      .slice(0, quoteIdx)
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('>') && !/^On\s+.+wrote:/i.test(l) && !/https?:\/\/\S{50,}/.test(l));
+    latest = cleanLine || '';
+  }
+
+  let lastYouthnicNote: string | null = null;
+  if (quoted && /youthnic|contact@youthnic\.com|returns@youthnic\.com/i.test(quoted)) {
+    const strippedQuote = quoted
+      .split('\n')
+      .map((l) => l.replace(/^>+\s?/, '').trim())
+      .filter((l) => l && !/^On\s+.+wrote:/i.test(l) && !/\[image:/i.test(l) && !/%[0-9A-Fa-f]{2}\S{20,}/.test(l) && !/^https?:\/\//.test(l));
+    const idx = strippedQuote.findIndex((l) => !/^Hi\s/i.test(l) && l.length > 15);
+    if (idx >= 0) lastYouthnicNote = strippedQuote.slice(idx, idx + 3).join(' ').slice(0, 260);
+  }
+
+  return { latest, quoted, lastYouthnicNote };
+}
+
+/** Extract meaningful lowercase keywords for Knowledge Base self-learning (never Judge.me stopwords). */
+export function extractLearningKeywords(subject: string, latestBody: string): string {
+  const tokens = `${subject} ${latestBody}`
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+  return [...new Set(tokens)].slice(0, 8).join(', ');
+}
+
 export type ShopifyMatchSource = 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD';
 
 export interface ExchangeDispatchAlert {
@@ -299,6 +351,8 @@ export function buildOrderGroundedReply(params: {
   order?: any | null;
   exchangeAlert?: ExchangeDispatchAlert | null;
   codPortalLink?: string | null;
+  lastYouthnicNote?: string | null;
+  latestCustomerText?: string | null;
 }): string {
   const name = (params.customerName || params.order?.customerName || 'Valued Customer').trim().split(/\s+/)[0];
   const order = params.order;
@@ -346,10 +400,14 @@ export function buildOrderGroundedReply(params: {
     params.category === 'GENERAL_INQUIRY';
   if (codPendingReturn && isRefundOrReturnQuery) {
     const retState = String(codPendingReturn.returnStatus || 'INITIATED').replace(/_/g, ' ').toLowerCase();
+    const customerClaimedSent = /\b(already\s+sent|sent\s+it|shared\s+it|bhej\s+diya|bheja\s+hai|de\s+diya)\b/i.test(String(params.latestCustomerText || ''));
+    const intro = customerClaimedSent
+      ? `Thank you for letting us know you already shared your details for order ${orderName}. We don't see them saved in our secure payout portal yet (status: "${retState}").`
+      : `Thank you for checking on order ${orderName}. Your return status is currently "${retState}".`;
     const formBlock = params.codPortalLink
-      ? `\nPlease submit your UPI ID or bank account securely using this link (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nFor your safety, please do not share raw bank details over email or chat.`
+      ? `\nPlease submit your UPI ID or bank account once using this permanent secure link (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nOnce saved, you can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank numbers over plain email.`
       : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so our team can initiate your payout right away.`;
-    return `Hi ${name},\n\nThank you for checking on order ${orderName}. Your return status is currently "${retState}".\n\nSince this order was paid via Cash on Delivery (COD), we need your UPI ID or bank details to send your refund once the parcel passes quality check at our Surat hub.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+    return `Hi ${name},\n\n${intro}\n\nSince this order was paid via Cash on Delivery (COD), we need your UPI ID or bank details here to initiate your refund after quality check at our Surat hub.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 
   if (params.category === 'RETURN_REQUEST' || params.category === 'EXCHANGE_REQUEST' || params.category === 'DAMAGED_ITEM') {

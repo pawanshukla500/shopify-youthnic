@@ -16,10 +16,21 @@ import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseService from '../firebase/firebase.service';
+import resendService from '../email/resend.service';
+import {
+  buildOrderGroundedReply,
+  classifyShopifySupportEmail,
+  extractCandidateOrderNumbers,
+  getAutomationConfig,
+  shouldAutoReplyTicket,
+  type ShopifyMatchSource,
+} from './support-shopify-filter';
 
 export const SUPPORT_GMAIL_WATERMARK_KEY = 'support_gmail_watermark_epoch';
 export const SUPPORT_GMAIL_TOKEN_KEY = 'support_gmail_refresh_token';
 export const SUPPORT_GMAIL_EMAIL_KEY = 'support_gmail_user_email';
+export const SUPPORT_GMAIL_SUMMARY_KEY = 'support_gmail_last_sync_summary';
+const AUTO_REPLY_DEDUP_PREFIX = 'support_auto_replied_order_';
 const OAUTH_STATE_PREFIX = 'support_gmail_oauth_state_';
 const PROCESSED_PREFIX = 'support_gmail_processed_';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -34,6 +45,22 @@ export interface IngestSupportEmailInput {
   bodyText: string;
   orderNumber?: string;
   gmailMessageId?: string;
+  gmailThreadId?: string;
+  rfcMessageId?: string;
+  matchedBy?: ShopifyMatchSource;
+  filterReason?: string;
+  matchedOrderOverride?: any | null;
+}
+
+export interface SupportGmailSyncSummary {
+  ranAt: string;
+  scanned: number;
+  ingested: number;
+  filteredNonShopify: number;
+  skipped: number;
+  autoReplied: number;
+  errorsCount: number;
+  lookbackDays?: number;
 }
 
 export interface SupportGmailSyncResult {
@@ -42,7 +69,9 @@ export interface SupportGmailSyncResult {
   initialized?: boolean;
   scanned: number;
   ingested: number;
+  filteredNonShopify: number;
   skipped: number;
+  autoReplied: number;
   errors: string[];
 }
 
@@ -53,6 +82,7 @@ export interface SupportGmailStatus {
   connectedEmail: string | null;
   source: 'db' | 'env' | 'none';
   lastWatermarkEpoch: number | null;
+  lastSyncSummary?: SupportGmailSyncSummary | null;
   redirectUri: string;
 }
 
@@ -157,11 +187,32 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     toEmail,
   });
 
+  const resolvedOrderId = analysis.matchedOrderId || input.matchedOrderOverride?.id || undefined;
+  const resolvedOrderName =
+    (analysis.extractedOrderNumber ? `#${analysis.extractedOrderNumber}` : undefined) ||
+    input.matchedOrderOverride?.shopifyOrderName ||
+    undefined;
+
+  const fullOrder = resolvedOrderId
+    ? await prisma.order.findUnique({
+        where: { id: resolvedOrderId },
+        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
+      }).catch(() => (input.matchedOrderOverride?.id === resolvedOrderId ? input.matchedOrderOverride : null))
+    : null;
+
+  const groundedDraft = fullOrder
+    ? buildOrderGroundedReply({
+        customerName: fromName,
+        category: analysis.category,
+        order: fullOrder,
+      })
+    : analysis.suggestedReply;
+
   const emailRecord = await prisma.inboundEmail.create({
     data: {
-      orderId: analysis.matchedOrderId || undefined,
-      shopifyOrderId: analysis.matchedOrderId ? String(analysis.matchedOrderId) : undefined,
-      shopifyOrderName: analysis.extractedOrderNumber ? `#${analysis.extractedOrderNumber}` : undefined,
+      orderId: resolvedOrderId,
+      shopifyOrderId: resolvedOrderId ? String(resolvedOrderId) : undefined,
+      shopifyOrderName: resolvedOrderName,
       fromEmail: input.fromEmail,
       fromName,
       toEmail,
@@ -176,9 +227,14 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         isLearnedMatch: analysis.isLearnedMatch,
         suggestedAction: analysis.suggestedAction,
         reasoning: analysis.flagReason,
+        orderGrounded: Boolean(fullOrder),
         ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
+        ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
+        ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
+        ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
+        ...(input.filterReason ? { filterReason: input.filterReason } : {}),
       },
-      suggestedReply: analysis.suggestedReply,
+      suggestedReply: groundedDraft,
       status: 'OPEN',
     },
     include: {
@@ -186,6 +242,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         include: {
           shipment: true,
           items: true,
+          returns: { orderBy: { createdAt: 'desc' }, take: 3 },
         },
       },
     },
@@ -274,7 +331,16 @@ export class SupportGmailSyncService {
   async getStatus(): Promise<SupportGmailStatus> {
     const creds = await this.getCredentials();
     const watermarkRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
+    const summaryRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_SUMMARY_KEY } });
     const parsedEpoch = watermarkRow?.value ? Number(watermarkRow.value) : NaN;
+    let lastSyncSummary: SupportGmailSyncSummary | null = null;
+    if (summaryRow?.value) {
+      try {
+        lastSyncSummary = JSON.parse(String(summaryRow.value));
+      } catch {
+        lastSyncSummary = null;
+      }
+    }
     return {
       configured: Boolean(creds.refreshToken),
       enabled: config.supportGmail.enabled,
@@ -282,6 +348,7 @@ export class SupportGmailSyncService {
       connectedEmail: creds.refreshToken ? creds.userEmail : null,
       source: creds.source,
       lastWatermarkEpoch: Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? parsedEpoch : null,
+      lastSyncSummary,
       redirectUri: this.getRedirectUri(),
     };
   }
@@ -463,23 +530,56 @@ export class SupportGmailSyncService {
     return token;
   }
 
-  async syncSupportEmails(): Promise<SupportGmailSyncResult> {
+  private async findMatchingOrder(fromEmail: string, text: string): Promise<{ order: any | null; by: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | null }> {
+    const candidates = extractCandidateOrderNumbers(text);
+    for (const rawNum of candidates) {
+      const clean = rawNum.replace(/^#/, '').trim();
+      if (!clean) continue;
+      const orClauses: any[] = [
+        { shopifyOrderName: { equals: clean, mode: 'insensitive' } },
+        { shopifyOrderName: { equals: `#${clean}`, mode: 'insensitive' } },
+        { shopifyOrderId: { equals: clean } },
+      ];
+      if (/^\d+$/.test(clean)) {
+        orClauses.push({ shopifyOrderNumber: Number(clean) });
+      }
+      const hit = await prisma.order.findFirst({
+        where: { OR: orClauses },
+        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
+      }).catch(() => null);
+      if (hit) return { order: hit, by: 'ORDER_NUMBER' };
+    }
+    if (fromEmail && fromEmail.includes('@')) {
+      const byEmail = await prisma.order.findFirst({
+        where: { customerEmail: { equals: fromEmail, mode: 'insensitive' } },
+        orderBy: { createdAt: 'desc' },
+        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
+      }).catch(() => null);
+      if (byEmail) return { order: byEmail, by: 'CUSTOMER_EMAIL' };
+    }
+    return { order: null, by: null };
+  }
+
+  async syncSupportEmails(options: { lookbackDays?: number } = {}): Promise<SupportGmailSyncResult> {
     const creds = await this.getCredentials();
     if (!creds.refreshToken) {
-      return { success: false, configured: false, scanned: 0, ingested: 0, skipped: 0, errors: [] };
+      return { success: false, configured: false, scanned: 0, ingested: 0, filteredNonShopify: 0, skipped: 0, autoReplied: 0, errors: [] };
     }
     if (this.syncing) {
-      return { success: true, configured: true, scanned: 0, ingested: 0, skipped: 0, errors: [] };
+      return { success: true, configured: true, scanned: 0, ingested: 0, filteredNonShopify: 0, skipped: 0, autoReplied: 0, errors: [] };
     }
     this.syncing = true;
     const errors: string[] = [];
     let scanned = 0;
     let ingested = 0;
+    let filteredNonShopify = 0;
     let skipped = 0;
+    let autoReplied = 0;
+    const lookbackDays = options.lookbackDays && options.lookbackDays > 0 ? Math.min(90, Math.floor(options.lookbackDays)) : undefined;
 
     try {
       const watermarkRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
-      if (!watermarkRow) {
+      if (!watermarkRow && !lookbackDays) {
         // Start from now forward so existing historical inbox messages never flood Support Desk.
         const nowEpoch = Math.floor(Date.now() / 1000);
         await prisma.setting.upsert({
@@ -488,13 +588,17 @@ export class SupportGmailSyncService {
           update: { value: String(nowEpoch) },
         });
         logger.info('[SupportGmail] Initialized watermark; will ingest new emails only', { nowEpoch });
-        return { success: true, configured: true, initialized: true, scanned: 0, ingested: 0, skipped: 0, errors: [] };
+        return { success: true, configured: true, initialized: true, scanned: 0, ingested: 0, filteredNonShopify: 0, skipped: 0, autoReplied: 0, errors: [] };
       }
 
-      const watermarkEpoch = Math.max(0, Number(watermarkRow.value) || 0);
-      // 60s overlap guards against clock skew; dedup by message ID prevents duplicates.
-      const afterEpoch = Math.max(0, watermarkEpoch - 60);
+      const runStartEpoch = Math.floor(Date.now() / 1000);
+      const watermarkEpoch = Math.max(0, Number(watermarkRow?.value) || runStartEpoch);
+      // Explicit backfill uses lookbackDays without moving an existing live watermark backwards.
+      const afterEpoch = lookbackDays
+        ? Math.max(0, runStartEpoch - lookbackDays * 86400)
+        : Math.max(0, watermarkEpoch - 60);
       const query = `${config.supportGmail.query} after:${afterEpoch}`.trim();
+      const automationConfig = await getAutomationConfig();
       const token = await this.getAccessToken();
       const headers = { Authorization: `Bearer ${token}` };
 
@@ -548,15 +652,38 @@ export class SupportGmailSyncService {
           const msgEpoch = Math.floor(Number(msg?.internalDate || 0) / 1000);
           const msgHeaders = msg?.payload?.headers || [];
           const { fromName, fromEmail } = parseFromHeader(getHeader(msgHeaders, 'From'));
-          const autoSubmitted = getHeader(msgHeaders, 'Auto-Submitted').toLowerCase();
+          const subject = getHeader(msgHeaders, 'Subject') || '(No subject)';
+          const toHeader = parseFromHeader(getHeader(msgHeaders, 'To')).fromEmail || ownEmail;
+          const bodyText = extractEmailBodyText(msg?.payload) || String(msg?.snippet || '').trim() || '(Empty message)';
+          const rfcMessageId = getHeader(msgHeaders, 'Message-ID') || undefined;
 
-          if (!fromEmail || fromEmail === ownEmail || (autoSubmitted && autoSubmitted !== 'no')) {
+          const headerSignals = {
+            autoSubmitted: getHeader(msgHeaders, 'Auto-Submitted'),
+            precedence: getHeader(msgHeaders, 'Precedence'),
+            listUnsubscribe: getHeader(msgHeaders, 'List-Unsubscribe'),
+            autoSuppress: getHeader(msgHeaders, 'X-Auto-Response-Suppress'),
+          };
+
+          const { order: matchedOrder, by: matchSource } = await this.findMatchingOrder(fromEmail, `${subject}\n${bodyText}`);
+          const filter = classifyShopifySupportEmail({
+            fromEmail,
+            ownEmail,
+            subject,
+            bodyText,
+            headers: headerSignals,
+            matchedOrderByNumber: matchSource === 'ORDER_NUMBER',
+            matchedOrderByEmail: matchSource === 'CUSTOMER_EMAIL',
+            config: automationConfig,
+          });
+
+          if (!filter.accepted) {
             await prisma.setting.upsert({
               where: { key: processedKey },
-              create: { key: processedKey, value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted, msgEpoch }) },
-              update: { value: JSON.stringify({ skipped: true, fromEmail, autoSubmitted, msgEpoch }) },
+              create: { key: processedKey, value: JSON.stringify({ skipped: true, filterReason: filter.reason, fromEmail, msgEpoch }) },
+              update: { value: JSON.stringify({ skipped: true, filterReason: filter.reason, fromEmail, msgEpoch }) },
             });
             if (msgEpoch > maxSeenEpoch) maxSeenEpoch = msgEpoch;
+            filteredNonShopify++;
             skipped++;
             continue;
           }
@@ -577,23 +704,93 @@ export class SupportGmailSyncService {
             continue;
           }
 
-          const subject = getHeader(msgHeaders, 'Subject') || '(No subject)';
-          const toHeader = parseFromHeader(getHeader(msgHeaders, 'To')).fromEmail || ownEmail;
-          const bodyText = extractEmailBodyText(msg?.payload) || String(msg?.snippet || '').trim() || '(Empty message)';
-
-          const { ticket } = await ingestSupportEmail({
+          const { ticket, analysis } = await ingestSupportEmail({
             fromEmail,
             fromName,
             toEmail: toHeader,
             subject,
             bodyText,
             gmailMessageId: ref.id,
+            gmailThreadId: msg?.threadId || undefined,
+            rfcMessageId,
+            matchedBy: filter.matchedBy,
+            filterReason: filter.reason,
+            matchedOrderOverride: matchedOrder,
           });
+
+          // Optional safe auto-reply (strictly OFF by default; requires verified matching order + customer email ownership + high confidence + 24h dedup).
+          const ticketOrder = ticket.order || null;
+          const orderOwnerMatches =
+            Boolean(ticketOrder?.customerEmail) &&
+            String(ticketOrder?.customerEmail).trim().toLowerCase() === ticket.fromEmail.trim().toLowerCase();
+          const autoMatchedSameOrder = Boolean(ticketOrder?.id && (!matchedOrder?.id || ticketOrder.id === matchedOrder.id));
+          if (
+            !lookbackDays &&
+            ticketOrder?.id &&
+            autoMatchedSameOrder &&
+            orderOwnerMatches &&
+            ticket.suggestedReply &&
+            shouldAutoReplyTicket({
+              config: automationConfig,
+              category: ticket.category,
+              sentiment: ticket.sentiment,
+              urgency: ticket.urgency,
+              confidence: analysis.confidence || 0,
+              hasMatchedOrder: true,
+              matchedBy: filter.matchedBy,
+            })
+          ) {
+            const autoKey = `${AUTO_REPLY_DEDUP_PREFIX}${ticketOrder.id}`;
+            const prevAuto = await prisma.setting.findUnique({ where: { key: autoKey } });
+            const lastTs = prevAuto?.value ? Number(prevAuto.value) : 0;
+            if (!lastTs || Date.now() - lastTs > 24 * 60 * 60 * 1000) {
+              try {
+                const sendRes = await resendService.sendEmail({
+                  to: ticket.fromEmail,
+                  templateType: 'SUPPORT_REPLY',
+                  orderId: ticketOrder.id,
+                  subject: `Re: ${ticket.subject}`,
+                  inReplyTo: rfcMessageId,
+                  references: rfcMessageId,
+                  syncWhatsApp: false,
+                  data: {
+                    orderName: ticket.shopifyOrderName || ticketOrder.shopifyOrderName || '',
+                    customerName: ticket.fromName || 'Customer',
+                    customMessage: ticket.suggestedReply,
+                    waybillNumber: ticketOrder.shipment?.waybillNumber || undefined,
+                    courier: ticketOrder.shipment?.courier || undefined,
+                  },
+                });
+                if (sendRes?.success) {
+                  await prisma.setting.upsert({
+                    where: { key: autoKey },
+                    create: { key: autoKey, value: String(Date.now()) },
+                    update: { value: String(Date.now()) },
+                  });
+                  const updated = await prisma.inboundEmail.update({
+                    where: { id: ticket.id },
+                    data: { status: 'REPLIED', replyText: ticket.suggestedReply, repliedAt: new Date(), resolvedBy: 'Auto-Reply' },
+                  });
+                  try {
+                    await firebaseService.syncInboundEmail({ ...updated, createdAt: ticket.createdAt });
+                  } catch {
+                    // Non-fatal Firebase mirror failure after email dispatch.
+                  }
+                  autoReplied++;
+                }
+              } catch (autoErr: any) {
+                logger.warn('[SupportGmail] Auto-reply failed; ticket left open for manual review', {
+                  ticketId: ticket.id,
+                  error: autoErr?.message,
+                });
+              }
+            }
+          }
 
           await prisma.setting.upsert({
             where: { key: processedKey },
-            create: { key: processedKey, value: JSON.stringify({ ticketId: ticket.id, msgEpoch, ingestedAt: new Date().toISOString() }) },
-            update: { value: JSON.stringify({ ticketId: ticket.id, msgEpoch, ingestedAt: new Date().toISOString() }) },
+            create: { key: processedKey, value: JSON.stringify({ ticketId: ticket.id, msgEpoch, matchedBy: filter.matchedBy, ingestedAt: new Date().toISOString() }) },
+            update: { value: JSON.stringify({ ticketId: ticket.id, msgEpoch, matchedBy: filter.matchedBy, ingestedAt: new Date().toISOString() }) },
           });
           if (msgEpoch > maxSeenEpoch) maxSeenEpoch = msgEpoch;
           ingested++;
@@ -605,19 +802,44 @@ export class SupportGmailSyncService {
         }
       }
 
-      // Only advance watermark when no messages failed and no older page remains truncated.
-      if (!hadFailure && !hasMorePages && maxSeenEpoch > watermarkEpoch) {
-        await prisma.setting.upsert({
-          where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
-          create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(maxSeenEpoch) },
-          update: { value: String(maxSeenEpoch) },
-        });
+      // Advance live watermark on clean completion; on first-ever backfill, initialize it to runStartEpoch/maxSeenEpoch to prevent gaps.
+      if (!hadFailure && !hasMorePages) {
+        if (!watermarkRow && lookbackDays) {
+          const initialEpoch = Math.max(runStartEpoch, maxSeenEpoch);
+          await prisma.setting.upsert({
+            where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
+            create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(initialEpoch) },
+            update: { value: String(initialEpoch) },
+          });
+        } else if (!lookbackDays && maxSeenEpoch > watermarkEpoch) {
+          await prisma.setting.upsert({
+            where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
+            create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(maxSeenEpoch) },
+            update: { value: String(maxSeenEpoch) },
+          });
+        }
       }
 
-      return { success: errors.length === 0, configured: true, scanned, ingested, skipped, errors };
+      const summary: SupportGmailSyncSummary = {
+        ranAt: new Date().toISOString(),
+        scanned,
+        ingested,
+        filteredNonShopify,
+        skipped,
+        autoReplied,
+        errorsCount: errors.length,
+        ...(lookbackDays ? { lookbackDays } : {}),
+      };
+      await prisma.setting.upsert({
+        where: { key: SUPPORT_GMAIL_SUMMARY_KEY },
+        create: { key: SUPPORT_GMAIL_SUMMARY_KEY, value: JSON.stringify(summary) },
+        update: { value: JSON.stringify(summary) },
+      }).catch(() => {});
+
+      return { success: errors.length === 0, configured: true, scanned, ingested, filteredNonShopify, skipped, autoReplied, errors };
     } catch (err: any) {
       logger.error('[SupportGmail] Sync failed', { error: err.message });
-      return { success: false, configured: true, scanned, ingested, skipped, errors: [err.message, ...errors] };
+      return { success: false, configured: true, scanned, ingested, filteredNonShopify, skipped, autoReplied, errors: [err.message, ...errors] };
     } finally {
       this.syncing = false;
     }

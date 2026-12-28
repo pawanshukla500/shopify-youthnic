@@ -13,6 +13,11 @@ import gokwikService from '../modules/payments/gokwik.service';
 import resendService from '../modules/email/resend.service';
 import firebaseService from '../modules/firebase/firebase.service';
 import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
+import {
+  buildOrderGroundedReply,
+  getAutomationConfig,
+  updateAutomationConfig,
+} from '../modules/support/support-shopify-filter';
 import emailAnalyzerService from '../modules/ai/email-analyzer.service';
 import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
 import metaLlmService from '../modules/ai/meta-llm.service';
@@ -152,6 +157,11 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
               customerEmail: true,
               hasUrgentSupport: true,
               supportFlag: true,
+              paymentMethod: true,
+              refundRrn: true,
+              refundArn: true,
+              refundSource: true,
+              refundGatewayStatus: true,
               shipment: {
                 select: {
                   waybillNumber: true,
@@ -159,6 +169,30 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
                   courier: true,
                   trackingLocation: true,
                   trackingStatus: true,
+                },
+              },
+              items: {
+                select: {
+                  id: true,
+                  title: true,
+                  variantTitle: true,
+                  quantity: true,
+                },
+                take: 4,
+              },
+              returns: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: {
+                  id: true,
+                  returnStatus: true,
+                  refundStatus: true,
+                  returnWaybillNumber: true,
+                  carrier: true,
+                  isExchange: true,
+                  refundRrn: true,
+                  refundArn: true,
+                  refundAmount: true,
                 },
               },
             },
@@ -225,7 +259,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
           include: {
             shipment: true,
             items: true,
-            returns: true,
+            returns: { orderBy: { createdAt: 'desc' } },
             emailLogs: {
               orderBy: { createdAt: 'desc' },
               take: 5,
@@ -278,8 +312,9 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
     const effectiveSender = 'Youthnic <contact@youthnic.com>';
     const effectiveReplyTo = 'contact@youthnic.com';
 
-    // 1. Dispatch email via Resend
+    // 1. Dispatch email via Resend with Gmail thread headers when replying to synced mail.
     const subject = customSubject || `Re: ${ticket.subject}`;
+    const rfcMessageId = String((ticket.aiAnalysis as any)?.rfcMessageId || '').trim() || undefined;
     const resendResult = await resendService.sendEmail({
       to: ticket.fromEmail,
       templateType: 'SUPPORT_REPLY',
@@ -287,11 +322,14 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       replyTo: effectiveReplyTo,
       orderId: ticket.orderId,
       subject,
+      inReplyTo: rfcMessageId,
+      references: rfcMessageId,
       data: {
         orderName: ticket.shopifyOrderName || ticket.order?.shopifyOrderName || 'Youthnic Order',
         customerName: ticket.fromName || ticket.order?.customerName || 'Valued Customer',
         customMessage: replyText,
         waybillNumber: ticket.order?.shipment?.waybillNumber || undefined,
+        courier: ticket.order?.shipment?.courier || undefined,
         ticketId: ticket.id,
         ticketCategory: ticket.category,
         ticketUrgency: ticket.urgency,
@@ -832,10 +870,52 @@ const handle_post_support_gmail_disconnect = async (_req: Request, res: Response
   }
 };
 
-const handle_post_support_gmail_sync = async (_req: Request, res: Response): Promise<void> => {
+const handle_post_support_gmail_sync = async (req: Request, res: Response): Promise<void> => {
   try {
-    const result = await supportGmailSyncService.syncSupportEmails();
+    const rawDays = Number(req.body?.lookbackDays ?? req.query?.lookbackDays ?? 0);
+    const lookbackDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(90, Math.floor(rawDays)) : undefined;
+    const result = await supportGmailSyncService.syncSupportEmails(lookbackDays ? { lookbackDays } : {});
     res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+const handle_get_support_automation = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.json({ success: true, config: await getAutomationConfig() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+const handle_post_support_automation = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const configNext = await updateAutomationConfig(req.body || {});
+    res.json({ success: true, config: configNext });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+const handle_post_support_emails_id_draft = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const ticket = await prisma.inboundEmail.findUnique({
+      where: { id },
+      include: { order: { include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } } } },
+    });
+    if (!ticket) {
+      res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      return;
+    }
+    const draft = buildOrderGroundedReply({
+      customerName: ticket.fromName,
+      category: ticket.category,
+      order: ticket.order,
+    });
+    await prisma.inboundEmail.update({ where: { id }, data: { suggestedReply: draft } });
+    res.json({ success: true, draft });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -845,12 +925,15 @@ export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
   router.post('/support/inbound', handle_post_support_inbound);
+  router.get('/support/automation', handle_get_support_automation);
+  router.post('/support/automation', handle_post_support_automation);
   router.get('/support/gmail/status', handle_get_support_gmail_status);
   router.get('/support/gmail/oauth/url', handle_get_support_gmail_oauth_url);
   router.get('/support/gmail/oauth/callback', handle_get_support_gmail_oauth_callback);
   router.post('/support/gmail/disconnect', handle_post_support_gmail_disconnect);
   router.post('/support/gmail/sync', handle_post_support_gmail_sync);
   router.get('/support/emails/:id', handle_get_support_emails_id);
+  router.post('/support/emails/:id/draft', handle_post_support_emails_id_draft);
   router.post('/support/emails/:id/reply', handle_post_support_emails_id_reply);
   router.post('/support/emails/:id/learn', handle_post_support_emails_id_learn);
   router.get('/support/customer-history/:key', handle_get_support_customer_history_key);

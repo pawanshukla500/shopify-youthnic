@@ -1,6 +1,7 @@
 import prisma from '../../database/prisma';
 import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
 import logger from '../../utils/logger';
+import { classifyNeedsHuman, splitEmailQuotes } from '../support/support-shopify-filter';
 
 export async function recordOrderAction(orderId: number, eventType: string, actor: AccountTrailActor | undefined, detail: {
   note: string; status?: string; reference?: string; amount?: number; metadata?: Record<string, string | number | boolean | null>;
@@ -30,10 +31,31 @@ export async function getOrderActivity(orderId: number) {
     select: { id: true, shopifyCreatedAt: true, salesChannel: true, paymentReceivedAt: true, paymentReceivedUtr: true, paymentReceivedAmount: true, paymentReceivedSource: true },
   });
   if (!order) return null;
-  const [audit, emails, notices] = await Promise.all([
+  const [audit, emails, notices, inboundTickets] = await Promise.all([
     prisma.accountTrailEvent.findMany({ where: { orderId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 200 }),
     prisma.emailLog.findMany({ where: { orderId }, select: { id: true, subject: true, status: true, sentAt: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 50 }),
     prisma.notification.findMany({ where: { orderId }, select: { id: true, type: true, status: true, sentAt: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 50 }),
+    prisma.inboundEmail.findMany({
+      where: { orderId },
+      select: {
+        id: true,
+        fromEmail: true,
+        fromName: true,
+        subject: true,
+        bodyText: true,
+        category: true,
+        urgency: true,
+        sentiment: true,
+        status: true,
+        replyText: true,
+        repliedAt: true,
+        resolvedBy: true,
+        aiAnalysis: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    }),
   ]);
   // No raw receipts, authorization keys, payloads or evidence storage paths.
   const events = audit.map((event) => ({
@@ -45,8 +67,46 @@ export async function getOrderActivity(orderId: number) {
       : event.eventType === 'BANK_UTR_UPDATED' && typeof (event.metadata as any)?.utr === 'string' ? (event.metadata as any).utr
       : event.eventType === 'PICKUP_REQUESTED' ? ((event.metadata as any)?.pickupId || null) : event.externalReference,
   }));
+  const crmEvents = inboundTickets.flatMap((ticket) => {
+    const clean = splitEmailQuotes(ticket.bodyText).latest?.slice(0, 260) || null;
+    const human = classifyNeedsHuman(ticket);
+    const received = {
+      id: `ticket-in-${ticket.id}`,
+      type: 'SUPPORT_TICKET_RECEIVED',
+      title: ticket.subject,
+      at: ticket.createdAt,
+      actor: ticket.fromName || ticket.fromEmail,
+      actorEmail: ticket.fromEmail,
+      actorRole: human.needsHuman ? 'Needs human' : ticket.category.replace(/_/g, ' ').toLowerCase(),
+      source: 'SUPPORT_CRM',
+      status: ticket.status,
+      note: human.needsHuman && human.reason ? `${human.reason}${clean ? ` — “${clean}”` : ''}` : clean,
+      amount: null as number | null,
+      reference: `TICKET-${ticket.id}`,
+    };
+    const rows = [received];
+    if (ticket.repliedAt && ticket.replyText) {
+      const isAuto = /auto-reply/i.test(ticket.resolvedBy || '');
+      rows.push({
+        id: `ticket-out-${ticket.id}`,
+        type: isAuto ? 'SUPPORT_AUTO_REPLY' : 'SUPPORT_TICKET_REPLIED',
+        title: `Re: ${ticket.subject}`,
+        at: ticket.repliedAt,
+        actor: ticket.resolvedBy || 'Youthnic Care',
+        actorEmail: 'contact@youthnic.com',
+        actorRole: isAuto ? 'LLM Auto-Reply' : 'Support CRM',
+        source: 'SUPPORT_CRM',
+        status: ticket.status,
+        note: ticket.replyText.slice(0, 260),
+        amount: null as number | null,
+        reference: `TICKET-${ticket.id}`,
+      });
+    }
+    return rows;
+  });
   const merged = [
     ...events,
+    ...crmEvents,
     { id: 'order-created', type: 'ORDER_CREATED', title: 'Order placed', at: order.shopifyCreatedAt, actor: order.salesChannel || 'Shopify', actorEmail: null, actorRole: null, source: 'SHOPIFY', status: 'RECORDED', note: null, amount: null, reference: null },
     ...emails.map((email) => ({ id: `email-${email.id}`, type: 'CUSTOMER_EMAIL', title: email.subject, at: email.sentAt || email.createdAt, actor: 'Email integration', actorEmail: null, actorRole: null, source: 'EMAIL', status: email.status, note: null, amount: null, reference: null })),
     ...notices.map((notice) => ({ id: `message-${notice.id}`, type: 'CUSTOMER_MESSAGE', title: notice.type.replace(/_/g, ' ').toLowerCase(), at: notice.sentAt || notice.createdAt, actor: 'Messaging integration', actorEmail: null, actorRole: null, source: 'WHATSAPP', status: notice.status, note: null, amount: null, reference: null })),

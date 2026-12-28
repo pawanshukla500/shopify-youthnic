@@ -450,6 +450,60 @@ export function shouldAutoReplyTicket(params: {
   return false;
 }
 
+/**
+ * Single source of truth for tickets requiring human review (used by Support Desk CRM
+ * and the daily human-intervention pop-up).
+ */
+export function classifyNeedsHuman(
+  ticket: {
+    status?: string | null;
+    urgency?: string | null;
+    sentiment?: string | null;
+    category?: string | null;
+    orderId?: number | null;
+    aiAnalysis?: any;
+  },
+  minConfidence = DEFAULT_AUTOMATION_CONFIG.minConfidence
+): { needsHuman: boolean; reason: string | null } {
+  const st = String(ticket.status || 'OPEN').toUpperCase();
+  if (st === 'REPLIED' || st === 'RESOLVED' || st === 'CLOSED') {
+    return { needsHuman: false, reason: null };
+  }
+  const analysis = ticket.aiAnalysis || {};
+  if (analysis?.exchangeAlert?.isCritical || analysis?.exchangeAlert?.critical || analysis?.exchangeDispatchCritical) {
+    return { needsHuman: true, reason: 'Critical exchange replacement dispatch pending (-EX-FWD)' };
+  }
+  if (ticket.category === 'DAMAGED_ITEM') {
+    return { needsHuman: true, reason: 'Damaged or defective item claim needs manual approval' };
+  }
+  if (ticket.urgency === 'URGENT') {
+    return { needsHuman: true, reason: 'Urgent escalation flagged for operator review' };
+  }
+  if (ticket.sentiment === 'FRUSTRATED') {
+    return { needsHuman: true, reason: 'Frustrated customer tone — reply with human care' };
+  }
+  if (!ticket.orderId) {
+    return { needsHuman: true, reason: 'Unmatched Shopify order — link order before replying' };
+  }
+  if (ticket.category === 'CANCELLATION') {
+    return { needsHuman: true, reason: 'Cancellation request requires fulfillment check' };
+  }
+  if (ticket.category === 'EXCHANGE_REQUEST') {
+    return { needsHuman: true, reason: 'Exchange request needs size/stock verification' };
+  }
+  if (ticket.category === 'RETURN_REQUEST') {
+    return { needsHuman: true, reason: 'Return request needs pickup/COD refund check' };
+  }
+  if (ticket.urgency === 'HIGH') {
+    return { needsHuman: true, reason: 'High-priority ticket awaiting manual confirmation' };
+  }
+  const conf = typeof analysis?.confidence === 'number' ? analysis.confidence : null;
+  if (conf !== null && conf < minConfidence) {
+    return { needsHuman: true, reason: `Low LLM confidence (${Math.round(conf * 100)}% < ${Math.round(minConfidence * 100)}%)` };
+  }
+  return { needsHuman: false, reason: null };
+}
+
 export async function getAutomationConfig(): Promise<SupportAutomationConfig> {
   const row = await prisma.setting.findUnique({ where: { key: SUPPORT_AUTOMATION_KEY } });
   if (!row?.value) return { ...DEFAULT_AUTOMATION_CONFIG };

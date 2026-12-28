@@ -31,7 +31,7 @@ import type { SupportAutomationConfig } from '../shared/types'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import './SupportDesk.css'
 
-type FilterTab = 'ALL' | 'URGENT' | 'RETURNS' | 'REFUNDS' | 'DELAYS' | 'RESOLVED'
+type FilterTab = 'ALL' | 'HUMAN' | 'URGENT' | 'RETURNS' | 'REFUNDS' | 'DELAYS' | 'RESOLVED'
 type DeskSection = 'INBOX' | 'AUTOMATION' | 'GMAIL' | 'KNOWLEDGE'
 
 const DEFAULT_AUTOMATION: SupportAutomationConfig = {
@@ -80,10 +80,27 @@ export function SupportDesk() {
   const [deskSection, setDeskSection] = useState<DeskSection>(initialSection)
   const [gmailHint, setGmailHint] = useState('contact@youthnic.com')
   const [isConnectingGmail, setIsConnectingGmail] = useState(false)
-  const [activeTab, setActiveTab] = useState<FilterTab>('ALL')
+  const ticketParam = searchParams.get('ticket')
+  const filterParam = searchParams.get('filter')
+  const [activeTab, setActiveTab] = useState<FilterTab>(filterParam === 'HUMAN' ? 'HUMAN' : 'ALL')
   const [searchQuery, setSearchQuery] = useState(searchParams.get('search') || '')
   const debouncedSearch = useDebouncedValue(searchQuery, 400)
-  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null)
+  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(() => {
+    const n = Number(ticketParam)
+    return Number.isFinite(n) && n > 0 ? n : null
+  })
+
+  useEffect(() => {
+    const nextTicket = Number(searchParams.get('ticket'))
+    if (Number.isFinite(nextTicket) && nextTicket > 0) {
+      setDeskSection('INBOX')
+      setSelectedTicketId(nextTicket)
+    }
+    if (searchParams.get('filter') === 'HUMAN') {
+      setDeskSection('INBOX')
+      setActiveTab('HUMAN')
+    }
+  }, [searchParams])
 
   // Reply composer
   const [replyText, setReplyText] = useState('')
@@ -302,7 +319,8 @@ export function SupportDesk() {
     queryFn: getMetaAgentConfig,
   })
 
-  const tickets = emailsQuery.data?.emails || []
+  const rawTickets = emailsQuery.data?.emails || []
+  const tickets = activeTab === 'HUMAN' ? rawTickets.filter((t) => t.needsHuman) : rawTickets
   const activeTicket =
     selectedEmailQuery.data?.email ||
     (tickets.length > 0 && selectedTicketId === null
@@ -338,6 +356,8 @@ export function SupportDesk() {
       toast.toast('success', `Reply sent from Youthnic <${senderEmail}> to ${data.ticket.fromEmail}.`)
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
+      queryClient.invalidateQueries({ queryKey: ['support-needs-attention'] })
+      queryClient.invalidateQueries({ queryKey: ['order-activity'] })
       queryClient.invalidateQueries({ queryKey: ['customer-history'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-patterns'] })
       queryClient.invalidateQueries({ queryKey: ['orders'] })
@@ -521,23 +541,23 @@ export function SupportDesk() {
           <div className="support-kpi-sub">Awaiting team reply</div>
         </div>
         <div className="support-kpi">
-          <div className="support-kpi-label">Urgent claims</div>
-          <div className="support-kpi-value" style={{ color: (emailsQuery.data?.urgentCount ?? 0) > 0 ? 'var(--tone-danger-fg)' : 'var(--ink)' }}>
-            {emailsQuery.data?.urgentCount ?? 0}
+          <div className="support-kpi-label">Needs human review</div>
+          <div className="support-kpi-value" style={{ color: (emailsQuery.data?.humanQueueCount ?? emailsQuery.data?.urgentCount ?? 0) > 0 ? 'var(--tone-danger-fg)' : 'var(--ink)' }}>
+            {emailsQuery.data?.humanQueueCount ?? emailsQuery.data?.urgentCount ?? 0}
           </div>
-          <div className="support-kpi-sub">Damage, defect, or escalation</div>
+          <div className="support-kpi-sub">Highlighted in daily pop-up</div>
         </div>
         <div className="support-kpi">
-          <div className="support-kpi-label">Returns &amp; exchanges</div>
-          <div className="support-kpi-value">{emailsQuery.data?.returnCount ?? 0}</div>
-          <div className="support-kpi-sub">Reverse pickup or size swap</div>
+          <div className="support-kpi-label">LLM auto-handled</div>
+          <div className="support-kpi-value" style={{ color: 'var(--tone-success-fg)' }}>
+            {emailsQuery.data?.llmHandledCount ?? 0}
+          </div>
+          <div className="support-kpi-sub">Resolved without manual reply</div>
         </div>
         <div className="support-kpi">
-          <div className="support-kpi-label">Non-Shopify filtered</div>
-          <div className="support-kpi-value">{lastSummary?.filteredNonShopify ?? 0}</div>
-          <div className="support-kpi-sub">
-            {lastSummary ? `Last scan: ${lastSummary.scanned} read` : 'Newsletters & vendor mail skipped'}
-          </div>
+          <div className="support-kpi-label">Resolved / replied</div>
+          <div className="support-kpi-value">{emailsQuery.data?.resolvedCount ?? 0}</div>
+          <div className="support-kpi-sub">Mapped to Order Trail CRM</div>
         </div>
       </div>
 
@@ -988,6 +1008,14 @@ export function SupportDesk() {
               </button>
               <button
                 type="button"
+                className={`tab-trigger-21st ${activeTab === 'HUMAN' ? 'active' : ''}`}
+                style={{ color: activeTab === 'HUMAN' ? 'var(--tone-danger-fg)' : undefined }}
+                onClick={() => setActiveTab('HUMAN')}
+              >
+                Needs human <span className="tab-badge">{emailsQuery.data?.humanQueueCount ?? 0}</span>
+              </button>
+              <button
+                type="button"
                 className={`tab-trigger-21st ${activeTab === 'URGENT' ? 'active' : ''}`}
                 style={{ color: activeTab === 'URGENT' ? 'var(--tone-danger-fg)' : undefined }}
                 onClick={() => setActiveTab('URGENT')}
@@ -1024,7 +1052,7 @@ export function SupportDesk() {
                 <Icon name="search" size={14} />
                 <input
                   aria-label="Search support tickets by customer, email, or order"
-                  placeholder="Search customer, email, or order #…"
+                  placeholder="Search customer, order #…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -1126,8 +1154,12 @@ export function SupportDesk() {
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', fontSize: '12px', color: 'var(--muted)' }}>
                         <span>{ticket.fromName || ticket.fromEmail}</span>
-                        <span style={{ fontWeight: 600, color: ticket.status === 'RESOLVED' ? 'var(--tone-success-fg)' : ticket.status === 'REPLIED' ? 'var(--tone-info-fg)' : 'var(--tone-warning-fg)' }}>
-                          {ticket.status === 'RESOLVED' ? 'Resolved' : ticket.status === 'REPLIED' ? 'Replied' : 'Open'}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          {ticket.llmHandled && <span className="tone-chip tone-chip--info" style={{ fontSize: '10.5px', padding: '1px 6px' }}>LLM</span>}
+                          {ticket.needsHuman && <span className="tone-chip tone-chip--danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>Review</span>}
+                          <span style={{ fontWeight: 600, color: ticket.status === 'RESOLVED' ? 'var(--tone-success-fg)' : ticket.status === 'REPLIED' ? 'var(--tone-info-fg)' : 'var(--tone-warning-fg)' }}>
+                            {ticket.status === 'RESOLVED' ? 'Resolved' : ticket.status === 'REPLIED' ? 'Replied' : 'Open'}
+                          </span>
                         </span>
                       </div>
                     </button>
@@ -1147,13 +1179,23 @@ export function SupportDesk() {
                         <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--ink)' }}>
                           Ticket #{activeTicket.id} · {activeTicket.fromName || activeTicket.fromEmail}
                         </h3>
-                        {activeTicket.urgency === 'URGENT' && (
-                          <span className="tone-chip tone-chip--danger">Action required</span>
+                        {(activeTicket.needsHuman || activeTicket.urgency === 'URGENT') && (
+                          <span className="tone-chip tone-chip--danger">
+                            {activeTicket.needsHumanReason ? 'Human review needed' : 'Action required'}
+                          </span>
+                        )}
+                        {activeTicket.llmHandled && (
+                          <span className="tone-chip tone-chip--info">LLM Auto-Replied</span>
                         )}
                         {activeMatchLabel && (
                           <span className="tone-chip">Matched by {activeMatchLabel}</span>
                         )}
                       </div>
+                      {activeTicket.needsHuman && activeTicket.needsHumanReason && (
+                        <div style={{ fontSize: '12px', color: 'var(--tone-danger-fg)', marginTop: '4px', fontWeight: 500 }}>
+                          Escalation reason: {activeTicket.needsHumanReason}
+                        </div>
+                      )}
                       <div style={{ fontSize: '12.5px', color: 'var(--muted)', marginTop: '3px' }}>
                         From <strong style={{ color: 'var(--ink-secondary)' }}>{activeTicket.fromEmail}</strong> · {formatDate(activeTicket.createdAt)}
                         {isThreaded && ' · Gmail thread linked'}

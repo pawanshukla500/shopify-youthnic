@@ -3,11 +3,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { apiError, auditGmailSettlements, downloadAccountsReport, downloadAccountsTemplate, getAccountsOverview, getGmailSettlementStatus, getReturnScanStatus, getVelocityRemittanceStatus, importAccountsFile, sendCodRefundDigest, summarizeGmailSyncResult, syncGmailSettlements, syncReturnScans, syncVelocityRemittance, updateRemittanceUtr, type AccountsImportKind, type AccountsImportRecord, type GmailSettlementAuditReport } from '../shared/api'
 import { Button, CopyableBadge, ErrorBox, FormField, Icon, LoadingState, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
-import { formatDate, formatMoney } from '../shared/lib'
-import { BrandLogoWell } from '../components/BrandLogo'
+import { formatDate, formatMoney, carrierTrackingUrl } from '../shared/lib'
+import { BrandLogo, BrandLogoWell } from '../components/BrandLogo'
 import './Remittances.css'
 
-const providers = ['Delhivery', 'Velocity', 'GoKwik', 'PhonePe', 'Other providers', 'All history']
+const PROVIDER_TABS: Array<{ key: string; brand?: 'delhivery' | 'velocity' | 'gokwik' | 'phonepe' | 'easebuzz'; icon?: 'clock' | 'creditCard' }> = [
+  { key: 'Delhivery', brand: 'delhivery' },
+  { key: 'Velocity', brand: 'velocity' },
+  { key: 'GoKwik', brand: 'gokwik' },
+  { key: 'PhonePe', brand: 'phonepe' },
+  { key: 'Other providers', brand: 'easebuzz' },
+  { key: 'All history', icon: 'clock' },
+]
 const options: Array<{ kind: AccountsImportKind; label: string; template: Parameters<typeof downloadAccountsTemplate>[0] }> = [
   { kind: 'DELHIVERY_REMITTANCE', label: 'Delhivery COD remittance', template: 'delhivery-remittance' },
   { kind: 'VELOCITY_REMITTANCE', label: 'Velocity COD remittance', template: 'carrier-remittance' },
@@ -123,6 +130,29 @@ export function Remittances() {
     const text = [r.fileName, r.uploadedBy, summary.remittanceNumber, ...extractedFiles.flatMap((f) => [f.fileName, f.sheetName]), ...rows.flatMap((row) => [row.shopifyOrderName, row.waybillNumber, row.utr])].join(' ').toLowerCase()
     return (provider === 'All history' || provider === source) && (!search || text.includes(search.toLowerCase())) && (filter === 'All statuses' || filter === state)
   }), [query.data, provider, search, filter])
+  const deliveredUnremittedAll = query.data?.deliveredUnremitted || []
+  const pendingByProvider = useMemo(() => {
+    const counts: Record<string, number> = { 'All history': deliveredUnremittedAll.length }
+    for (const row of deliveredUnremittedAll) {
+      counts[row.provider] = (counts[row.provider] || 0) + 1
+    }
+    return counts
+  }, [deliveredUnremittedAll])
+  const deliveredUnremitted = useMemo(
+    () =>
+      deliveredUnremittedAll.filter((r) => {
+        const matchProvider = provider === 'All history' || r.provider === provider
+        const q = search.trim().toLowerCase()
+        const matchSearch =
+          !q ||
+          [r.shopifyOrderName, r.customerName, r.waybillNumber, r.courier].join(' ').toLowerCase().includes(q)
+        return matchProvider && matchSearch
+      }),
+    [deliveredUnremittedAll, provider, search]
+  )
+  const unremittedTotal = deliveredUnremitted.reduce((sum, r) => sum + (r.amount || 0), 0)
+  const unremittedOverdue = deliveredUnremitted.filter((r) => r.daysPending >= 7).length
+
   const metric = (name: string) => query.data?.summary?.find((r) => r.label === name)?.value ?? '—'
   return <div className="remittance-workspace">
     <header className="remittance-header"><div>
@@ -161,7 +191,44 @@ export function Remittances() {
       {kind !== 'DELHIVERY_CHARGES' && <><FormField label="Bank UTR (optional)"><input value={utr} onChange={(e) => setUtr(e.target.value)} maxLength={160} /></FormField><FormField label="Settlement reference (optional)"><input value={ref} onChange={(e) => setRef(e.target.value)} maxLength={160} /></FormField></>}</div>
       <p className="remittance-explainer">ZIP, XLSX or CSV, up to 7 MB. A typed UTR applies only to a single settlement; mixed files need row-wise UTRs. Duplicate payment guards remain active.</p><Button className="button-primary" loading={upload.isPending} disabled={!file} onClick={() => upload.mutate(false)}>Upload & reconcile</Button>
       {duplicate && <div className="remittance-warning"><p>This report already exists. Add missing UTRs in history rather than crediting the same rows again.</p><Button className="button-secondary" disabled={upload.isPending} onClick={() => { if (window.confirm('Reprocess this report? Existing payment duplicate guards still apply.')) upload.mutate(true) }}>Reprocess matching data</Button></div>}{outcome && <p role="status">{outcome}</p>}</Panel>}
-    <nav className="remittance-provider-nav" aria-label="Settlement providers">{providers.map((name) => <button type="button" key={name} aria-pressed={provider === name} onClick={() => { setProvider(name); setFilter('All statuses'); setExpanded(null) }}>{name}</button>)}</nav>
+    <nav className="remittance-provider-nav" aria-label="Settlement providers">
+      {PROVIDER_TABS.map((tab) => {
+        const pendingCount = pendingByProvider[tab.key] || 0
+        return (
+          <button
+            type="button"
+            key={tab.key}
+            className="remittance-logo-btn"
+            aria-pressed={provider === tab.key}
+            onClick={() => {
+              setProvider(tab.key)
+              setFilter('All statuses')
+              setExpanded(null)
+            }}
+          >
+            <span className="remittance-logo-tile" aria-hidden="true">
+              {tab.brand ? (
+                <BrandLogo
+                  brand={tab.brand}
+                  variant="icon"
+                  preferCdn={false}
+                  surface="light"
+                  style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                />
+              ) : (
+                <Icon name={tab.icon || 'clock'} size={13} />
+              )}
+            </span>
+            <span>{tab.key}</span>
+            {pendingCount > 0 && (
+              <span className="remittance-tab-count" title={`${pendingCount} delivered order(s) not yet remitted`}>
+                {pendingCount}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </nav>
     {provider === 'GoKwik' && (
       <div style={{ display: 'grid', gap: '10px', marginBottom: '14px' }}>
         <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderRadius: '10px', gap: '14px', flexWrap: 'wrap' }}>
@@ -288,6 +355,93 @@ export function Remittances() {
         </div>
       </>
     )}
+    <Panel>
+      <PanelHeading
+        title={`Delivered · Payment not remitted (${deliveredUnremitted.length})`}
+        action={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {unremittedOverdue > 0 && (
+              <span className="remittance-state needs-review">{unremittedOverdue} overdue (7d+)</span>
+            )}
+            <strong style={{ fontSize: '13.5px', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)' }}>
+              {formatMoney(unremittedTotal)} pending
+            </strong>
+          </div>
+        }
+      />
+      <p className="remittance-explainer" style={{ marginTop: '-6px', marginBottom: '12px' }}>
+        Orders confirmed delivered where no bank UTR or COD remittance has been recorded yet
+        {provider !== 'All history' ? ` for ${provider}` : ' across all providers'}.
+      </p>
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Order &amp; customer</th>
+              <th>Delivered</th>
+              <th>Courier / AWB</th>
+              <th>Mode</th>
+              <th style={{ textAlign: 'right' }}>Amount</th>
+              <th>Remittance status</th>
+              <th style={{ textAlign: 'right' }}>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {deliveredUnremitted.map((row) => (
+              <tr key={row.orderId}>
+                <td>
+                  <Link to={`/orders/${row.orderId}`} className="remittance-expand">
+                    {row.shopifyOrderName}
+                  </Link>
+                  <small>{row.customerName}</small>
+                </td>
+                <td>
+                  <span>{row.deliveredAt ? formatDate(row.deliveredAt) : 'Delivered'}</span>
+                  <small style={{ color: row.daysPending >= 7 ? 'var(--tone-danger-fg)' : 'var(--muted)' }}>
+                    {row.daysPending}d awaiting payout
+                  </small>
+                </td>
+                <td>
+                  <span>{row.courier}</span>
+                  {row.waybillNumber ? (
+                    <small>
+                      <a href={carrierTrackingUrl(row.courier, row.waybillNumber)} target="_blank" rel="noreferrer">
+                        {row.waybillNumber} ↗
+                      </a>
+                    </small>
+                  ) : (
+                    <small>AWB unavailable</small>
+                  )}
+                </td>
+                <td>{row.paymentMode}</td>
+                <td style={{ textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--ink)' }}>
+                  {formatMoney(row.amount)}
+                </td>
+                <td>
+                  <span className="remittance-state needs-review">
+                    Delivered · Not remitted
+                  </span>
+                  {row.hasOpenReturn && <small style={{ color: 'var(--tone-danger-fg)' }}>Open return active</small>}
+                </td>
+                <td style={{ textAlign: 'right' }}>
+                  <Link to={`/orders/${row.orderId}`} className="button button-secondary button-small">
+                    Inspect →
+                  </Link>
+                </td>
+              </tr>
+            ))}
+            {!deliveredUnremitted.length && (
+              <tr>
+                <td colSpan={7} className="table-empty">
+                  All delivered orders {provider !== 'All history' ? `under ${provider} ` : ''}have a recorded remittance or fall outside this date window.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+    <div style={{ height: '14px' }} />
     <Panel><PanelHeading title="Report history & bank evidence" action={<Button className="button-secondary" loading={query.isFetching} onClick={refresh}>Refresh</Button>} />
       <div className="remittance-filters"><FormField label="Find a settlement or order"><input type="search" placeholder="File, order, AWB, UTR or uploader" value={search} onChange={(e) => setSearch(e.target.value)} /></FormField><FormField label="Evidence status"><select value={filter} onChange={(e) => setFilter(e.target.value)}>{['All statuses', 'UTR recorded', 'UTR missing', 'Reconciled', 'Needs matching'].map((s) => <option key={s}>{s}</option>)}</select></FormField></div>
       {editing && <div className="remittance-correction"><FormField label="Correct bank UTR"><input value={editing.utr} maxLength={160} onChange={(e) => setEditing({ ...editing, utr: e.target.value })} /></FormField><Button className="button-primary" loading={correction.isPending} onClick={() => correction.mutate()}>Save UTR</Button><Button className="button-secondary" disabled={correction.isPending} onClick={() => setEditing(null)}>Cancel</Button><p>{editing.orderId ? `Order ${editing.orderId}` : `Import ${editing.importId}`}: changes only the UTR, never the existing payment amount/date.</p></div>}

@@ -28,6 +28,7 @@ import {
   useToast,
 } from '../components/UI'
 import { BrandLogo } from '../components/BrandLogo'
+import { DonutChartCard, SalesTrendChart, TopStatesBarCard } from '../components/SaleorOverviewCharts'
 import type { DashboardStats, Order } from '../shared/types'
 import './Dashboard.css'
 
@@ -41,6 +42,14 @@ const PERIOD_OPTIONS: Array<{ key: PeriodFilter; label: string; summaryText: str
   { key: '7days', label: '7 days', summaryText: 'in the last 7 days' },
   { key: 'month', label: 'Month', summaryText: 'this month' },
 ]
+
+function compactInrShort(value: number): string {
+  const abs = Math.abs(value)
+  if (abs >= 10_000_000) return `₹${(value / 10_000_000).toFixed(2)}Cr`
+  if (abs >= 100_000) return `₹${(value / 100_000).toFixed(2)}L`
+  if (abs >= 1_000) return `₹${(value / 1_000).toFixed(1)}k`
+  return `₹${Math.round(value).toLocaleString('en-IN')}`
+}
 
 function formatGatewayName(gateway: string | null | undefined): string {
   const key = (gateway || '').trim().toUpperCase()
@@ -342,7 +351,7 @@ export function Dashboard() {
   const velocitySharePct = carrierSum > 0 ? (velocityTotal / carrierSum) * 100 : 0
   const delhiveryDelRate = delhiveryTotal > 0 ? ((stats?.carriers?.delhivery.delivered ?? 0) / delhiveryTotal) * 100 : 0
   const velocityDelRate = velocityTotal > 0 ? ((stats?.carriers?.velocity.delivered ?? 0) / velocityTotal) * 100 : 0
-  const maxStateOrders = Math.max(1, ...topStates.map((s) => s.orders))
+  const dailyTrend = stats?.dailyTrend ?? []
 
   const queueModalMeta: Record<
     Exclude<QueueModalKind, null>,
@@ -591,7 +600,7 @@ export function Dashboard() {
         </button>
       </section>
 
-      {/* ─── 3. Asymmetric KPI Bento Strip ──────────────────────── */}
+      {/* ─── 3. Crisp 4-Card KPI Strip (Zero Truncation) ────────── */}
       <section className="dash-metrics-bar" aria-label="Key business metrics">
         <button type="button" className="dash-metric-cell is-primary" onClick={() => navigate('/orders')}>
           <div className="dash-metric-head">
@@ -604,20 +613,24 @@ export function Dashboard() {
             title={`Prepaid revenue ${prepaidRevPct.toFixed(1)}% · COD revenue ${codRevPct.toFixed(1)}%`}
             aria-hidden="true"
           >
-            <span className="dash-mini-seg blue" style={{ width: `${prepaidRevPct}%` }} />
+            <span className="dash-mini-seg indigo" style={{ width: `${prepaidRevPct}%` }} />
             <span className="dash-mini-seg amber" style={{ width: `${codRevPct}%` }} />
           </div>
           <span className="dash-metric-sub">
-            AOV <strong>{formatMoney(kpis?.averageOrderValue ?? 0, 'INR')}</strong>
+            AOV <strong>{formatMoney(kpis?.averageOrderValue ?? 0, 'INR')}</strong> · Freight {compactInrShort(freightTotal)} ({freightSharePct.toFixed(1)}%)
           </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders')}>
           <div className="dash-metric-head">
-            <span>Orders</span>
+            <span>Total orders</span>
             <Icon name="box" size={14} />
           </div>
           <span className="dash-metric-value">{fmtCount(totalOrders)}</span>
+          <div className="dash-mini-split" aria-hidden="true">
+            <span className="dash-mini-seg indigo" style={{ width: `${prepaidMixPct}%` }} />
+            <span className="dash-mini-seg amber" style={{ width: `${codMixPct}%` }} />
+          </div>
           <span className="dash-metric-sub">
             <strong>{prepaidMixPct}%</strong> Prepaid · <strong>{codMixPct}%</strong> COD
           </span>
@@ -636,33 +649,16 @@ export function Dashboard() {
             />
           </div>
           <span className="dash-metric-sub">
-            <strong>{fmtCount(funnel?.warehouse.dispatched ?? 0)}</strong> labelled{delayedCount > 0 ? ` · ${fmtCount(delayedCount)} SLA` : ''}
-          </span>
-        </button>
-
-        <button type="button" className="dash-metric-cell" onClick={() => setRateModalOpen(true)}>
-          <div className="dash-metric-head">
-            <span>Est. freight</span>
-            <Icon name="creditCard" size={14} />
-          </div>
-          <span className="dash-metric-value">{formatMoney(freightTotal, 'INR')}</span>
-          <div className="dash-mini-track" aria-hidden="true">
-            <span
-              className="dash-mini-fill blue"
-              style={{ width: `${Math.min(100, freightSharePct)}%` }}
-            />
-          </div>
-          <span className="dash-metric-sub">
-            <strong>{freightSharePct.toFixed(1)}%</strong> of revenue
+            <strong>{fmtCount(funnel?.warehouse.dispatched ?? 0)}</strong> labelled{delayedCount > 0 ? ` · ${fmtCount(delayedCount)} SLA overdue` : ' · on track'}
           </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders?tab=delivered')}>
           <div className="dash-metric-head">
-            <span>Delivered</span>
+            <span>Delivered & returns</span>
             <Icon name="check" size={14} />
           </div>
-          <span className="dash-metric-value">{fmtCount(deliveredCount)}</span>
+          <span className="dash-metric-value">{deliveryRatePct.toFixed(1)}%</span>
           <div className="dash-mini-track" aria-hidden="true">
             <span
               className="dash-mini-fill green"
@@ -670,27 +666,115 @@ export function Dashboard() {
             />
           </div>
           <span className="dash-metric-sub">
-            <strong>{deliveryRatePct.toFixed(1)}%</strong> completion
-          </span>
-        </button>
-
-        <button type="button" className="dash-metric-cell" onClick={() => navigate('/returns')}>
-          <div className="dash-metric-head">
-            <span>Returns & RTO</span>
-            <Icon name="return" size={14} />
-          </div>
-          <span className="dash-metric-value">{fmtCount(kpis?.totalReturnsCount ?? 0)}</span>
-          <div className="dash-mini-track" aria-hidden="true">
-            <span
-              className="dash-mini-fill red"
-              style={{ width: `${Math.min(100, returnRatePct)}%` }}
-            />
-          </div>
-          <span className="dash-metric-sub">
-            <strong>{returnRatePct.toFixed(1)}%</strong> return rate
+            <strong>{fmtCount(deliveredCount)}</strong> delivered · {fmtCount(kpis?.totalReturnsCount ?? 0)} returns ({returnRatePct.toFixed(1)}%)
           </span>
         </button>
       </section>
+
+      {/* ─── 3b. Interactive Overview Charts (Trend + Pie/Donuts) ─ */}
+      <div className="dash-analytics-primary">
+        <SalesTrendChart
+          data={dailyTrend}
+          periodLabel={periodMeta.summaryText}
+          bucketUnit={period === 'today' || period === 'yesterday' ? '2h' : 'day'}
+        />
+
+        <DonutChartCard
+          title="Payment mix"
+          subtitle="Gross order value by checkout method"
+          centerValue={compactInrShort(totalRev)}
+          centerLabel="Gross revenue"
+          action={<Link to="/remittance" className="dash-link-btn">Remittances →</Link>}
+          slices={[
+            {
+              key: 'cod',
+              label: 'Delhivery COD',
+              sublabel: `${fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders`,
+              value: codAmt,
+              displayValue: compactInrShort(codAmt),
+              color: 'var(--chart-amber)',
+              to: '/orders?gateway=cod',
+            },
+            {
+              key: 'gokwik',
+              label: 'GoKwik Prepaid',
+              sublabel: `${fmtCount(recon?.gokwikPrepaid.orderCount ?? 0)} orders`,
+              value: gokwikAmt,
+              displayValue: compactInrShort(gokwikAmt),
+              color: 'var(--chart-indigo)',
+              to: '/orders?gateway=gokwik',
+            },
+            {
+              key: 'direct',
+              label: 'PhonePe & Direct',
+              sublabel: `${fmtCount(directOrderCount)} orders`,
+              value: directAmt,
+              displayValue: compactInrShort(directAmt),
+              color: 'var(--chart-emerald)',
+              to: '/orders?gateway=phonepe',
+            },
+          ]}
+          footer={
+            <>
+              <span>COD pending remittance</span>
+              <strong>{formatMoney(recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}</strong>
+            </>
+          }
+        />
+      </div>
+
+      <div className="dash-analytics-secondary">
+        <DonutChartCard
+          title="Order lifecycle"
+          subtitle="Active & completed orders by stage"
+          centerValue={fmtCount(pipelineTotal)}
+          centerLabel="Orders"
+          slices={[
+            { key: 'delivered', label: 'Delivered', value: stage4Total, displayValue: fmtCount(stage4Total), color: 'var(--chart-emerald)', to: '/orders?tab=delivered' },
+            { key: 'intake', label: 'Intake', value: stage1Total, displayValue: fmtCount(stage1Total), color: 'var(--chart-slate)', to: '/orders?tab=new' },
+            { key: 'manifest', label: 'Manifest', value: stage2Total, displayValue: fmtCount(stage2Total), color: 'var(--chart-amber)', to: '/orders?tab=dispatch' },
+            { key: 'transit', label: 'In transit', value: stage3ExclFailed, displayValue: fmtCount(stage3ExclFailed), color: 'var(--chart-indigo)', to: '/orders?tab=transit' },
+            { key: 'exceptions', label: 'NDR & Returns', value: stage5Total, displayValue: fmtCount(stage5Total), color: 'var(--chart-crimson)', to: '/orders?filter=NDR' },
+          ]}
+        />
+
+        <DonutChartCard
+          title="Courier split"
+          subtitle="Dispatched shipments by carrier"
+          centerValue={fmtCount(carrierSum)}
+          centerLabel="Shipments"
+          action={<Link to="/settings" className="dash-link-btn">Routing →</Link>}
+          slices={[
+            {
+              key: 'delhivery',
+              label: 'Delhivery Express',
+              sublabel: `${delhiveryDelRate.toFixed(1)}% delivered`,
+              value: delhiveryTotal,
+              displayValue: fmtCount(delhiveryTotal),
+              color: 'var(--chart-crimson)',
+            },
+            {
+              key: 'velocity',
+              label: 'Velocity Shipping',
+              sublabel: `${velocityDelRate.toFixed(1)}% delivered`,
+              value: velocityTotal,
+              displayValue: fmtCount(velocityTotal),
+              color: 'var(--chart-indigo)',
+            },
+          ]}
+          footer={
+            <>
+              <span>Primary priority</span>
+              <strong>{(stats?.carriers?.activePriority || stats?.carriers?.priority) === 'VELOCITY_FIRST' ? 'Velocity First' : 'Delhivery First'}</strong>
+            </>
+          }
+        />
+
+        <TopStatesBarCard
+          items={topStates}
+          originLabel={`From ${stats?.delhiveryStatus?.originCity || 'Surat'}, ${stats?.delhiveryStatus?.originState || 'Gujarat'} (${stats?.delhiveryStatus?.originPincode || '395002'})`}
+        />
+      </div>
 
       {/* ─── 4. Fulfillment Pipeline with Volume Proportion Bar ─── */}
       <section className="dash-card" aria-label="Fulfillment pipeline">
@@ -1132,46 +1216,7 @@ export function Dashboard() {
         </section>
       </div>
 
-      {/* ─── 6. Top Destinations Ranked Leaderboard ─────────────── */}
-      <section className="dash-card" aria-label="Top shipping destinations">
-        <div className="dash-card-head">
-          <div>
-            <h2 className="dash-card-title">Top shipping destinations</h2>
-            <p className="dash-card-subtitle">
-              Origin hub: {stats?.delhiveryStatus?.originCity || 'Surat'}, {stats?.delhiveryStatus?.originState || 'Gujarat'} ({stats?.delhiveryStatus?.originPincode || '395002'}) · Bars scaled relative to top state volume
-            </p>
-          </div>
-        </div>
-
-        {topStates.length > 0 ? (
-          <div className="dash-states-grid">
-            {topStates.map((item, idx) => (
-              <div className="dash-state-row" key={item.state}>
-                <div className="dash-state-top">
-                  <span className="dash-state-name">
-                    <span className="dash-state-rank">#{idx + 1}</span>
-                    <Icon name="pin" size={12} />
-                    <span>{item.state}</span>
-                  </span>
-                  <span className="dash-state-val">
-                    {fmtCount(item.orders)} · <strong>{formatMoney(item.revenue, 'INR')}</strong>
-                  </span>
-                </div>
-                <div className="dash-state-track">
-                  <div
-                    className="dash-state-fill"
-                    style={{ width: `${Math.round((item.orders / maxStateOrders) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <EmptyState title="No destination data for this period" description="Try switching to 7 Days or All Time." />
-        )}
-      </section>
-
-      {/* ─── 7. Recent Orders Table ─────────────────────────────── */}
+      {/* ─── 6. Recent Orders Table ─────────────────────────────── */}
       <section className="dash-card" aria-label="Recent orders">
         <div className="dash-card-head">
           <div>

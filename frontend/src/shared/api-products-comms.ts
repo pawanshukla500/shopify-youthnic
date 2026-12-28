@@ -389,9 +389,17 @@ export async function getSupportEmails(params?: {
   urgentCount: number
   openCount: number
   returnCount: number
+  resolvedCount?: number
+  llmHandledCount?: number
+  humanQueueCount?: number
   emails: import('./types').InboundEmail[]
 }> {
   const response = await api.get('/api/support/emails', { params })
+  return response.data
+}
+
+export async function getSupportNeedsAttention(): Promise<import('./types').SupportNeedsAttentionResponse> {
+  const response = await api.get('/api/support/needs-attention')
   return response.data
 }
 

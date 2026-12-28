@@ -15,6 +15,7 @@ import firebaseService from '../modules/firebase/firebase.service';
 import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
 import {
   buildOrderGroundedReply,
+  classifyNeedsHuman,
   detectExchangeDispatchIssue,
   extractLearningKeywords,
   findCodReturnNeedingDetails,
@@ -146,7 +147,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       ];
     }
 
-    const [total, emails, urgentCount, openCount, returnCount] = await Promise.all([
+    const [total, emails, urgentCount, openCount, returnCount, resolvedCount, llmHandledCount, automationConfig] = await Promise.all([
       prisma.inboundEmail.count({ where }),
       prisma.inboundEmail.findMany({
         where,
@@ -220,6 +221,9 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       prisma.inboundEmail.count({ where: { urgency: 'URGENT', status: 'OPEN' } }),
       prisma.inboundEmail.count({ where: { status: 'OPEN' } }),
       prisma.inboundEmail.count({ where: { category: 'RETURN_REQUEST', status: 'OPEN' } }),
+      prisma.inboundEmail.count({ where: { status: { in: ['REPLIED', 'RESOLVED', 'CLOSED'] } } }),
+      prisma.inboundEmail.count({ where: { resolvedBy: { contains: 'Auto-Reply' } } }),
+      getAutomationConfig(),
     ]);
 
     const enriched = emails.map((t: any) => {
@@ -227,14 +231,20 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       const isCod = /cod|cash/i.test(String(t.order?.paymentMethod || ''));
       const codPortalLink = isCod && codRet ? orderPortalLink(t.order.id) : null;
       const q = splitEmailQuotes(t.bodyText);
+      const humanCheck = classifyNeedsHuman(t, automationConfig.minConfidence);
       return {
         ...t,
         codPortalLink,
         cleanLatestText: q.latest,
         hasQuotedHistory: Boolean(q.quoted),
         lastYouthnicNote: (t.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote || null,
+        needsHuman: humanCheck.needsHuman,
+        needsHumanReason: humanCheck.reason,
+        llmHandled: /auto-reply/i.test(String(t.resolvedBy || '')),
       };
     });
+
+    const humanQueueCount = enriched.filter((t: any) => t.needsHuman).length;
 
     res.json({
       success: true,
@@ -242,10 +252,77 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       urgentCount,
       openCount,
       returnCount,
+      resolvedCount,
+      llmHandledCount,
+      humanQueueCount,
       emails: enriched,
     });
   } catch (error: any) {
     logger.error('Failed to list support emails', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// GET /api/support/needs-attention — Daily human-intervention queue for the CRM pop-up
+const handle_get_support_needs_attention = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const istDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+    const [automationConfig, openTickets] = await Promise.all([
+      getAutomationConfig(),
+      prisma.inboundEmail.findMany({
+        where: { status: { in: ['OPEN', 'IN_REVIEW'] } },
+        orderBy: [{ urgency: 'asc' }, { createdAt: 'desc' }],
+        take: 100,
+        select: {
+          id: true,
+          orderId: true,
+          shopifyOrderName: true,
+          fromName: true,
+          fromEmail: true,
+          subject: true,
+          bodyText: true,
+          category: true,
+          urgency: true,
+          sentiment: true,
+          status: true,
+          aiAnalysis: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+
+    const items = openTickets
+      .map((t) => {
+        const check = classifyNeedsHuman(t, automationConfig.minConfidence);
+        if (!check.needsHuman) return null;
+        return {
+          id: t.id,
+          orderId: t.orderId,
+          shopifyOrderName: t.shopifyOrderName,
+          fromName: t.fromName || t.fromEmail,
+          fromEmail: t.fromEmail,
+          subject: t.subject,
+          preview: splitEmailQuotes(t.bodyText).latest?.slice(0, 140) || '',
+          category: t.category,
+          urgency: t.urgency,
+          reason: check.reason,
+          createdAt: t.createdAt,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .slice(0, 25);
+
+    const urgentCount = items.filter((i) => i.urgency === 'URGENT').length;
+    res.json({
+      success: true,
+      dateKey: istDateKey,
+      total: items.length,
+      urgentCount,
+      humanCount: items.length,
+      items,
+    });
+  } catch (error: any) {
+    logger.error('Failed to compute support needs-attention queue', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 };
@@ -1153,6 +1230,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
 export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
+router.get('/support/needs-attention', handle_get_support_needs_attention);
   router.post('/support/emails/retriage', handle_post_support_emails_retriage);
   router.post('/support/inbound', handle_post_support_inbound);
   router.get('/support/automation', handle_get_support_automation);

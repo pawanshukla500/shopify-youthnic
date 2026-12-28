@@ -17,12 +17,17 @@ import logger from '../../utils/logger';
 import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseService from '../firebase/firebase.service';
 import resendService from '../email/resend.service';
+import { returnPortalLink } from '../returns/portal-link';
 import {
   buildOrderGroundedReply,
   classifyShopifySupportEmail,
+  detectExchangeDispatchIssue,
   extractCandidateOrderNumbers,
+  findCodReturnNeedingDetails,
   getAutomationConfig,
   shouldAutoReplyTicket,
+  summarizeRelatedOrders,
+  type ExchangeDispatchAlert,
   type ShopifyMatchSource,
 } from './support-shopify-filter';
 
@@ -50,6 +55,7 @@ export interface IngestSupportEmailInput {
   matchedBy?: ShopifyMatchSource;
   filterReason?: string;
   matchedOrderOverride?: any | null;
+  relatedOrdersOverride?: any[];
 }
 
 export interface SupportGmailSyncSummary {
@@ -193,20 +199,64 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     input.matchedOrderOverride?.shopifyOrderName ||
     undefined;
 
+  const orderInclude = {
+    shipment: true,
+    items: true,
+    returns: {
+      orderBy: { createdAt: 'desc' as const },
+      take: 3,
+      include: { refundDetails: true },
+    },
+  };
+
   const fullOrder = resolvedOrderId
     ? await prisma.order.findUnique({
         where: { id: resolvedOrderId },
-        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
+        include: orderInclude,
       }).catch(() => (input.matchedOrderOverride?.id === resolvedOrderId ? input.matchedOrderOverride : null))
     : null;
 
-  const groundedDraft = fullOrder
+  let relatedOrders: any[] = Array.isArray(input.relatedOrdersOverride) ? [...input.relatedOrdersOverride] : [];
+  if (fullOrder && !relatedOrders.some((o) => o?.id === fullOrder.id)) {
+    relatedOrders.unshift(fullOrder);
+  }
+  if (fullOrder?.shopifyOrderName) {
+    const baseName = String(fullOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+    const siblings = await prisma.order
+      .findMany({
+        where: {
+          OR: [
+            { shopifyOrderName: { equals: baseName, mode: 'insensitive' } },
+            { shopifyOrderName: { startsWith: `${baseName}-`, mode: 'insensitive' } },
+          ],
+        },
+        include: orderInclude,
+      })
+      .catch(() => []);
+    const byId = new Map<number, any>();
+    for (const o of [...relatedOrders, ...siblings]) {
+      if (o?.id) byId.set(o.id, o);
+    }
+    relatedOrders = [...byId.values()];
+  }
+
+  const exchangeAlert: ExchangeDispatchAlert | null = detectExchangeDispatchIssue(relatedOrders);
+  const codPendingReturn = findCodReturnNeedingDetails(fullOrder);
+  const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+  const relatedSummary = summarizeRelatedOrders(relatedOrders);
+
+  const groundedDraft = fullOrder || exchangeAlert?.isCritical
     ? buildOrderGroundedReply({
         customerName: fromName,
         category: analysis.category,
         order: fullOrder,
+        exchangeAlert,
+        codPortalLink,
       })
     : analysis.suggestedReply;
+
+  const finalUrgency = exchangeAlert?.isCritical ? 'URGENT' : analysis.urgency;
+  const finalFlagReason = exchangeAlert?.isCritical ? exchangeAlert.reason : analysis.flagReason;
 
   const emailRecord = await prisma.inboundEmail.create({
     data: {
@@ -218,16 +268,20 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
       toEmail,
       subject: input.subject,
       bodyText: input.bodyText,
-      category: analysis.category,
-      urgency: analysis.urgency,
+      category: exchangeAlert?.isCritical ? 'EXCHANGE_REQUEST' : analysis.category,
+      urgency: finalUrgency,
       sentiment: analysis.sentiment,
-      flagReason: analysis.flagReason,
+      flagReason: finalFlagReason,
       aiAnalysis: {
         confidence: analysis.confidence,
         isLearnedMatch: analysis.isLearnedMatch,
-        suggestedAction: analysis.suggestedAction,
-        reasoning: analysis.flagReason,
+        suggestedAction: exchangeAlert?.isCritical ? 'Escalate undispatched exchange order to Surat dispatch team immediately' : analysis.suggestedAction,
+        reasoning: finalFlagReason,
         orderGrounded: Boolean(fullOrder),
+        relatedOrders: relatedSummary as any,
+        ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
+        codRefundNeeded: Boolean(codPendingReturn),
+        codReturnId: codPendingReturn?.id || null,
         ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
         ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
         ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
@@ -239,11 +293,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     },
     include: {
       order: {
-        include: {
-          shipment: true,
-          items: true,
-          returns: { orderBy: { createdAt: 'desc' }, take: 3 },
-        },
+        include: orderInclude,
       },
     },
   });
@@ -530,8 +580,23 @@ export class SupportGmailSyncService {
     return token;
   }
 
-  private async findMatchingOrder(fromEmail: string, text: string): Promise<{ order: any | null; by: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | null }> {
+  private async findMatchingOrder(
+    fromEmail: string,
+    text: string
+  ): Promise<{ order: any | null; relatedOrders: any[]; by: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | null }> {
+    const orderInclude = {
+      shipment: true,
+      items: true,
+      returns: {
+        orderBy: { createdAt: 'desc' as const },
+        take: 3,
+        include: { refundDetails: true },
+      },
+    };
     const candidates = extractCandidateOrderNumbers(text);
+    let hit: any = null;
+    let by: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | null = null;
+
     for (const rawNum of candidates) {
       const clean = rawNum.replace(/^#/, '').trim();
       if (!clean) continue;
@@ -543,21 +608,66 @@ export class SupportGmailSyncService {
       if (/^\d+$/.test(clean)) {
         orClauses.push({ shopifyOrderNumber: Number(clean) });
       }
-      const hit = await prisma.order.findFirst({
-        where: { OR: orClauses },
-        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
-      }).catch(() => null);
-      if (hit) return { order: hit, by: 'ORDER_NUMBER' };
+      hit = await prisma.order.findFirst({ where: { OR: orClauses }, include: orderInclude }).catch(() => null);
+      if (hit) {
+        by = 'ORDER_NUMBER';
+        break;
+      }
     }
+
+    let relatedOrders: any[] = [];
     if (fromEmail && fromEmail.includes('@')) {
-      const byEmail = await prisma.order.findFirst({
-        where: { customerEmail: { equals: fromEmail, mode: 'insensitive' } },
-        orderBy: { createdAt: 'desc' },
-        include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } },
-      }).catch(() => null);
-      if (byEmail) return { order: byEmail, by: 'CUSTOMER_EMAIL' };
+      const byEmailAll =
+        (await prisma.order
+          .findMany({
+            where: { customerEmail: { equals: fromEmail, mode: 'insensitive' } },
+            orderBy: { createdAt: 'desc' },
+            take: 6,
+            include: orderInclude,
+          })
+          .catch(() => [])) || [];
+      relatedOrders = Array.isArray(byEmailAll) ? byEmailAll : [];
+      if (!hit && relatedOrders.length > 0) {
+        hit = relatedOrders[0];
+        by = 'CUSTOMER_EMAIL';
+      } else if (!hit) {
+        const single = await prisma.order
+          .findFirst({
+            where: { customerEmail: { equals: fromEmail, mode: 'insensitive' } },
+            orderBy: { createdAt: 'desc' },
+            include: orderInclude,
+          })
+          .catch(() => null);
+        if (single) {
+          hit = single;
+          by = 'CUSTOMER_EMAIL';
+          relatedOrders = [single];
+        }
+      }
     }
-    return { order: null, by: null };
+
+    if (hit?.shopifyOrderName) {
+      const baseName = String(hit.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const siblings =
+        (await prisma.order
+          .findMany({
+            where: {
+              OR: [
+                { shopifyOrderName: { equals: baseName, mode: 'insensitive' } },
+                { shopifyOrderName: { startsWith: `${baseName}-`, mode: 'insensitive' } },
+              ],
+            },
+            include: orderInclude,
+          })
+          .catch(() => [])) || [];
+      const byId = new Map<number, any>();
+      for (const o of [hit, ...siblings, ...relatedOrders]) {
+        if (o?.id) byId.set(o.id, o);
+      }
+      relatedOrders = [...byId.values()];
+    }
+
+    return { order: hit, relatedOrders, by };
   }
 
   async syncSupportEmails(options: { lookbackDays?: number } = {}): Promise<SupportGmailSyncResult> {
@@ -664,7 +774,35 @@ export class SupportGmailSyncService {
             autoSuppress: getHeader(msgHeaders, 'X-Auto-Response-Suppress'),
           };
 
-          const { order: matchedOrder, by: matchSource } = await this.findMatchingOrder(fromEmail, `${subject}\n${bodyText}`);
+          const threadId = msg?.threadId || undefined;
+          const priorThreadTicket = threadId
+            ? await prisma.inboundEmail
+                .findFirst({
+                  where: { aiAnalysis: { path: ['gmailThreadId'], equals: threadId } },
+                  select: { id: true, orderId: true, shopifyOrderName: true },
+                })
+                .catch(() => null)
+            : null;
+
+          const { order: matchedOrderRaw, relatedOrders, by: matchSource } = await this.findMatchingOrder(
+            fromEmail,
+            `${subject}\n${bodyText}`
+          );
+          const matchedOrder =
+            matchedOrderRaw ||
+            (priorThreadTicket?.orderId
+              ? await prisma.order
+                  .findUnique({
+                    where: { id: priorThreadTicket.orderId },
+                    include: {
+                      shipment: true,
+                      items: true,
+                      returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } },
+                    },
+                  })
+                  .catch(() => null)
+              : null);
+
           const filter = classifyShopifySupportEmail({
             fromEmail,
             ownEmail,
@@ -673,6 +811,7 @@ export class SupportGmailSyncService {
             headers: headerSignals,
             matchedOrderByNumber: matchSource === 'ORDER_NUMBER',
             matchedOrderByEmail: matchSource === 'CUSTOMER_EMAIL',
+            matchedByExistingThread: Boolean(priorThreadTicket),
             config: automationConfig,
           });
 
@@ -711,11 +850,12 @@ export class SupportGmailSyncService {
             subject,
             bodyText,
             gmailMessageId: ref.id,
-            gmailThreadId: msg?.threadId || undefined,
+            gmailThreadId: threadId,
             rfcMessageId,
             matchedBy: filter.matchedBy,
             filterReason: filter.reason,
             matchedOrderOverride: matchedOrder,
+            relatedOrdersOverride: relatedOrders,
           });
 
           // Optional safe auto-reply (strictly OFF by default; requires verified matching order + customer email ownership + high confidence + 24h dedup).

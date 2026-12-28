@@ -12,7 +12,28 @@ import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
 
 export const SUPPORT_AUTOMATION_KEY = 'support_automation_config';
 
-export type ShopifyMatchSource = 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'KEYWORD';
+export type ShopifyMatchSource = 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD';
+
+export interface ExchangeDispatchAlert {
+  isCritical: boolean;
+  parentOrderName?: string;
+  exchangeOrderId?: number;
+  exchangeOrderName?: string;
+  exchangeStatus?: string;
+  reason: string;
+}
+
+export interface RelatedOrderSummary {
+  id: number;
+  shopifyOrderName: string;
+  status: string;
+  paymentMethod?: string | null;
+  totalAmount: number;
+  waybillNumber?: string | null;
+  courier?: string | null;
+  isExchangeForward: boolean;
+  undispatched: boolean;
+}
 
 export interface SupportAutomationConfig {
   shopifyOnlyFilter: boolean;
@@ -83,7 +104,7 @@ const BLOCKED_SENDER_DOMAINS = [
   'anthropic.com',
 ];
 
-const SUPPORT_KEYWORD_RE = /\b(order|tracking|track|delivery|delivered|undelivered|where\s+is\s+my|shipment|parcel|package|awb|waybill|courier|dispatch(?:ed)?|delay(?:ed)?|return(?:s|ed|ing)?|refund(?:s|ed|ing)?|exchange|replace(?:ment)?|size\s*(?:swap|change|issue|chart|exchange)?|fitting|tight|loose|damaged?|defective|torn|stain(?:ed)?|wrong\s+(?:item|product|size|color|colour)|missing\s+(?:item|piece)|cancel(?:lation|led)?|cod|upi|rrn|utr|arn|payment|invoice|pickup|reverse|kurti|youthnic|money\s*back|not\s+received)\b/i;
+const SUPPORT_KEYWORD_RE = /\b(order|tracking|track|delivery|delivered|undelivered|where\s+is\s+my|shipment|parcel|package|awb|waybill|docket|courier|dispatch(?:ed)?|delay(?:ed)?|return(?:s|ed|ing)?|refund(?:s|ed|ing)?|exchange|replace(?:ment)?|size\s*(?:swap|change|issue|chart|exchange)?|fitting|tight|loose|damaged?|defective|torn|stain(?:ed)?|wrong\s+(?:item|product|size|color|colour)|missing\s+(?:item|piece)|cancel(?:lation|led)?|cod|upi|rrn|utr|arn|payment|invoice|pickup|reverse|kurti|youthnic|money\s*back|not\s+received|nahi\s*aaya|nhi\s*aaya|paise|wapas|kab\s+(?:aayega|milega|tak)|mil\s+gaya|galat|kharab|phata|badalna|bakwas|kahan?\s+hai|bheja|bhej\s+diya)\b/i;
 
 export function isBlockedBulkOrVendorSender(
   fromEmail: string,
@@ -115,6 +136,7 @@ export function classifyShopifySupportEmail(input: {
   headers: { autoSubmitted?: string; precedence?: string; listUnsubscribe?: string; autoSuppress?: string };
   matchedOrderByNumber: boolean;
   matchedOrderByEmail: boolean;
+  matchedByExistingThread?: boolean;
   config: Pick<SupportAutomationConfig, 'shopifyOnlyFilter' | 'skipNewsletters'>;
 }): FilterClassification {
   const sender = input.fromEmail.trim().toLowerCase();
@@ -124,6 +146,9 @@ export function classifyShopifySupportEmail(input: {
   const blocked = isBlockedBulkOrVendorSender(sender, input.headers, input.config.skipNewsletters);
   if (blocked) {
     return { accepted: false, reason: blocked };
+  }
+  if (input.matchedByExistingThread) {
+    return { accepted: true, matchedBy: 'THREAD', reason: 'Follow-up reply in an existing Shopify support thread' };
   }
   if (input.matchedOrderByNumber) {
     return { accepted: true, matchedBy: 'ORDER_NUMBER', reason: 'Matched Shopify order number in OMS' };
@@ -141,30 +166,153 @@ export function classifyShopifySupportEmail(input: {
   return { accepted: false, reason: 'NOT_SHOPIFY_QUERY' };
 }
 
-/** Extract candidate Youthnic / Shopify order number from subject/body. */
+/** Extract candidate Youthnic / Shopify order numbers, keeping -EX-FWD variants and their base parent order. */
 export function extractCandidateOrderNumbers(text: string): string[] {
   const found = new Set<string>();
+  const addWithBase = (raw: string) => {
+    const clean = raw.toUpperCase().replace(/^#/, '');
+    if (!clean) return;
+    found.add(clean);
+    const base = clean.replace(/-(?:EX-FWD|EX|FWD|RTO)$/i, '');
+    if (base && base !== clean) found.add(base);
+  };
   const patterns = [
-    /(?:#|order\s*(?:id|no|number)?\s*(?:is\s+)?[:#-]?\s*)(\d{4,6}|26YOU\d{3,6}|YOU\d{3,6})/gi,
-    /\b(26YOU\d{3,6})\b/gi,
+    /(?:#|order\s*(?:id|no|number)?\s*(?:is\s+)?[:#-]?\s*)((?:26YOU\d{3,6}|YOU\d{3,6}|\d{4,6})(?:-(?:EX-FWD|EX|FWD))?)/gi,
+    /\b(26YOU\d{3,6}(?:-(?:EX-FWD|EX|FWD))?)\b/gi,
   ];
   for (const re of patterns) {
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      if (m[1]) found.add(m[1].toUpperCase());
+      if (m[1]) addWithBase(m[1]);
     }
   }
   return [...found];
 }
 
-/** Build a factual, hallucination-free reply grounded in live OMS order/shipment/refund data. */
+const UNDISPATCHED_STATUSES = new Set([
+  'NEW',
+  'PENDING',
+  'CONFIRMED',
+  'READY_TO_DISPATCH',
+  'MANIFEST_PENDING',
+  'PROCESSING',
+  'ON_HOLD',
+  'UNFULFILLED',
+]);
+
+export function isUndispatchedOrder(order: any): boolean {
+  if (!order) return false;
+  const status = String(order.status || '').toUpperCase();
+  if (status === 'CANCELLED' || status === 'RTO' || status === 'DELIVERED' || status === 'IN_TRANSIT' || status === 'OUT_FOR_DELIVERY' || status === 'DISPATCHED') {
+    return false;
+  }
+  if (order.shipment?.waybillNumber) return false;
+  return !status || UNDISPATCHED_STATUSES.has(status);
+}
+
+/** Detect an exchange replacement order (e.g. #26YOU6924-EX-FWD) raised but not yet dispatched. */
+export function detectExchangeDispatchIssue(orders: any[]): ExchangeDispatchAlert | null {
+  const list = Array.isArray(orders) ? orders.filter(Boolean) : [];
+  for (const ord of list) {
+    const name = String(ord.shopifyOrderName || '');
+    if (/-(EX-FWD|FWD)$/i.test(name) && isUndispatchedOrder(ord)) {
+      const base = name.replace(/-(EX-FWD|FWD)$/i, '');
+      return {
+        isCritical: true,
+        parentOrderName: base,
+        exchangeOrderId: ord.id,
+        exchangeOrderName: name,
+        exchangeStatus: ord.status,
+        reason: `CRITICAL: Exchange replacement order ${name} for ${base} is raised (${ord.status || 'NEW'}) but NOT dispatched yet (no AWB).`,
+      };
+    }
+  }
+  for (const ord of list) {
+    const exRet = Array.isArray(ord.returns)
+      ? ord.returns.find(
+          (r: any) =>
+            r.isExchange &&
+            r.returnStatus !== 'CANCELLED' &&
+            !r.exchangeForwardAwb &&
+            !['DISPATCHED', 'IN_TRANSIT', 'DELIVERED'].includes(String(r.exchangeForwardStatus || '').toUpperCase())
+        )
+      : null;
+    if (exRet) {
+      const sibling = list.find((o) => String(o.shopifyOrderName || '').toUpperCase().startsWith(`${String(ord.shopifyOrderName || '').toUpperCase()}-EX`));
+      if (sibling && !isUndispatchedOrder(sibling)) continue;
+      return {
+        isCritical: true,
+        parentOrderName: ord.shopifyOrderName,
+        exchangeOrderId: sibling?.id,
+        exchangeOrderName: sibling?.shopifyOrderName || undefined,
+        exchangeStatus: sibling?.status || exRet.exchangeForwardStatus || 'PENDING',
+        reason: sibling?.shopifyOrderName
+          ? `CRITICAL: Exchange replacement order ${sibling.shopifyOrderName} for ${ord.shopifyOrderName} has no forward AWB or dispatch scan yet.`
+          : `CRITICAL: Exchange replacement for ${ord.shopifyOrderName} has no forward AWB or dispatch scan yet.`,
+      };
+    }
+  }
+  return null;
+}
+
+export function summarizeRelatedOrders(orders: any[]): RelatedOrderSummary[] {
+  return (Array.isArray(orders) ? orders : [])
+    .filter(Boolean)
+    .map((o) => ({
+      id: o.id,
+      shopifyOrderName: o.shopifyOrderName,
+      status: o.status,
+      paymentMethod: o.paymentMethod || null,
+      totalAmount: Number(o.totalAmount || 0),
+      waybillNumber: o.shipment?.waybillNumber || null,
+      courier: o.shipment?.courier || null,
+      isExchangeForward: /-(EX-FWD|FWD)$/i.test(String(o.shopifyOrderName || '')),
+      undispatched: isUndispatchedOrder(o),
+    }));
+}
+
+export function findCodReturnNeedingDetails(order: any): any | null {
+  if (!order) return null;
+  const isCod = /cod|cash/i.test(String(order.paymentMethod || '')) || /cash/i.test(String(order.paymentGateway || ''));
+  if (!isCod) return null;
+  if (String(order.status || '').toUpperCase() === 'REFUNDED' || String(order.financialStatus || '').toLowerCase() === 'refunded') {
+    return null;
+  }
+  const returns = Array.isArray(order.returns) ? order.returns : [];
+  return (
+    returns.find(
+      (r: any) =>
+        !r.isExchange &&
+        r.returnStatus !== 'CANCELLED' &&
+        r.returnStatus !== 'REFUNDED' &&
+        r.refundStatus !== 'PROCESSED' &&
+        r.issueDecision !== 'REJECT' &&
+        (!r.refundDetails || Boolean(r.refundDetails.purgedAt))
+    ) || null
+  );
+}
+
+/** Build a factual, hallucination-free reply grounded in live OMS order/shipment/exchange/COD-refund data. */
 export function buildOrderGroundedReply(params: {
   customerName?: string | null;
   category: string;
   order?: any | null;
+  exchangeAlert?: ExchangeDispatchAlert | null;
+  codPortalLink?: string | null;
 }): string {
   const name = (params.customerName || params.order?.customerName || 'Valued Customer').trim().split(/\s+/)[0];
   const order = params.order;
+
+  if (params.exchangeAlert?.isCritical) {
+    const parent = params.exchangeAlert.parentOrderName || order?.shopifyOrderName || 'your order';
+    const exName = params.exchangeAlert.exchangeOrderName;
+    const replacementPhrase = exName
+      ? `your replacement order (${exName}) has been created but has not been dispatched yet`
+      : `your replacement shipment has not been dispatched yet`;
+    const escalateTarget = exName || `the exchange for ${parent}`;
+    return `Hi ${name},\n\nThank you for following up on your exchange for order ${parent}. We checked our system and see that ${replacementPhrase}.\n\nI have escalated ${escalateTarget} as CRITICAL with our Surat dispatch team so it is prioritized immediately. As soon as the shipment is handed over to the courier, we will email and WhatsApp you the live tracking number right away.\n\nWe sincerely apologize for the delay and thank you for your patience.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+  }
+
   if (!order) {
     return `Hi ${name},\n\nThank you for reaching out to Youthnic. Could you please reply with your Shopify order number (for example #26YOU7009) or registered phone number so we can check your order status right away?\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
@@ -189,6 +337,19 @@ export function buildOrderGroundedReply(params: {
       refundArn ? `Gateway Refund ARN: ${refundArn}` : '',
     ].filter(Boolean).join('\n');
     return `Hi ${name},\n\nYour refund for order ${orderName} has been processed.\n${refLines ? `\n${refLines}\n` : ''}\nUPI refunds typically reflect within 2 hours, and card/net-banking refunds within 2–5 business days. Please reply if you need any help locating this credit.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+  }
+
+  const codPendingReturn = findCodReturnNeedingDetails(order);
+  const isRefundOrReturnQuery =
+    params.category === 'REFUND_STATUS' ||
+    params.category === 'RETURN_REQUEST' ||
+    params.category === 'GENERAL_INQUIRY';
+  if (codPendingReturn && isRefundOrReturnQuery) {
+    const retState = String(codPendingReturn.returnStatus || 'INITIATED').replace(/_/g, ' ').toLowerCase();
+    const formBlock = params.codPortalLink
+      ? `\nPlease submit your UPI ID or bank account securely using this link (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nFor your safety, please do not share raw bank details over email or chat.`
+      : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so our team can initiate your payout right away.`;
+    return `Hi ${name},\n\nThank you for checking on order ${orderName}. Your return status is currently "${retState}".\n\nSince this order was paid via Cash on Delivery (COD), we need your UPI ID or bank details to send your refund once the parcel passes quality check at our Surat hub.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 
   if (params.category === 'RETURN_REQUEST' || params.category === 'EXCHANGE_REQUEST' || params.category === 'DAMAGED_ITEM') {
@@ -219,7 +380,7 @@ export function shouldAutoReplyTicket(params: {
   hasMatchedOrder: boolean;
   matchedBy?: ShopifyMatchSource;
 }): boolean {
-  if (!params.hasMatchedOrder || params.matchedBy === 'KEYWORD') return false;
+  if (!params.hasMatchedOrder || params.matchedBy === 'KEYWORD' || params.matchedBy === 'THREAD') return false;
   if (params.sentiment === 'FRUSTRATED' || params.urgency === 'URGENT') return false;
   if (params.category === 'DAMAGED_ITEM' || params.category === 'CANCELLATION' || params.category === 'RETURN_REQUEST' || params.category === 'EXCHANGE_REQUEST') {
     return false;

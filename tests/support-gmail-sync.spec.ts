@@ -23,6 +23,7 @@ const prismaMock = vi.hoisted(() => ({
   order: {
     findFirst: vi.fn(),
     findUnique: vi.fn(),
+    findMany: vi.fn(),
   },
 }));
 vi.mock('../src/database/prisma', () => ({ default: prismaMock }));
@@ -93,8 +94,13 @@ describe('SupportGmailSyncService', () => {
       return row;
     });
     prismaMock.inboundEmail.findFirst.mockImplementation(async ({ where }: any) => {
-      const gid = where?.aiAnalysis?.equals;
-      const found = createdTickets.find((t) => t.aiAnalysis?.gmailMessageId === gid);
+      const pathKey = where?.aiAnalysis?.path?.[0];
+      const target = where?.aiAnalysis?.equals;
+      if (pathKey === 'gmailThreadId') {
+        const t = createdTickets.find((x) => x.aiAnalysis?.gmailThreadId === target);
+        return t ? { id: t.id, orderId: t.orderId, shopifyOrderName: t.shopifyOrderName } : null;
+      }
+      const found = createdTickets.find((t) => t.aiAnalysis?.gmailMessageId === target);
       return found ? { id: found.id } : null;
     });
     prismaMock.inboundEmail.update.mockImplementation(async ({ where, data }: any) => {
@@ -104,6 +110,7 @@ describe('SupportGmailSyncService', () => {
     });
     prismaMock.order.findFirst.mockResolvedValue(null);
     prismaMock.order.findUnique.mockResolvedValue(null);
+    prismaMock.order.findMany.mockResolvedValue([]);
     resendSendEmail.mockResolvedValue({ success: true });
     analyzeInboundEmail.mockResolvedValue({
       matchedOrderId: 7009,
@@ -438,7 +445,7 @@ describe('SupportGmailSyncService', () => {
 
     // Live run sends threaded auto-reply via Resend with In-Reply-To / References headers.
     settingStore.delete('support_gmail_processed_m_order');
-    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    createdTickets.length = 0;
     const live = await svc.syncSupportEmails();
     expect(live).toMatchObject({ success: true, ingested: 1, autoReplied: 1 });
     expect(resendSendEmail).toHaveBeenCalledWith(
@@ -457,7 +464,7 @@ describe('SupportGmailSyncService', () => {
 
     // Reprocessing within 24h must not send a duplicate auto-reply for the same order.
     settingStore.delete('support_gmail_processed_m_order');
-    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    createdTickets.length = 0;
     const dedup = await svc.syncSupportEmails();
     expect(dedup).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
     expect(resendSendEmail).toHaveBeenCalledTimes(1);
@@ -465,7 +472,7 @@ describe('SupportGmailSyncService', () => {
     // First-ever lookback backfill initializes watermark so subsequent live mail isn't skipped.
     settingStore.delete(SUPPORT_GMAIL_WATERMARK_KEY);
     settingStore.delete('support_gmail_processed_m_order');
-    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    createdTickets.length = 0;
     const firstBackfill = await svc.syncSupportEmails({ lookbackDays: 7 });
     expect(firstBackfill.success).toBe(true);
     expect(Number(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY))).toBeGreaterThanOrEqual(1798440500);
@@ -486,7 +493,7 @@ describe('SupportGmailSyncService', () => {
     // Different sender email than order.customerEmail blocks auto-reply disclosure even outside the 24h dedup window.
     settingStore.delete('support_auto_replied_order_7009');
     settingStore.delete('support_gmail_processed_m_order');
-    prismaMock.inboundEmail.findFirst.mockResolvedValueOnce(null);
+    createdTickets.length = 0;
     prismaMock.order.findFirst.mockResolvedValue({ ...matchedOrder, customerEmail: 'realowner@example.com' });
     prismaMock.order.findUnique.mockResolvedValue({ ...matchedOrder, customerEmail: 'realowner@example.com' });
     const otherSender = await svc.syncSupportEmails();

@@ -5,7 +5,7 @@ import firebaseService from '../firebase/firebase.service';
 import logger from '../../utils/logger';
 
 export interface EmailAnalysisResult {
-  category: 'RETURN_REQUEST' | 'EXCHANGE_REQUEST' | 'TRANSIT_DELAY' | 'DAMAGED_ITEM' | 'CANCELLATION' | 'GENERAL_INQUIRY';
+  category: 'RETURN_REQUEST' | 'EXCHANGE_REQUEST' | 'TRANSIT_DELAY' | 'DAMAGED_ITEM' | 'CANCELLATION' | 'REFUND_STATUS' | 'ORDER_STATUS' | 'GENERAL_INQUIRY';
   urgency: 'URGENT' | 'HIGH' | 'NORMAL' | 'LOW';
   sentiment: 'FRUSTRATED' | 'URGENT' | 'NEUTRAL' | 'POSITIVE';
   flagReason: string;
@@ -55,14 +55,15 @@ export class EmailAnalyzerService {
 
     const analysis = agentResult.analysis;
 
-    // Map intent to existing category enum
-    let category: any = 'GENERAL_INQUIRY';
+    // Map intent to category enum (preserve REFUND_STATUS and ORDER_STATUS for filtering & automation)
+    let category: EmailAnalysisResult['category'] = 'GENERAL_INQUIRY';
     if (analysis.intent === 'RETURN_REQUEST') category = 'RETURN_REQUEST';
     else if (analysis.intent === 'DAMAGED_ITEM') category = 'DAMAGED_ITEM';
     else if (analysis.intent === 'SIZE_EXCHANGE') category = 'EXCHANGE_REQUEST';
     else if (analysis.intent === 'TRANSIT_DELAY') category = 'TRANSIT_DELAY';
     else if (analysis.intent === 'CANCELLATION') category = 'CANCELLATION';
-    else if (analysis.intent === 'REFUND_STATUS') category = 'RETURN_REQUEST';
+    else if (analysis.intent === 'REFUND_STATUS') category = 'REFUND_STATUS';
+    else if (analysis.intent === 'ORDER_STATUS') category = 'ORDER_STATUS';
 
     // Prefer learned pattern if confidence is high, else use Meta LLM
     const isLearnedMatch = learned.matched;

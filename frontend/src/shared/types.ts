@@ -1362,11 +1362,32 @@ export interface InboundEmail {
     isLearnedMatch?: boolean
     suggestedAction?: string
     orderGrounded?: boolean
-    matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'KEYWORD'
+    matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD'
     filterReason?: string
     gmailMessageId?: string
     gmailThreadId?: string
     rfcMessageId?: string
+    codRefundNeeded?: boolean
+    codReturnId?: number | null
+    exchangeAlert?: {
+      isCritical: boolean
+      parentOrderName?: string
+      exchangeOrderId?: number
+      exchangeOrderName?: string
+      exchangeStatus?: string
+      reason: string
+    } | null
+    relatedOrders?: Array<{
+      id: number
+      shopifyOrderName: string
+      status: string
+      paymentMethod?: string | null
+      totalAmount: number
+      waybillNumber?: string | null
+      courier?: string | null
+      isExchangeForward: boolean
+      undispatched: boolean
+    }>
   } | null
   suggestedReply?: string | null
   status: 'OPEN' | 'IN_REVIEW' | 'REPLIED' | 'RESOLVED' | 'CLOSED'
@@ -1411,9 +1432,18 @@ export interface InboundEmail {
       returnWaybillNumber?: string | null
       carrier?: string | null
       isExchange?: boolean
+      exchangeForwardAwb?: string | null
+      exchangeForwardStatus?: string | null
       refundRrn?: string | null
       refundArn?: string | null
       refundAmount?: number | null
+      refundDetails?: {
+        id: number
+        method: string
+        masked: string
+        updatedAt: string
+        purgedAt?: string | null
+      } | null
     }>
   } | null
 }

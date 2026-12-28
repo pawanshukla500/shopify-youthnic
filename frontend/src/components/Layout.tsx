@@ -233,7 +233,7 @@ export function Layout() {
   }
 
   const current = ALL_NAV.find((item) => (item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)))
-  const isOrderDetailPage = /^\/orders\/\d+/.test(location.pathname)
+  const isEdgePage = /^\/orders\/\d+/.test(location.pathname) || location.pathname.startsWith('/support')
 
   return (
     <div className={`app-shell theme-${theme}${collapsed ? ' sidebar-collapsed' : ''}${navOpen ? ' nav-open' : ''}`}>
@@ -444,7 +444,7 @@ export function Layout() {
             <ErrorBox message={apiError(health.error)} />
           </div>
         )}
-        <div className={`page-content${isOrderDetailPage ? ' page-content-edge' : ''}`}>
+        <div className={`page-content${isEdgePage ? ' page-content-edge' : ''}`}>
           <Outlet />
         </div>
       </main>

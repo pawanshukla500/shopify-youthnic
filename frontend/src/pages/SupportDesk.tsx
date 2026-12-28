@@ -480,196 +480,136 @@ export function SupportDesk() {
     Number(savedAutomation.autoReplyTransitDelay) +
     Number(savedAutomation.autoReplyRefundStatus)
 
-  return (
-    <div className="support-page">
-      {/* Header row */}
-      <div className="support-header">
-        <PageIntro
-          eyebrow="Support & returns"
-          title="Shopify Customer Mail Desk"
-          description="Only Shopify order, tracking, return, and refund inquiries are pulled from your connected inbox and replied from contact@youthnic.com."
-        />
+  const compactTime = (iso: string) => {
+    const ms = Date.now() - new Date(iso).getTime()
+    if (!Number.isFinite(ms) || ms < 0) return formatDate(iso)
+    const mins = Math.floor(ms / 60_000)
+    if (mins < 60) return `${Math.max(1, mins)}m`
+    const hrs = Math.floor(mins / 60)
+    if (hrs < 24) return `${hrs}h`
+    const days = Math.floor(hrs / 24)
+    if (days < 7) return `${days}d`
+    return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+  }
 
-        <div className="support-header-actions">
+  return (
+    <div className="support-shell">
+      {/* Ultra-compact 44px Helpdesk toolbar (replaces 420px of stacked header/KPI chrome) */}
+      <header className="support-topbar">
+        <div className="support-topbar-left">
+          <div className="support-nav-pills" role="tablist" aria-label="Support Desk sections">
+            <button
+              id="support-tab-inbox"
+              type="button"
+              role="tab"
+              aria-selected={deskSection === 'INBOX'}
+              aria-controls="support-panel-inbox"
+              className={`support-nav-pill ${deskSection === 'INBOX' ? 'is-active' : ''}`}
+              onClick={() => setDeskSection('INBOX')}
+            >
+              <Icon name="mail" size={13} />
+              <span>Inbox</span>
+              <span className="support-pill-count">{emailsQuery.data?.total ?? 0}</span>
+            </button>
+            <button
+              id="support-tab-automation"
+              type="button"
+              role="tab"
+              aria-selected={deskSection === 'AUTOMATION'}
+              aria-controls="support-panel-automation"
+              className={`support-nav-pill ${deskSection === 'AUTOMATION' ? 'is-active' : ''}`}
+              onClick={() => setDeskSection('AUTOMATION')}
+            >
+              <Icon name="shield" size={13} />
+              <span>Rules</span>
+              <span className="support-pill-count">{activeAutoReplyCount > 0 ? `${activeAutoReplyCount} on` : 'Draft'}</span>
+            </button>
+            <button
+              id="support-tab-gmail"
+              type="button"
+              role="tab"
+              aria-selected={deskSection === 'GMAIL'}
+              aria-controls="support-panel-gmail"
+              className={`support-nav-pill ${deskSection === 'GMAIL' ? 'is-active' : ''}`}
+              onClick={() => setDeskSection('GMAIL')}
+            >
+              <GmailLogo size={13} />
+              <span>Gmail</span>
+            </button>
+            <button
+              id="support-tab-knowledge"
+              type="button"
+              role="tab"
+              aria-selected={deskSection === 'KNOWLEDGE'}
+              aria-controls="support-panel-knowledge"
+              className={`support-nav-pill ${deskSection === 'KNOWLEDGE' ? 'is-active' : ''}`}
+              onClick={() => setDeskSection('KNOWLEDGE')}
+            >
+              <Icon name="zap" size={13} />
+              <span>KB</span>
+              <span className="support-pill-count">{patternsQuery.data?.patterns?.length ?? 0}</span>
+            </button>
+          </div>
+
+          <div className="support-stat-dots" aria-label="Queue counters">
+            <span><strong>{emailsQuery.data?.openCount ?? 0}</strong> open</span>
+            <span className="is-danger"><strong>{emailsQuery.data?.humanQueueCount ?? 0}</strong> human</span>
+            <span className="is-success"><strong>{emailsQuery.data?.llmHandledCount ?? 0}</strong> auto</span>
+            <span><strong>{emailsQuery.data?.resolvedCount ?? 0}</strong> resolved</span>
+          </div>
+        </div>
+
+        <div className="support-topbar-right">
+          <span
+            className="support-meta-dot"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11px', color: 'var(--muted)' }}
+            title={`Delhivery: ${diag?.delhivery?.status === 'ok' ? `${diag.delhivery.latencyMs}ms` : 'offline'} · KwikEngage: ${diag?.kwikengage?.status || 'check'} · Sender: contact@youthnic.com`}
+          >
+            <span className="status-dot" style={{ background: diag?.delhivery?.status === 'ok' ? 'var(--tone-success-fg)' : 'var(--tone-warning-fg)' }} />
+            <span>contact@youthnic.com</span>
+          </span>
           <button
             type="button"
-            className={`support-gmail-pill ${gmailStatus?.configured ? 'is-connected' : ''}`}
+            className={`support-action-btn ${gmailStatus?.configured ? 'is-connected' : ''}`}
             onClick={() => setDeskSection('GMAIL')}
             title={gmailStatus?.configured ? `Connected: ${gmailStatus.connectedEmail}` : 'Connect support Gmail inbox'}
           >
-            <GmailLogo size={15} />
-            <span>{gmailStatus?.configured ? gmailStatus.connectedEmail || 'Gmail connected' : 'Connect Gmail'}</span>
+            <GmailLogo size={13} />
+            <span>{gmailStatus?.configured ? 'Connected' : 'Connect'}</span>
           </button>
-
           {gmailStatus?.configured && (
             <button
               type="button"
-              className="button button-secondary"
+              className="support-action-btn"
               disabled={gmailSyncMutation.isPending}
               onClick={() => gmailSyncMutation.mutate(undefined)}
             >
-              <Icon name="refresh" size={14} />
-              <span>{gmailSyncMutation.isPending ? 'Syncing…' : 'Sync Gmail'}</span>
+              <Icon name="refresh" size={12} />
+              <span>{gmailSyncMutation.isPending ? 'Syncing…' : 'Sync'}</span>
             </button>
           )}
-
           <button
             type="button"
-            className="button button-secondary"
+            className="support-action-btn"
+            onClick={() => setIsMetaModalOpen(true)}
+            title="Configure Meta Muse LLM API"
+          >
+            <Icon name="settings" size={12} />
+            <span>Muse</span>
+          </button>
+          <button
+            type="button"
+            className="support-action-btn"
             onClick={() => setIsSimulateModalOpen(true)}
           >
-            <Icon name="plus" size={14} />
-            <span>Simulate inquiry</span>
+            <Icon name="plus" size={12} />
+            <span>Test</span>
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Quiet service health strip */}
-      <div className="support-health-strip" role="group" aria-label="Connected service status">
-        <span className="support-health-item" title={diag?.delhivery?.message}>
-          <span className="status-dot" style={{ background: diag?.delhivery?.status === 'ok' ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)' }} />
-          Delhivery {diag?.delhivery?.status === 'ok' ? `${diag.delhivery.latencyMs}ms` : 'offline'}
-        </span>
-        <span className="support-health-item" title={diag?.kwikengage?.message || diag?.whatsapp?.message}>
-          <span className="status-dot" style={{ background: (diag?.kwikengage?.status === 'ok' || diag?.whatsapp?.status === 'ok') ? 'var(--tone-success-fg)' : 'var(--tone-warning-fg)' }} />
-          KwikEngage {(diag?.kwikengage?.status === 'ok' || diag?.whatsapp?.status === 'ok') ? 'connected' : 'check'}
-        </span>
-        <span className="support-health-item" title="Outbound sender via Resend">
-          <span className="status-dot" style={{ background: 'var(--tone-info-fg)' }} />
-          Sender contact@youthnic.com
-        </span>
-        <span className="support-health-item" title="Auto-reply rules status">
-          <span className="status-dot" style={{ background: activeAutoReplyCount > 0 ? 'var(--tone-warning-fg)' : 'var(--muted)' }} />
-          {activeAutoReplyCount > 0 ? `${activeAutoReplyCount} auto-reply rule(s) active` : 'Draft-first mode (safe)'}
-        </span>
-        <button
-          type="button"
-          className="support-health-item is-action"
-          onClick={() => setIsMetaModalOpen(true)}
-          title="Configure Meta Model API key"
-        >
-          <Icon name="settings" size={12} />
-          <span>Meta LLM</span>
-        </button>
-      </div>
-
-      {/* Metric summary */}
-      <div className="support-kpi-grid">
-        <div className="support-kpi">
-          <div className="support-kpi-label">Open tickets</div>
-          <div className="support-kpi-value">{emailsQuery.data?.openCount ?? 0}</div>
-          <div className="support-kpi-sub">Awaiting team reply</div>
-        </div>
-        <div className="support-kpi">
-          <div className="support-kpi-label">Needs human review</div>
-          <div className="support-kpi-value" style={{ color: (emailsQuery.data?.humanQueueCount ?? emailsQuery.data?.urgentCount ?? 0) > 0 ? 'var(--tone-danger-fg)' : 'var(--ink)' }}>
-            {emailsQuery.data?.humanQueueCount ?? emailsQuery.data?.urgentCount ?? 0}
-          </div>
-          <div className="support-kpi-sub">Highlighted in daily pop-up</div>
-        </div>
-        <div className="support-kpi">
-          <div className="support-kpi-label">LLM auto-handled</div>
-          <div className="support-kpi-value" style={{ color: 'var(--tone-success-fg)' }}>
-            {emailsQuery.data?.llmHandledCount ?? 0}
-          </div>
-          <div className="support-kpi-sub">Resolved without manual reply</div>
-        </div>
-        <div className="support-kpi">
-          <div className="support-kpi-label">Resolved / replied</div>
-          <div className="support-kpi-value">{emailsQuery.data?.resolvedCount ?? 0}</div>
-          <div className="support-kpi-sub">Mapped to Order Trail CRM</div>
-        </div>
-      </div>
-
-      {/* Section tabs with keyboard navigation */}
-      <div
-        className="segmented-tabs-container"
-        role="tablist"
-        aria-label="Support Desk sections"
-        style={{ marginBottom: '16px' }}
-        onKeyDown={(e) => {
-          const order: DeskSection[] = ['INBOX', 'AUTOMATION', 'GMAIL', 'KNOWLEDGE']
-          const tabIds: Record<DeskSection, string> = {
-            INBOX: 'support-tab-inbox',
-            AUTOMATION: 'support-tab-automation',
-            GMAIL: 'support-tab-gmail',
-            KNOWLEDGE: 'support-tab-knowledge',
-          }
-          const idx = order.indexOf(deskSection)
-          let next: DeskSection | null = null
-          if (e.key === 'ArrowRight') next = order[(idx + 1) % order.length]
-          else if (e.key === 'ArrowLeft') next = order[(idx - 1 + order.length) % order.length]
-          else if (e.key === 'Home') next = order[0]
-          else if (e.key === 'End') next = order[order.length - 1]
-          if (next) {
-            e.preventDefault()
-            setDeskSection(next)
-            document.getElementById(tabIds[next])?.focus()
-          }
-        }}
-      >
-        <button
-          id="support-tab-inbox"
-          type="button"
-          role="tab"
-          aria-selected={deskSection === 'INBOX'}
-          aria-controls="support-panel-inbox"
-          tabIndex={deskSection === 'INBOX' ? 0 : -1}
-          className={`tab-trigger-21st ${deskSection === 'INBOX' ? 'active' : ''}`}
-          onClick={() => setDeskSection('INBOX')}
-        >
-          <Icon name="mail" size={14} /> Inbox &amp; tickets <span className="tab-badge">{emailsQuery.data?.total ?? 0}</span>
-        </button>
-        <button
-          id="support-tab-automation"
-          type="button"
-          role="tab"
-          aria-selected={deskSection === 'AUTOMATION'}
-          aria-controls="support-panel-automation"
-          tabIndex={deskSection === 'AUTOMATION' ? 0 : -1}
-          className={`tab-trigger-21st ${deskSection === 'AUTOMATION' ? 'active' : ''}`}
-          onClick={() => setDeskSection('AUTOMATION')}
-        >
-          <Icon name="shield" size={14} /> Automation &amp; rules
-          <span className="tab-badge">{activeAutoReplyCount > 0 ? `${activeAutoReplyCount} on` : 'Draft-first'}</span>
-        </button>
-        <button
-          id="support-tab-gmail"
-          type="button"
-          role="tab"
-          aria-selected={deskSection === 'GMAIL'}
-          aria-controls="support-panel-gmail"
-          tabIndex={deskSection === 'GMAIL' ? 0 : -1}
-          className={`tab-trigger-21st ${deskSection === 'GMAIL' ? 'active' : ''}`}
-          onClick={() => setDeskSection('GMAIL')}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-        >
-          <GmailLogo size={14} /> Gmail connection
-          <span
-            className="tab-badge"
-            style={
-              gmailStatus?.configured
-                ? { background: 'var(--tone-success-bg)', color: 'var(--tone-success-fg)' }
-                : undefined
-            }
-          >
-            {gmailStatus?.configured ? 'Connected' : 'Off'}
-          </span>
-        </button>
-        <button
-          id="support-tab-knowledge"
-          type="button"
-          role="tab"
-          aria-selected={deskSection === 'KNOWLEDGE'}
-          aria-controls="support-panel-knowledge"
-          tabIndex={deskSection === 'KNOWLEDGE' ? 0 : -1}
-          className={`tab-trigger-21st ${deskSection === 'KNOWLEDGE' ? 'active' : ''}`}
-          onClick={() => setDeskSection('KNOWLEDGE')}
-        >
-          <Icon name="zap" size={14} /> Knowledge base <span className="tab-badge">{patternsQuery.data?.patterns?.length ?? 0}</span>
-        </button>
-      </div>
-
+      {deskSection !== 'INBOX' && (
+        <div className="support-panel-scroll">
       {/* ─── Automation & Rules Tab ───────────────────────────── */}
       {deskSection === 'AUTOMATION' && (
         <div id="support-panel-automation" role="tabpanel" aria-labelledby="support-tab-automation" style={{ display: 'grid', gap: '16px', maxWidth: '960px' }}>
@@ -1018,184 +958,154 @@ export function SupportDesk() {
         </div>
       )}
 
-      {/* ─── Inbox & Tickets Tab ──────────────────────────────── */}
-      {deskSection === 'INBOX' && (
-        <div id="support-panel-inbox" role="tabpanel" aria-labelledby="support-tab-inbox">
-          <div className="support-toolbar">
-            <div className="segmented-tabs-container">
-              <button type="button" className={`tab-trigger-21st ${activeTab === 'ALL' ? 'active' : ''}`} onClick={() => setActiveTab('ALL')}>
-                All <span className="tab-badge">{emailsQuery.data?.total ?? 0}</span>
-              </button>
-              <button
-                type="button"
-                className={`tab-trigger-21st ${activeTab === 'HUMAN' ? 'active' : ''}`}
-                style={{ color: activeTab === 'HUMAN' ? 'var(--tone-danger-fg)' : undefined }}
-                onClick={() => setActiveTab('HUMAN')}
-              >
-                Needs human <span className="tab-badge">{emailsQuery.data?.humanQueueCount ?? 0}</span>
-              </button>
-              <button
-                type="button"
-                className={`tab-trigger-21st ${activeTab === 'URGENT' ? 'active' : ''}`}
-                style={{ color: activeTab === 'URGENT' ? 'var(--tone-danger-fg)' : undefined }}
-                onClick={() => setActiveTab('URGENT')}
-              >
-                Urgent <span className="tab-badge">{emailsQuery.data?.urgentCount ?? 0}</span>
-              </button>
-              <button type="button" className={`tab-trigger-21st ${activeTab === 'RETURNS' ? 'active' : ''}`} onClick={() => setActiveTab('RETURNS')}>
-                Returns <span className="tab-badge">{emailsQuery.data?.returnCount ?? 0}</span>
-              </button>
-              <button type="button" className={`tab-trigger-21st ${activeTab === 'REFUNDS' ? 'active' : ''}`} onClick={() => setActiveTab('REFUNDS')}>
-                Refunds
-              </button>
-              <button type="button" className={`tab-trigger-21st ${activeTab === 'DELAYS' ? 'active' : ''}`} onClick={() => setActiveTab('DELAYS')}>
-                Transit delays
-              </button>
-              <button type="button" className={`tab-trigger-21st ${activeTab === 'RESOLVED' ? 'active' : ''}`} onClick={() => setActiveTab('RESOLVED')}>
-                Resolved
-              </button>
-              <button
-                type="button"
-                className={`tab-trigger-21st ${ticketScope === 'archive' ? 'active' : ''}`}
-                onClick={() => setTicketScope((prev) => (prev === 'master' ? 'archive' : 'master'))}
-                title="Master tickets show all emails received from today onward; toggle to inspect older pre-cutover emails"
-              >
-                {ticketScope === 'archive' ? 'Archive (pre-cutover)' : 'Master (today+)'}
-              </button>
-            </div>
+        </div>
+      )}
 
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="button button-secondary"
-                style={{ height: '36px', padding: '0 12px', fontSize: '12.5px' }}
-                disabled={retriageMutation.isPending}
-                onClick={() => retriageMutation.mutate()}
-                title="Re-clean quoted mail, re-classify refund/exchange intent, and refresh grounded drafts"
-              >
-                <Icon name="refresh" size={13} />
-                <span>{retriageMutation.isPending ? 'Refreshing…' : 'Re-triage open'}</span>
-              </button>
-              <div className="search-field" style={{ maxWidth: '300px' }}>
-                <Icon name="search" size={14} />
-                <input
-                  aria-label="Search support tickets by customer, email, or order"
-                  placeholder="Search customer, order #…"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
+      {/* ─── Full-height 3-Pane Frappe Helpdesk Inbox ─────────────── */}
+      {deskSection === 'INBOX' && (
+        <div id="support-panel-inbox" role="tabpanel" aria-labelledby="support-tab-inbox" className="support-3pane">
+          {/* Pane 1: Compact Ticket Queue */}
+          <aside className="support-queue" aria-label="Ticket queue">
+            <div className="support-queue-head">
+              <div className="support-queue-search-row">
+                <div className="support-queue-search">
+                  <Icon name="search" size={13} />
+                  <input
+                    aria-label="Search support tickets by customer, email, or order"
+                    placeholder="Search name, order #…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="support-action-btn"
+                  style={{ height: '30px', padding: '0 8px' }}
+                  disabled={retriageMutation.isPending}
+                  onClick={() => retriageMutation.mutate()}
+                  title="Re-triage open tickets and refresh grounded drafts"
+                  aria-label="Re-triage open tickets"
+                >
+                  <Icon name="refresh" size={12} />
+                </button>
+              </div>
+
+              <div className="support-filter-strip" role="group" aria-label="Ticket filters">
+                <button type="button" className={`support-filter-chip ${activeTab === 'ALL' ? 'is-active' : ''}`} onClick={() => setActiveTab('ALL')}>
+                  All {emailsQuery.data?.total ?? 0}
+                </button>
+                <button type="button" className={`support-filter-chip is-danger ${activeTab === 'HUMAN' ? 'is-active' : ''}`} onClick={() => setActiveTab('HUMAN')}>
+                  Human {emailsQuery.data?.humanQueueCount ?? 0}
+                </button>
+                <button type="button" className={`support-filter-chip ${activeTab === 'URGENT' ? 'is-active' : ''}`} onClick={() => setActiveTab('URGENT')}>
+                  Urgent {emailsQuery.data?.urgentCount ?? 0}
+                </button>
+                <button type="button" className={`support-filter-chip ${activeTab === 'RETURNS' ? 'is-active' : ''}`} onClick={() => setActiveTab('RETURNS')}>
+                  Returns {emailsQuery.data?.returnCount ?? 0}
+                </button>
+                <button type="button" className={`support-filter-chip ${activeTab === 'REFUNDS' ? 'is-active' : ''}`} onClick={() => setActiveTab('REFUNDS')}>
+                  Refunds
+                </button>
+                <button type="button" className={`support-filter-chip ${activeTab === 'DELAYS' ? 'is-active' : ''}`} onClick={() => setActiveTab('DELAYS')}>
+                  Delays
+                </button>
+                <button type="button" className={`support-filter-chip ${activeTab === 'RESOLVED' ? 'is-active' : ''}`} onClick={() => setActiveTab('RESOLVED')}>
+                  Resolved
+                </button>
+                <button
+                  type="button"
+                  className={`support-filter-chip ${ticketScope === 'archive' ? 'is-active' : ''}`}
+                  onClick={() => setTicketScope((prev) => (prev === 'master' ? 'archive' : 'master'))}
+                  title="Master shows tickets from today onward; toggle for older archive"
+                >
+                  {ticketScope === 'archive' ? 'Archive' : 'Today+'}
+                </button>
               </div>
             </div>
-          </div>
 
-          <div className="support-workspace-grid">
-            {/* Queue list */}
-            <Panel style={{ maxHeight: 'calc(100vh - 280px)', overflowY: 'auto', padding: '8px' }}>
-              <div style={{ display: 'grid', gap: '8px' }}>
-                {emailsQuery.isLoading && <LoadingState label="Loading Shopify support tickets…" />}
-                {tickets.length === 0 && !emailsQuery.isLoading && (
-                  <div className="support-empty">
-                    <Icon name="mail" size={28} />
-                    <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--ink)' }}>
-                      {gmailStatus?.configured ? 'No Shopify tickets imported yet' : 'No support tickets in this queue'}
+            <div className="support-queue-list">
+              {emailsQuery.isLoading && <LoadingState label="Loading tickets…" />}
+              {tickets.length === 0 && !emailsQuery.isLoading && (
+                <div className="support-empty" style={{ padding: '28px 16px' }}>
+                  <Icon name="mail" size={24} />
+                  <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--ink)' }}>
+                    {gmailStatus?.configured ? 'No matching tickets' : 'Inbox not connected'}
+                  </div>
+                  <div style={{ fontSize: '11.5px', lineHeight: 1.45 }}>
+                    {gmailStatus?.configured
+                      ? 'Scan last 7/30 days or switch to Archive to view older emails.'
+                      : 'Connect Gmail or send a test inquiry to start.'}
+                  </div>
+                  {gmailStatus?.configured ? (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      <button type="button" className="support-action-btn" disabled={gmailSyncMutation.isPending} onClick={() => gmailSyncMutation.mutate(7)}>
+                        Scan 7d
+                      </button>
+                      <button type="button" className="support-action-btn" disabled={gmailSyncMutation.isPending} onClick={() => gmailSyncMutation.mutate(30)}>
+                        Scan 30d
+                      </button>
                     </div>
-                    <div style={{ fontSize: '12.5px', maxWidth: '280px', lineHeight: 1.5 }}>
-                      {gmailStatus?.configured
-                        ? 'Your inbox started from now forward so old emails do not flood this desk. Scan the last 7 or 30 days to pull existing Shopify customer queries.'
-                        : 'Connect Gmail to pull customer order emails automatically, or simulate an inquiry to test triage.'}
+                  ) : (
+                    <button type="button" className="support-action-btn" onClick={() => setDeskSection('GMAIL')}>
+                      Connect Gmail
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {tickets.map((ticket) => {
+                const isSelected = selectedTicketId === ticket.id
+                const isUrgent = ticket.urgency === 'URGENT'
+                const priorityClass = isUrgent ? 'is-urgent' : ticket.urgency === 'HIGH' ? 'is-high' : 'is-normal'
+                const statusBadge =
+                  ticket.status === 'RESOLVED' || ticket.status === 'CLOSED'
+                    ? 'is-success'
+                    : ticket.status === 'REPLIED'
+                      ? ''
+                      : 'is-warning'
+                return (
+                  <button
+                    key={ticket.id}
+                    type="button"
+                    onClick={() => setSelectedTicketId(ticket.id)}
+                    className={`support-ticket-row ${isUrgent ? 'is-urgent' : ''} ${isSelected ? 'is-selected' : ''}`}
+                  >
+                    <div className="support-row-top">
+                      <span className={`support-priority-dot ${priorityClass}`} aria-hidden="true" />
+                      <span className="support-row-title">{ticket.displaySubject || ticket.subject}</span>
+                      <span className="support-row-time">{compactTime(ticket.createdAt)}</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
-                      {gmailStatus?.configured ? (
-                        <>
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            disabled={gmailSyncMutation.isPending}
-                            onClick={() => gmailSyncMutation.mutate(7)}
-                          >
-                            {gmailSyncMutation.isPending ? 'Scanning…' : 'Scan last 7 days'}
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-secondary"
-                            disabled={gmailSyncMutation.isPending}
-                            onClick={() => gmailSyncMutation.mutate(30)}
-                          >
-                            Scan last 30 days
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-ghost"
-                            disabled={gmailSyncMutation.isPending}
-                            onClick={() => gmailSyncMutation.mutate(undefined)}
-                          >
-                            Sync new
-                          </button>
-                        </>
-                      ) : (
-                        <button type="button" className="button button-primary" onClick={() => setDeskSection('GMAIL')}>
-                          Connect Gmail
-                        </button>
+                    <div className="support-row-mid">
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ticket.fromName || ticket.fromEmail}
+                      </span>
+                      {ticket.shopifyOrderName && (
+                        <span className="mono" style={{ color: 'var(--ink)', fontWeight: 600, fontSize: '10.5px' }}>
+                          {ticket.shopifyOrderName}
+                        </span>
                       )}
                     </div>
-                  </div>
-                )}
-
-                {tickets.map((ticket) => {
-                  const isSelected = selectedTicketId === ticket.id
-                  const isUrgent = ticket.urgency === 'URGENT'
-                  const matchChip = matchSourceLabel(ticket.aiAnalysis?.matchedBy)
-                  return (
-                    <button
-                      key={ticket.id}
-                      type="button"
-                      onClick={() => setSelectedTicketId(ticket.id)}
-                      className={`ticket-card-btn ${isUrgent ? 'is-urgent' : ''} ${isSelected ? 'is-selected' : ''}`}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '5px' }}>
-                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
-                          {isUrgent ? (
-                            <span className="tone-chip tone-chip--danger">Urgent</span>
-                          ) : ticket.urgency === 'HIGH' ? (
-                            <span className="tone-chip tone-chip--warning">High</span>
-                          ) : null}
-                          <span className="tone-chip tone-chip--info">{categoryLabel(ticket.category)}</span>
-                          {ticket.shopifyOrderName && (
-                            <span style={{ fontSize: '12px', color: 'var(--ink)', fontWeight: 600 }}>
-                              {ticket.shopifyOrderName}
-                            </span>
-                          )}
-                          {!ticket.shopifyOrderName && matchChip && (
-                            <span style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{matchChip}</span>
-                          )}
-                        </div>
-                        <span style={{ fontSize: '11.5px', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                          {formatDate(ticket.createdAt)}
+                    <div className="support-row-preview">
+                      {ticket.issueSummary || ticket.cleanLatestText || ticket.bodyText}
+                    </div>
+                    <div className="support-row-foot">
+                      <span className="support-badge-mini">{categoryLabel(ticket.category)}</span>
+                      <span style={{ display: 'inline-flex', gap: '4px', alignItems: 'center' }}>
+                        {ticket.llmHandled && <span className="support-badge-mini">LLM</span>}
+                        {ticket.needsHuman && <span className="support-badge-mini is-danger">Review</span>}
+                        <span className={`support-badge-mini ${statusBadge}`}>
+                          {ticket.status === 'RESOLVED' ? 'Resolved' : ticket.status === 'REPLIED' ? 'Replied' : 'Open'}
                         </span>
-                      </div>
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
 
-                      <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--ink)', marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {ticket.displaySubject || ticket.subject}
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {ticket.issueSummary || ticket.cleanLatestText || ticket.bodyText}
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', fontSize: '12px', color: 'var(--muted)' }}>
-                        <span>{ticket.fromName || ticket.fromEmail}</span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          {ticket.llmHandled && <span className="tone-chip tone-chip--info" style={{ fontSize: '10.5px', padding: '1px 6px' }}>LLM</span>}
-                          {ticket.needsHuman && <span className="tone-chip tone-chip--danger" style={{ fontSize: '10.5px', padding: '1px 6px' }}>Review</span>}
-                          <span style={{ fontWeight: 600, color: ticket.status === 'RESOLVED' ? 'var(--tone-success-fg)' : ticket.status === 'REPLIED' ? 'var(--tone-info-fg)' : 'var(--tone-warning-fg)' }}>
-                            {ticket.status === 'RESOLVED' ? 'Resolved' : ticket.status === 'REPLIED' ? 'Replied' : 'Open'}
-                          </span>
-                        </span>
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            </Panel>
-
+          {/* Pane 2 & 3: Gmail Chat Box + Flat Resolution Sidebar */}
+          <div style={{ height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
             {/* Ticket workspace (Frappe Helpdesk-inspired 2-panel split) */}
             {activeTicket ? (
               <HelpdeskTicketView

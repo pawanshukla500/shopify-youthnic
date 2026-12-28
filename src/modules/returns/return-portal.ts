@@ -297,3 +297,54 @@ export async function requestCodRefundDetails(returnId: number): Promise<boolean
   }
   return true;
 }
+
+/** Manual Support Desk trigger: send (or resend) the /r/:token COD refund form via WhatsApp + Email. */
+export async function sendCodRefundDetailsLink(returnId: number): Promise<{
+  sent: boolean;
+  link: string | null;
+  alreadyShared?: boolean;
+  masked?: string | null;
+  reason?: string;
+}> {
+  if (!config.returnPortal.secret || !refundDetailsKey()) {
+    return {
+      sent: false,
+      link: null,
+      reason: 'RETURN_PORTAL_SECRET / REFUND_DETAILS_KEY are not configured on the server.',
+    };
+  }
+  const record = await loadRecord(returnId);
+  if (!record) return { sent: false, link: null, reason: 'Return record not found.' };
+  if (!isCodOrder(record.order)) return { sent: false, link: null, reason: 'Order is prepaid, not COD.' };
+  if (record.refundDetails && !record.refundDetails.purgedAt) {
+    return {
+      sent: false,
+      link: returnPortalLink(returnId),
+      alreadyShared: true,
+      masked: record.refundDetails.masked,
+      reason: 'Customer already submitted payout details.',
+    };
+  }
+  if (!canShareRefundDetails(record)) {
+    return { sent: false, link: null, reason: 'This return is not eligible for COD payout details collection.' };
+  }
+  const link = returnPortalLink(returnId);
+  if (!link) return { sent: false, link: null, reason: 'Could not sign return portal link.' };
+
+  await prisma.return.update({
+    where: { id: returnId },
+    data: { refundDetailsRequestedAt: new Date() },
+  });
+  await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+  await recordAccountTrailEvent({
+    orderId: record.orderId,
+    returnId,
+    eventType: 'REFUND_DETAILS_LINK_SENT',
+    actorType: 'USER',
+    source: 'SUPPORT_DESK',
+    status: 'COMPLETED',
+    note: 'Sent COD refund details form link via WhatsApp and Email',
+  }).catch(() => {});
+
+  return { sent: true, link };
+}

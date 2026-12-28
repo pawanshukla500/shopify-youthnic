@@ -13,7 +13,9 @@ import {
   DEFAULT_AUTOMATION_CONFIG,
   buildOrderGroundedReply,
   classifyShopifySupportEmail,
+  detectExchangeDispatchIssue,
   extractCandidateOrderNumbers,
+  findCodReturnNeedingDetails,
   getAutomationConfig,
   shouldAutoReplyTicket,
   updateAutomationConfig,
@@ -123,8 +125,80 @@ describe('support-shopify-filter', () => {
 
   it('extracts candidate order numbers across common customer phrasing', () => {
     expect(
-      extractCandidateOrderNumbers('Order #26YOU7009 and order number is 5752, plus #6176 and 26YOU1234')
-    ).toEqual(['26YOU7009', '5752', '6176', '26YOU1234']);
+      extractCandidateOrderNumbers('Order #26YOU7009 and order number is 5752, plus #6176 and 26YOU1234 and #26YOU6924-EX-FWD')
+    ).toEqual(['26YOU7009', '5752', '6176', '26YOU6924-EX-FWD', '26YOU6924', '26YOU1234']);
+  });
+
+  it('detects Hinglish queries, existing thread replies, critical undispatched -EX-FWD orders, and COD refund links', () => {
+    const base = {
+      fromEmail: 'naina@gmail.com',
+      ownEmail: 'contact@youthnic.com',
+      headers: {},
+      matchedOrderByNumber: false,
+      matchedOrderByEmail: false,
+      config: { shopifyOnlyFilter: true, skipNewsletters: true },
+    };
+
+    expect(
+      classifyShopifySupportEmail({ ...base, subject: 'Re: Kurta review', bodyText: 'Mera refund abhi tak nhi aaya' })
+    ).toMatchObject({ accepted: true, matchedBy: 'KEYWORD' });
+    expect(
+      classifyShopifySupportEmail({
+        ...base,
+        subject: 'Re: Kurta review',
+        bodyText: 'I have already sent it.',
+        matchedByExistingThread: true,
+      })
+    ).toMatchObject({ accepted: true, matchedBy: 'THREAD' });
+
+    // Nikita scenario: #26YOU6924 + undispatched #26YOU6924-EX-FWD
+    const nikitaOrders = [
+      { id: 1, shopifyOrderName: '#26YOU6924', status: 'DELIVERED', returns: [{ isExchange: true, returnStatus: 'PICKED_UP' }] },
+      { id: 2, shopifyOrderName: '#26YOU6924-EX-FWD', status: 'NEW', shipment: null },
+    ];
+    const exAlert = detectExchangeDispatchIssue(nikitaOrders);
+    expect(exAlert).toMatchObject({
+      isCritical: true,
+      parentOrderName: '#26YOU6924',
+      exchangeOrderId: 2,
+      exchangeOrderName: '#26YOU6924-EX-FWD',
+    });
+    const exReply = buildOrderGroundedReply({
+      customerName: 'Nikita Prajapati',
+      category: 'EXCHANGE_REQUEST',
+      order: nikitaOrders[0],
+      exchangeAlert: exAlert,
+    });
+    expect(exReply).toContain('#26YOU6924-EX-FWD');
+    expect(exReply).toContain('CRITICAL');
+    expect(exReply).not.toContain('delhivery.com/track');
+
+    // Naina scenario: #26YOU6808 COD return missing payout details -> includes secure /r/:token link
+    const nainaOrder = {
+      id: 3,
+      shopifyOrderName: '#26YOU6808',
+      status: 'DELIVERED',
+      paymentMethod: 'COD',
+      returns: [{ id: 88, isExchange: false, returnStatus: 'IN_TRANSIT', refundDetails: null }],
+    };
+    expect(findCodReturnNeedingDetails(nainaOrder)?.id).toBe(88);
+    const codReply = buildOrderGroundedReply({
+      customerName: 'Naina Tomar',
+      category: 'REFUND_STATUS',
+      order: nainaOrder,
+      codPortalLink: 'https://shopify.youthnic.shop/r/88.1999999999.abc',
+    });
+    expect(codReply).toContain('Cash on Delivery (COD)');
+    expect(codReply).toContain('https://shopify.youthnic.shop/r/88.1999999999.abc');
+    expect(shouldAutoReplyTicket({
+      config: { ...DEFAULT_AUTOMATION_CONFIG, autoReplyRefundStatus: true },
+      category: 'REFUND_STATUS',
+      sentiment: 'NEUTRAL',
+      urgency: 'NORMAL',
+      confidence: 0.99,
+      hasMatchedOrder: true,
+      matchedBy: 'THREAD',
+    })).toBe(false);
   });
 
   it('builds factual replies grounded in Velocity, Delhivery, returnStatus, and refund RRN', () => {

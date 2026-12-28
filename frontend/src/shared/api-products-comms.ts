@@ -338,6 +338,25 @@ export async function regenerateSupportDraft(id: number | string): Promise<{
   return response.data
 }
 
+export async function sendCodRefundFormLink(
+  ticketId: number | string,
+  returnId?: number
+): Promise<{
+  success: boolean
+  returnId: number
+  sent: boolean
+  alreadyShared?: boolean
+  masked?: string | null
+  link: string | null
+  reason?: string
+}> {
+  const response = await api.post(
+    `/api/support/emails/${ticketId}/send-cod-refund-link`,
+    returnId ? { returnId } : undefined
+  )
+  return response.data
+}
+
 export async function disconnectSupportGmail(): Promise<{
   disconnected: boolean
   source: 'db' | 'env' | 'none'

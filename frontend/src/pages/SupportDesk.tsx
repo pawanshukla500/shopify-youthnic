@@ -11,6 +11,7 @@ import {
   getSupportAutomationConfig,
   updateSupportAutomationConfig,
   regenerateSupportDraft,
+  sendCodRefundFormLink,
   getSupportEmails,
   getSupportEmail,
   ingestInboundEmail,
@@ -29,7 +30,7 @@ import type { SupportAutomationConfig } from '../shared/types'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import './SupportDesk.css'
 
-type FilterTab = 'ALL' | 'URGENT' | 'RETURNS' | 'DELAYS' | 'RESOLVED'
+type FilterTab = 'ALL' | 'URGENT' | 'RETURNS' | 'REFUNDS' | 'DELAYS' | 'RESOLVED'
 type DeskSection = 'INBOX' | 'AUTOMATION' | 'GMAIL' | 'KNOWLEDGE'
 
 const DEFAULT_AUTOMATION: SupportAutomationConfig = {
@@ -42,9 +43,10 @@ const DEFAULT_AUTOMATION: SupportAutomationConfig = {
   minConfidence: 0.9,
 }
 
-function matchSourceLabel(matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'KEYWORD'): string | null {
+function matchSourceLabel(matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD'): string | null {
   if (matchedBy === 'ORDER_NUMBER') return 'Order #'
   if (matchedBy === 'CUSTOMER_EMAIL') return 'Customer email'
+  if (matchedBy === 'THREAD') return 'Thread reply'
   if (matchedBy === 'KEYWORD') return 'Keyword'
   return null
 }
@@ -208,6 +210,21 @@ export function SupportDesk() {
     onError: (err) => toast.toast('error', `Could not rebuild draft: ${apiError(err)}`),
   })
 
+  const codFormMutation = useMutation({
+    mutationFn: ({ ticketId, returnId }: { ticketId: number; returnId?: number }) =>
+      sendCodRefundFormLink(ticketId, returnId),
+    onSuccess: (res) => {
+      if (res.alreadyShared) {
+        toast.toast('success', `Customer already submitted payout details: ${res.masked || 'on file'}.`)
+      } else {
+        toast.toast('success', 'Secure UPI / bank refund form sent via WhatsApp and Email.')
+      }
+      queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+    },
+    onError: (err) => toast.toast('error', `Could not send COD refund form: ${apiError(err)}`),
+  })
+
   const handleConnectGmail = async () => {
     try {
       setIsConnectingGmail(true)
@@ -227,6 +244,7 @@ export function SupportDesk() {
       let status: string | undefined
       if (activeTab === 'URGENT') urgency = 'URGENT'
       else if (activeTab === 'RETURNS') category = 'RETURN_REQUEST'
+      else if (activeTab === 'REFUNDS') category = 'REFUND_STATUS'
       else if (activeTab === 'DELAYS') category = 'TRANSIT_DELAY'
       else if (activeTab === 'RESOLVED') status = 'RESOLVED'
       return getSupportEmails({ urgency, category, status, search: debouncedSearch || undefined })
@@ -381,6 +399,11 @@ export function SupportDesk() {
   const lastSummary = gmailStatus?.lastSyncSummary
   const redirectUri = gmailStatus?.redirectUri || `${window.location.origin}/api/support/gmail/oauth/callback`
   const latestReturn = activeTicket?.order?.returns?.[0]
+  const codReturn = activeTicket?.order?.returns?.find((r) => !r.isExchange && r.returnStatus !== 'CANCELLED')
+  const isCodTicketOrder = /cod|cash/i.test(String(activeTicket?.order?.paymentMethod || ''))
+  const codShared = codReturn?.refundDetails && !codReturn.refundDetails.purgedAt ? codReturn.refundDetails : null
+  const exchangeAlert = activeTicket?.aiAnalysis?.exchangeAlert
+  const relatedOrders = activeTicket?.aiAnalysis?.relatedOrders || []
   const activeShipment = activeTicket?.order?.shipment
   const activeIsVelocity = isVelocityCourier(activeShipment?.courier, undefined, activeShipment?.waybillNumber)
   const activeCourierName = activeIsVelocity ? 'Velocity' : activeShipment?.courier || 'Delhivery'
@@ -951,6 +974,9 @@ export function SupportDesk() {
               <button type="button" className={`tab-trigger-21st ${activeTab === 'RETURNS' ? 'active' : ''}`} onClick={() => setActiveTab('RETURNS')}>
                 Returns <span className="tab-badge">{emailsQuery.data?.returnCount ?? 0}</span>
               </button>
+              <button type="button" className={`tab-trigger-21st ${activeTab === 'REFUNDS' ? 'active' : ''}`} onClick={() => setActiveTab('REFUNDS')}>
+                Refunds
+              </button>
               <button type="button" className={`tab-trigger-21st ${activeTab === 'DELAYS' ? 'active' : ''}`} onClick={() => setActiveTab('DELAYS')}>
                 Transit delays
               </button>
@@ -1193,6 +1219,67 @@ export function SupportDesk() {
                       {activeTicket.order.hasUrgentSupport && (
                         <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--tone-danger-fg)', background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', borderRadius: 'var(--radius-md)', padding: '6px 10px' }}>
                           Order flag: {activeTicket.order.supportFlag || 'Urgent support'}
+                        </div>
+                      )}
+
+                      {exchangeAlert?.isCritical && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px', color: 'var(--tone-danger-fg)', background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
+                          <div>
+                            <strong>Critical exchange pending dispatch:</strong> {exchangeAlert.exchangeOrderName || 'Replacement'} for {exchangeAlert.parentOrderName || activeTicket.order.shopifyOrderName} has not been dispatched yet.
+                          </div>
+                          {exchangeAlert.exchangeOrderId && (
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                              onClick={() => navigate(`/orders/${exchangeAlert.exchangeOrderId}`)}
+                            >
+                              Open exchange order
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {relatedOrders.length > 1 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '12px' }}>
+                          <span style={{ color: 'var(--muted)' }}>All customer orders:</span>
+                          {relatedOrders.map((ro) => (
+                            <button
+                              key={ro.id}
+                              type="button"
+                              className={`tone-chip ${ro.undispatched && ro.isExchangeForward ? 'tone-chip--danger' : 'tone-chip--info'}`}
+                              style={{ cursor: 'pointer', border: 0 }}
+                              onClick={() => navigate(`/orders/${ro.id}`)}
+                              title={`Open ${ro.shopifyOrderName}`}
+                            >
+                              {ro.shopifyOrderName} · {ro.status}
+                              {ro.undispatched && ro.isExchangeForward ? ' (Not dispatched)' : ''}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {isCodTicketOrder && codReturn && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
+                          <div>
+                            <strong style={{ color: 'var(--ink)' }}>COD refund payout details:</strong>{' '}
+                            {codShared ? (
+                              <span style={{ color: 'var(--tone-success-fg)' }}>Received ({codShared.masked})</span>
+                            ) : (
+                              <span style={{ color: 'var(--muted)' }}>Not shared yet — send the secure UPI / bank form link.</span>
+                            )}
+                          </div>
+                          {!codShared && (
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                              disabled={codFormMutation.isPending}
+                              onClick={() => codFormMutation.mutate({ ticketId: activeTicket.id, returnId: codReturn.id })}
+                            >
+                              {codFormMutation.isPending ? 'Sending…' : 'Send refund form (WhatsApp + Email)'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

@@ -15,9 +15,13 @@ import firebaseService from '../modules/firebase/firebase.service';
 import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
 import {
   buildOrderGroundedReply,
+  detectExchangeDispatchIssue,
+  findCodReturnNeedingDetails,
   getAutomationConfig,
   updateAutomationConfig,
 } from '../modules/support/support-shopify-filter';
+import { returnPortalLink } from '../modules/returns/portal-link';
+import { sendCodRefundDetailsLink } from '../modules/returns/return-portal';
 import emailAnalyzerService from '../modules/ai/email-analyzer.service';
 import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
 import metaLlmService from '../modules/ai/meta-llm.service';
@@ -193,6 +197,17 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
                   refundRrn: true,
                   refundArn: true,
                   refundAmount: true,
+                  exchangeForwardAwb: true,
+                  exchangeForwardStatus: true,
+                  refundDetails: {
+                    select: {
+                      id: true,
+                      method: true,
+                      masked: true,
+                      updatedAt: true,
+                      purgedAt: true,
+                    },
+                  },
                 },
               },
             },
@@ -259,7 +274,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
           include: {
             shipment: true,
             items: true,
-            returns: { orderBy: { createdAt: 'desc' } },
+            returns: { orderBy: { createdAt: 'desc' }, include: { refundDetails: true } },
             emailLogs: {
               orderBy: { createdAt: 'desc' },
               take: 5,
@@ -903,19 +918,95 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
     const id = parseInt(req.params.id, 10);
     const ticket = await prisma.inboundEmail.findUnique({
       where: { id },
-      include: { order: { include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3 } } } },
+      include: {
+        order: {
+          include: {
+            shipment: true,
+            items: true,
+            returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } },
+          },
+        },
+      },
     });
     if (!ticket) {
       res.status(404).json({ success: false, error: 'Support ticket not found.' });
       return;
     }
+
+    let relatedOrders: any[] = ticket.order ? [ticket.order] : [];
+    if (ticket.order?.shopifyOrderName) {
+      const baseName = String(ticket.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const siblings = await prisma.order
+        .findMany({
+          where: {
+            OR: [
+              { shopifyOrderName: { equals: baseName, mode: 'insensitive' } },
+              { shopifyOrderName: { startsWith: `${baseName}-`, mode: 'insensitive' } },
+            ],
+          },
+          include: {
+            shipment: true,
+            items: true,
+            returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } },
+          },
+        })
+        .catch(() => []);
+      const byId = new Map<number, any>();
+      for (const o of [...relatedOrders, ...siblings]) {
+        if (o?.id) byId.set(o.id, o);
+      }
+      relatedOrders = [...byId.values()];
+    }
+
+    const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
+    const codPendingReturn = findCodReturnNeedingDetails(ticket.order);
+    const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+
     const draft = buildOrderGroundedReply({
       customerName: ticket.fromName,
       category: ticket.category,
       order: ticket.order,
+      exchangeAlert,
+      codPortalLink,
     });
     await prisma.inboundEmail.update({ where: { id }, data: { suggestedReply: draft } });
-    res.json({ success: true, draft });
+    res.json({ success: true, draft, exchangeAlert, codReturnId: codPendingReturn?.id || null });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const ticket = await prisma.inboundEmail.findUnique({
+      where: { id },
+      include: {
+        order: {
+          include: {
+            returns: { orderBy: { createdAt: 'desc' }, include: { refundDetails: true } },
+          },
+        },
+      },
+    });
+    if (!ticket) {
+      res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      return;
+    }
+    const returnIdInput = Number(req.body?.returnId || 0);
+    const codRet = returnIdInput
+      ? ticket.order?.returns?.find((r) => r.id === returnIdInput) || null
+      : findCodReturnNeedingDetails(ticket.order) || ticket.order?.returns?.find((r) => !r.isExchange) || null;
+    if (!codRet) {
+      res.status(400).json({ success: false, error: 'No eligible COD return found for this ticket.' });
+      return;
+    }
+    const result = await sendCodRefundDetailsLink(codRet.id);
+    if (!result.sent && !result.alreadyShared) {
+      res.status(result.reason?.includes('not configured') ? 503 : 400).json({ success: false, error: result.reason || 'Could not send COD refund form link.', ...result });
+      return;
+    }
+    res.json({ success: true, returnId: codRet.id, ...result });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -934,6 +1025,7 @@ export function registerSupportWebhooksRoutes(router: Router): void {
   router.post('/support/gmail/sync', handle_post_support_gmail_sync);
   router.get('/support/emails/:id', handle_get_support_emails_id);
   router.post('/support/emails/:id/draft', handle_post_support_emails_id_draft);
+  router.post('/support/emails/:id/send-cod-refund-link', handle_post_support_emails_id_cod_refund_link);
   router.post('/support/emails/:id/reply', handle_post_support_emails_id_reply);
   router.post('/support/emails/:id/learn', handle_post_support_emails_id_learn);
   router.get('/support/customer-history/:key', handle_get_support_customer_history_key);

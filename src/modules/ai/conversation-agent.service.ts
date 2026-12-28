@@ -4,6 +4,14 @@ import agentMemoryService, { CustomerAgentMemory } from './agent-memory.service'
 import firebaseService from '../firebase/firebase.service';
 import delhiveryService from '../delhivery/delhivery.service';
 import logger from '../../utils/logger';
+import { isVelocityCourier } from '../../utils/courier';
+import { returnPortalLink } from '../returns/portal-link';
+import {
+  detectExchangeDispatchIssue,
+  extractCandidateOrderNumbers,
+  findCodReturnNeedingDetails,
+  type ExchangeDispatchAlert,
+} from '../support/support-shopify-filter';
 
 export interface AgentExecutionResult {
   analysis: ConversationAnalysisPayload;
@@ -15,20 +23,18 @@ export interface AgentExecutionResult {
   }>;
   customerMemory: CustomerAgentMemory;
   matchedOrder?: any;
+  relatedOrders?: any[];
+  exchangeAlert?: ExchangeDispatchAlert | null;
 }
 
 export class ConversationAgentService {
   /**
-   * Extract potential order number from text (#26YOU5752, #5752, 26YOU5752, etc.)
+   * Extract potential order number from text (#26YOU6924-EX-FWD, #26YOU5752, #5752, etc.)
    */
   public extractOrderNumber(text: string): string | null {
     if (!text) return null;
-    const match = text.match(/(?:#|order\s*id\s*[:#-]?\s*|order\s*#?\s*)([0-9]{4,6}|26YOU[0-9]{4,6})/i);
-    if (match && match[1]) {
-      return match[1].toUpperCase();
-    }
-    const hashMatch = text.match(/#([0-9A-Z]{4,12})/i);
-    return hashMatch ? hashMatch[1].toUpperCase() : null;
+    const candidates = extractCandidateOrderNumbers(text);
+    return candidates[0] || null;
   }
 
   /**
@@ -59,41 +65,86 @@ export class ConversationAgentService {
     // 1. Hydrate customer memory from Firebase Realtime Database
     const initialMemory = await agentMemoryService.getMemory(customerIdentifier);
 
-    // 2. Resolve matching order from database
-    const extractedNum = orderNumberHint || this.extractOrderNumber(fullMessage) || initialMemory.shortTermContext?.activeOrderName?.replace('#', '');
+    // 2. Resolve exact matching order AND all related/sibling orders (including -EX-FWD)
+    const orderInclude = {
+      shipment: true,
+      items: true,
+      returns: {
+        orderBy: { createdAt: 'desc' as const },
+        include: { refundDetails: true },
+      },
+    };
+    const candidates = orderNumberHint
+      ? [orderNumberHint.replace(/^#/, '').toUpperCase()]
+      : extractCandidateOrderNumbers(fullMessage);
+    if (candidates.length === 0 && initialMemory.shortTermContext?.activeOrderName) {
+      candidates.push(initialMemory.shortTermContext.activeOrderName.replace(/^#/, '').toUpperCase());
+    }
+
     let matchedOrder: any = null;
-
-    if (extractedNum) {
-      matchedOrder = await prisma.order.findFirst({
-        where: {
-          OR: [
-            { shopifyOrderName: { contains: extractedNum, mode: 'insensitive' } },
-            { shopifyOrderId: { contains: extractedNum, mode: 'insensitive' } },
-          ],
-        },
-        include: {
-          shipment: true,
-          items: true,
-        },
-      });
+    for (const rawNum of candidates) {
+      const clean = rawNum.replace(/^#/, '').trim();
+      if (!clean) continue;
+      const orClauses: any[] = [
+        { shopifyOrderName: { equals: clean, mode: 'insensitive' } },
+        { shopifyOrderName: { equals: `#${clean}`, mode: 'insensitive' } },
+        { shopifyOrderId: { equals: clean } },
+      ];
+      if (/^\d+$/.test(clean)) {
+        orClauses.push({ shopifyOrderNumber: Number(clean) });
+      }
+      matchedOrder = await prisma.order.findFirst({ where: { OR: orClauses }, include: orderInclude });
+      if (matchedOrder) break;
     }
 
-    // Fallback: match by customer email or phone
-    if (!matchedOrder && customerIdentifier) {
-      const isEmail = customerIdentifier.includes('@');
-      matchedOrder = await prisma.order.findFirst({
-        where: isEmail
-          ? { customerEmail: { equals: customerIdentifier, mode: 'insensitive' } }
-          : { customerPhone: { contains: customerIdentifier.replace(/[^0-9]/g, '').slice(-10) } },
-        orderBy: { createdAt: 'desc' },
-        include: {
-          shipment: true,
-          items: true,
-        },
-      });
+    // Fallback: match by customer email or phone when order # is absent.
+    const isEmail = Boolean(customerIdentifier && customerIdentifier.includes('@'));
+    let relatedOrders: any[] = [];
+    if (customerIdentifier) {
+      const digits = customerIdentifier.replace(/[^0-9]/g, '').slice(-10);
+      relatedOrders = await prisma.order
+        .findMany({
+          where: isEmail
+            ? { customerEmail: { equals: customerIdentifier, mode: 'insensitive' } }
+            : digits.length >= 10
+              ? { customerPhone: { contains: digits } }
+              : { id: -1 },
+          orderBy: { createdAt: 'desc' },
+          take: 6,
+          include: orderInclude,
+        })
+        .catch(() => []);
+      if (!matchedOrder && relatedOrders.length > 0) {
+        matchedOrder = relatedOrders[0];
+      }
     }
 
-    // 3. Run Meta LLM Analysis using muse-spark-1.3-contributor
+    // Always pull sibling orders (e.g. #26YOU6924 <-> #26YOU6924-EX-FWD).
+    if (matchedOrder?.shopifyOrderName) {
+      const baseName = String(matchedOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const siblings = await prisma.order
+        .findMany({
+          where: {
+            OR: [
+              { shopifyOrderName: { equals: baseName, mode: 'insensitive' } },
+              { shopifyOrderName: { startsWith: `${baseName}-`, mode: 'insensitive' } },
+            ],
+          },
+          include: orderInclude,
+        })
+        .catch(() => []);
+      const byId = new Map<number, any>();
+      for (const o of [matchedOrder, ...siblings, ...relatedOrders]) {
+        if (o?.id) byId.set(o.id, o);
+      }
+      relatedOrders = [...byId.values()];
+    }
+
+    const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
+    const codPendingReturn = findCodReturnNeedingDetails(matchedOrder);
+    const codPortalLink = codPendingReturn ? returnPortalLink(codPendingReturn.id) : null;
+
+    // 3. Run Meta LLM Analysis using muse-spark-1.3-contributor with full multi-order context
     const analysis = await metaLlmService.analyzeConversation({
       customerIdentifier,
       inboundText: text,
@@ -101,7 +152,15 @@ export class ConversationAgentService {
       subject,
       customerMemory: initialMemory,
       orderDetails: matchedOrder,
+      relatedOrders,
+      exchangeAlert,
+      codPortalLink,
     });
+
+    if (exchangeAlert?.isCritical) {
+      analysis.urgency = 'URGENT';
+      analysis.summary = exchangeAlert.reason;
+    }
 
     const triggeredActions: Array<{
       actionType: string;
@@ -112,8 +171,34 @@ export class ConversationAgentService {
 
     // 4. Autonomous Action Execution Engine
     if (autoExecuteActions) {
-      // Action: Flag Order in Database for urgent attention
-      if (
+      // Action: Flag parent AND undispatched -EX-FWD orders as CRITICAL for the order processing team
+      if (exchangeAlert?.isCritical) {
+        const targets = relatedOrders.filter(
+          (o) =>
+            o.id === matchedOrder?.id ||
+            o.id === exchangeAlert.exchangeOrderId ||
+            String(o.shopifyOrderName || '').toUpperCase() === String(exchangeAlert.parentOrderName || '').toUpperCase()
+        );
+        for (const target of targets) {
+          try {
+            await prisma.order.update({
+              where: { id: target.id },
+              data: {
+                hasUrgentSupport: true,
+                supportFlag: 'CRITICAL_EXCHANGE_DISPATCH_PENDING',
+              },
+            });
+            triggeredActions.push({
+              actionType: 'FLAG_ORDER_URGENT',
+              description: `Flagged ${target.shopifyOrderName} as CRITICAL_EXCHANGE_DISPATCH_PENDING`,
+              success: true,
+              data: { orderId: target.id, flag: 'CRITICAL_EXCHANGE_DISPATCH_PENDING' },
+            });
+          } catch (flagErr: any) {
+            logger.error('Failed to flag exchange order', { orderId: target.id, error: flagErr.message });
+          }
+        }
+      } else if (
         matchedOrder &&
         (analysis.urgency === 'URGENT' ||
           analysis.urgency === 'HIGH' ||
@@ -144,8 +229,12 @@ export class ConversationAgentService {
         }
       }
 
-      // Action: Live Delhivery Tracking Refresh on transit delay queries
-      if (analysis.intent === 'TRANSIT_DELAY' && matchedOrder?.shipment?.waybillNumber) {
+      // Action: Live Delhivery Tracking Refresh only for Delhivery shipments (never Velocity)
+      if (
+        analysis.intent === 'TRANSIT_DELAY' &&
+        matchedOrder?.shipment?.waybillNumber &&
+        !isVelocityCourier(matchedOrder.shipment.courier, undefined, matchedOrder.shipment.waybillNumber)
+      ) {
         try {
           const trackRes = await delhiveryService.trackShipment(matchedOrder.shipment.waybillNumber);
           if (trackRes?.status) {
@@ -244,6 +333,8 @@ export class ConversationAgentService {
       triggeredActions,
       customerMemory: updatedMemory,
       matchedOrder,
+      relatedOrders,
+      exchangeAlert,
     };
   }
 }

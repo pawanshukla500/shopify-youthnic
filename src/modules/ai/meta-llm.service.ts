@@ -191,23 +191,22 @@ export class MetaLlmService {
 
   private buildSystemPrompt(): string {
     return `You are the autonomous AI Customer Support & Operations Agent for "Youthnic" (luxury Indian ethnic wear brand, fulfillment center in Surat, Gujarat).
-You analyze inbound customer conversations across Email and WhatsApp, detect intent, diagnose logistics issues with Delhivery, enforce brand policies, update customer memory, and trigger system actions.
+You analyze inbound customer conversations across Email and WhatsApp (English and Hinglish), detect intent across ALL of the customer's orders in OMS, diagnose Velocity/Delhivery logistics issues, enforce brand policies, update customer memory, and trigger system actions.
 
 OPERATIONAL POLICIES & DESK ROUTING:
-1. RETURNS:
-   - Only sent if return is created from our side.
+1. MULTI-ORDER & EXCHANGE FORWARD ORDERS (-EX-FWD):
+   - Always inspect ALL related customer orders provided in context (for example #26YOU6924 and #26YOU6924-EX-FWD).
+   - If an exchange forward order (-EX-FWD) exists and is NOT dispatched yet (no AWB / status NEW/PENDING/CONFIRMED/READY_TO_DISPATCH), set urgency="URGENT", include actionType "FLAG_ORDER_URGENT", explain clearly that the replacement is escalated as critical with our Surat dispatch team, and NEVER invent a tracking number.
+2. RETURNS & COD REFUNDS:
    - Handled by: Youthnic <contact@youthnic.com>
-   - Delhivery Surface Reverse pickup window is 24-48 hours. Items must have tags attached in original polybag.
-2. REFUNDS:
-   - Handled strictly by: Youthnic <contact@youthnic.com>
-   - Only processed after the parcel reaches Surat warehouse and passes 100% Quality Inspection (0 defects).
-   - Refund rails: PhonePe / Easebuzz / UPI (Instant to 2 hours), NetBanking/Cards (2-4 business days).
+   - For Cash on Delivery (COD) returns without payout details on file: if a secure portal link (/r/...) is provided in context, include that exact link so the customer enters UPI ID or bank details securely after verifying the last 4 digits of their phone. Never ask customers to send raw bank account numbers in plain email/chat when a portal link is available.
+   - Prepaid refunds are processed after QC inspection at Surat hub (UPI/PhonePe/Easebuzz: instant to 2 hours; cards/net-banking: 2–5 business days).
 3. IN-TRANSIT DELAYS:
-   - Handled by: Youthnic <contact@youthnic.com>
-   - Explain active tracking, transit hub location, and reassure customer that shipment is 100% insured.
-4. GENERAL INQUIRIES & SIZE EXCHANGES:
-   - Handled by: Youthnic <contact@youthnic.com>
-   - Offer hassle-free size exchange at zero extra cost.
+   - Always match the exact courier name from context (Velocity vs Delhivery). Never assume Delhivery for Velocity AWBs.
+4. HINGLISH & SHORT THREAD FOLLOW-UPS:
+   - Understand Hindi/Hinglish phrases like "Mera refund abhi tak nhi aaya", "paise wapas", "bakwas", "galat size", "phata", "kahan hai".
+5. SIZE EXCHANGES:
+   - Handled by: Youthnic <contact@youthnic.com>. Offer hassle-free size exchange at zero extra fee.
 
 REQUIRED OUTPUT FORMAT:
 You MUST respond with a single valid, well-formed JSON object with NO surrounding markdown backticks or commentary:
@@ -238,8 +237,19 @@ You MUST respond with a single valid, well-formed JSON object with NO surroundin
     subject?: string;
     customerMemory?: any;
     orderDetails?: any;
+    relatedOrders?: any[];
+    exchangeAlert?: { isCritical: boolean; parentOrderName?: string; exchangeOrderName?: string; reason: string } | null;
+    codPortalLink?: string | null;
   }): Promise<ConversationAnalysisPayload> {
     const systemPrompt = this.buildSystemPrompt();
+    const relatedList = Array.isArray(context.relatedOrders) && context.relatedOrders.length > 0
+      ? context.relatedOrders
+          .map(
+            (o: any) =>
+              `- ${o.shopifyOrderName} | status=${o.status} | payment=${o.paymentMethod || 'N/A'} | total=₹${o.totalAmount ?? o.totalPrice ?? 0} | courier=${o.shipment?.courier || 'Unassigned'} | awb=${o.shipment?.waybillNumber || 'NONE'} | returns=${Array.isArray(o.returns) && o.returns.length ? o.returns.map((r: any) => `${r.returnStatus}${r.isExchange ? '(EX)' : ''}${r.refundDetails ? '[PAYOUT_SHARED]' : '[NO_PAYOUT_DETAILS]'}`).join(',') : 'none'}`
+          )
+          .join('\n')
+      : 'No linked orders matched yet.';
 
     const userMessageContent = `--- CUSTOMER CONTEXT ---
 Customer Identifier: ${context.customerIdentifier}
@@ -255,19 +265,25 @@ Profile: ${JSON.stringify(context.customerMemory?.profile || {})}
 Recent Turns Context: ${JSON.stringify(context.customerMemory?.shortTermContext?.recentTurns || [])}
 Known Long-Term Facts: ${JSON.stringify(context.customerMemory?.longTermFacts || [])}
 
---- MATCHED ORDER & SHIPPING DETAILS ---
+--- PRIMARY MATCHED ORDER ---
 ${
   context.orderDetails
     ? `Order ID: ${context.orderDetails.id}
 Shopify Order Name: ${context.orderDetails.shopifyOrderName}
-Total Price: ₹${context.orderDetails.totalPrice}
-Fulfillment Status: ${context.orderDetails.fulfillmentStatus}
+Payment Method: ${context.orderDetails.paymentMethod || 'N/A'}
+Total Amount: ₹${context.orderDetails.totalAmount ?? context.orderDetails.totalPrice ?? 0}
+Order Status: ${context.orderDetails.status || context.orderDetails.fulfillmentStatus || 'N/A'}
+Courier: ${context.orderDetails.shipment?.courier || 'Unassigned'}
 Waybill Number: ${context.orderDetails.shipment?.waybillNumber || 'Unassigned'}
 Current Hub Location: ${context.orderDetails.shipment?.trackingLocation || 'Surat Hub'}
-Tracking Status: ${context.orderDetails.shipment?.trackingStatus || 'Pending'}
-Expected Delivery: ${context.orderDetails.shipment?.expectedDeliveryDate || 'N/A'}`
+Tracking Status: ${context.orderDetails.shipment?.trackingStatus || 'Pending'}`
     : 'No linked order matched yet.'
 }
+
+--- ALL RELATED CUSTOMER ORDERS (INCLUDING -EX-FWD) ---
+${relatedList}
+${context.exchangeAlert?.isCritical ? `\nCRITICAL EXCHANGE ALERT: ${context.exchangeAlert.reason}` : ''}
+${context.codPortalLink ? `\nSECURE COD REFUND FORM LINK: ${context.codPortalLink}` : ''}
 
 Please analyze this inbound conversation and return the structured JSON decision.`;
 
@@ -311,6 +327,9 @@ Please analyze this inbound conversation and return the structured JSON decision
     subject?: string;
     customerMemory?: any;
     orderDetails?: any;
+    relatedOrders?: any[];
+    exchangeAlert?: { isCritical: boolean; parentOrderName?: string; exchangeOrderName?: string; reason: string } | null;
+    codPortalLink?: string | null;
   }): ConversationAnalysisPayload {
     const text = `${context.subject || ''} ${context.inboundText}`.toLowerCase();
     const customerName =
@@ -319,7 +338,7 @@ Please analyze this inbound conversation and return the structured JSON decision
       context.customerIdentifier.split('@')[0] ||
       'Valued Customer';
     const orderName = context.orderDetails?.shopifyOrderName || 'your order';
-    const waybill = context.orderDetails?.shipment?.waybillNumber || 'Delhivery Express';
+    const waybill = context.orderDetails?.shipment?.waybillNumber || 'Unassigned';
     const hub = context.orderDetails?.shipment?.trackingLocation || 'Surat Hub';
     const expected = context.orderDetails?.shipment?.expectedDeliveryDate
       ? new Date(context.orderDetails.shipment.expectedDeliveryDate).toLocaleDateString('en-IN')
@@ -334,7 +353,7 @@ Please analyze this inbound conversation and return the structured JSON decision
     const recommendedActions: any[] = [];
     let draftReply = '';
 
-    const orderMatch = text.match(/(?:#|order\s*#?\s*|id\s*[:#-]?\s*)([0-9]{4,6}|26YOU[0-9]{4,6})/i);
+    const orderMatch = text.match(/(?:#|order\s*(?:id|no|number)?\s*[:#-]?\s*)((?:26you\d{3,6}|\d{4,6})(?:-(?:ex-fwd|ex|fwd))?)/i);
     const extractedOrderNumber = orderMatch ? orderMatch[1].toUpperCase() : null;
 
     if (
@@ -345,7 +364,9 @@ Please analyze this inbound conversation and return the structured JSON decision
       text.includes('worst') ||
       text.includes('horrible') ||
       text.includes('useless') ||
-      text.includes('police')
+      text.includes('police') ||
+      text.includes('bakwas') ||
+      text.includes('ghatiya')
     ) {
       sentiment = 'FRUSTRATED';
       urgency = 'URGENT';
@@ -367,7 +388,21 @@ Please analyze this inbound conversation and return the structured JSON decision
       });
     }
 
-    if (text.includes('damage') || text.includes('torn') || text.includes('stain') || text.includes('defective')) {
+    if (context.exchangeAlert?.isCritical) {
+      intent = 'SIZE_EXCHANGE';
+      urgency = 'URGENT';
+      summary = context.exchangeAlert.reason;
+      learnedFacts.push(context.exchangeAlert.reason);
+      recommendedActions.push({
+        actionType: 'FLAG_ORDER_URGENT',
+        reason: context.exchangeAlert.reason,
+      });
+      recommendedActions.push({
+        actionType: 'ESCALATE_TO_ADMIN',
+        reason: 'Exchange forward order pending dispatch at Surat warehouse',
+      });
+      draftReply = `Hi ${customerName},\n\nWe checked your exchange for order ${context.exchangeAlert.parentOrderName || orderName} and see that replacement order ${context.exchangeAlert.exchangeOrderName || ''} is created but not dispatched yet.\n\nWe have flagged it as CRITICAL with our Surat dispatch team and will share the live tracking number as soon as it is shipped.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+    } else if (text.includes('damage') || text.includes('torn') || text.includes('stain') || text.includes('defective') || text.includes('phata') || text.includes('kharab')) {
       intent = 'DAMAGED_ITEM';
       urgency = 'URGENT';
       senderDesk = 'contact@youthnic.com';
@@ -389,13 +424,23 @@ Please analyze this inbound conversation and return the structured JSON decision
         reason: 'Return request requires Delhivery reverse booking confirmation',
       });
       draftReply = `Dear ${customerName},\n\nThank you for reaching out to Youthnic regarding your return for ${orderName}.\n\nWe are pleased to assist you. A Delhivery reverse pickup will be scheduled at your doorstep within 24-48 business hours. As soon as your parcel is checked in at our Surat center and passes quality inspection, your refund will be completed.\n\nWarm regards,\nYouthnic Returns Team\ncontact@youthnic.com`;
-    } else if (text.includes('refund') || text.includes('money back') || text.includes('payment credited')) {
+    } else if (
+      text.includes('refund') ||
+      text.includes('money back') ||
+      text.includes('payment credited') ||
+      text.includes('paise') ||
+      text.includes('wapas') ||
+      text.includes('nhi aaya') ||
+      text.includes('nahi aaya')
+    ) {
       intent = 'REFUND_STATUS';
       urgency = 'HIGH';
       senderDesk = 'contact@youthnic.com';
       summary = 'Customer inquiring about refund credit timeline';
       learnedFacts.push('Customer inquired about refund status');
-      draftReply = `Dear ${customerName},\n\nThank you for checking on your refund status for ${orderName}.\n\nOnce returned parcels pass our quality inspection at our Surat fulfillment center, refunds are settled to your original payment account (PhonePe / Easebuzz / UPI) within 24-48 business hours.\n\nYou will receive an official notification from contact@youthnic.com with your UTR transfer receipt as soon as the credit is completed.\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`;
+      draftReply = context.codPortalLink
+        ? `Dear ${customerName},\n\nThank you for checking on your refund for ${orderName}. Since this order was Cash on Delivery (COD), please share your UPI ID or bank details securely here:\n${context.codPortalLink}\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`
+        : `Dear ${customerName},\n\nThank you for checking on your refund status for ${orderName}.\n\nOnce returned parcels pass our quality inspection at our Surat fulfillment center, refunds are settled to your original payment account (PhonePe / Easebuzz / UPI) within 24-48 business hours.\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`;
     } else if (text.includes('delay') || text.includes('where is') || text.includes('not delivered') || text.includes('late')) {
       intent = 'TRANSIT_DELAY';
       urgency = urgency === 'URGENT' ? 'URGENT' : 'NORMAL';

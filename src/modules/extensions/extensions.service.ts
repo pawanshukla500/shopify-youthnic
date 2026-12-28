@@ -41,25 +41,31 @@ export interface ExtensionPublicView {
 
 const EXTENSION_META: Record<
   ExtensionKey,
-  { name: string; description: string; fieldKeys: string[]; secretKeys: string[] }
+  { name: string; description: string; fieldKeys: string[]; requiredFieldKeys: string[]; secretKeys: string[]; requiredSecretKeys: string[] }
 > = {
   'meta-ads': {
     name: 'Meta Ads',
     description: 'Connect your Meta Marketing API ad account to track spend, CTR, purchases, and ROAS against Shopify revenue.',
     fieldKeys: ['adAccountId', 'pixelId'],
+    requiredFieldKeys: ['adAccountId'],
     secretKeys: ['accessToken'],
+    requiredSecretKeys: ['accessToken'],
   },
   'google-ads': {
     name: 'Google Ads',
     description: 'Connect your Google Ads account to track Search & Shopping spend, clicks, conversions, and ROAS.',
     fieldKeys: ['customerId', 'loginCustomerId', 'clientId'],
+    requiredFieldKeys: ['customerId', 'clientId'],
     secretKeys: ['developerToken', 'clientSecret', 'refreshToken'],
+    requiredSecretKeys: ['developerToken', 'clientSecret', 'refreshToken'],
   },
   'search-console': {
     name: 'Search Console',
     description: 'Connect Google Search Console to monitor organic clicks, impressions, CTR, average position, and top queries.',
     fieldKeys: ['siteUrl', 'clientId'],
+    requiredFieldKeys: ['siteUrl', 'clientId'],
     secretKeys: ['clientSecret', 'refreshToken'],
+    requiredSecretKeys: ['clientSecret', 'refreshToken'],
   },
 };
 
@@ -144,8 +150,8 @@ function toPublicView(key: ExtensionKey, rec: StoredExtensionRecord | null): Ext
       }
     }
   }
-  const hasRequiredField = meta.fieldKeys.some((fk) => Boolean(fields[fk]));
-  const hasRequiredSecret = meta.secretKeys.some((sk) => secretStatus[sk].set);
+  const hasRequiredField = meta.requiredFieldKeys.every((fk) => Boolean(fields[fk]));
+  const hasRequiredSecret = meta.requiredSecretKeys.every((sk) => secretStatus[sk].set);
   const configured = hasRequiredField && hasRequiredSecret;
   return {
     key,

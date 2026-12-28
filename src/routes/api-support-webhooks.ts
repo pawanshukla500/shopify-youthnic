@@ -147,7 +147,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       ];
     }
 
-    const [total, emails, urgentCount, openCount, returnCount, resolvedCount, llmHandledCount, automationConfig] = await Promise.all([
+    const [total, emails, urgentCount, openCount, returnCount, resolvedCount, llmHandledCount, automationConfig, allOpenForHumanCount] = await Promise.all([
       prisma.inboundEmail.count({ where }),
       prisma.inboundEmail.findMany({
         where,
@@ -224,6 +224,10 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       prisma.inboundEmail.count({ where: { status: { in: ['REPLIED', 'RESOLVED', 'CLOSED'] } } }),
       prisma.inboundEmail.count({ where: { resolvedBy: { contains: 'Auto-Reply' } } }),
       getAutomationConfig(),
+      prisma.inboundEmail.findMany({
+        where: { status: { in: ['OPEN', 'IN_REVIEW'] } },
+        select: { status: true, urgency: true, sentiment: true, category: true, orderId: true, aiAnalysis: true },
+      }),
     ]);
 
     const enriched = emails.map((t: any) => {
@@ -244,7 +248,10 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       };
     });
 
-    const humanQueueCount = enriched.filter((t: any) => t.needsHuman).length;
+    // Global queue count independent of current page/filter
+    const humanQueueCount = allOpenForHumanCount.filter(
+      (t) => classifyNeedsHuman(t, automationConfig.minConfidence).needsHuman
+    ).length;
 
     res.json({
       success: true,
@@ -272,7 +279,6 @@ const handle_get_support_needs_attention = async (_req: Request, res: Response):
       prisma.inboundEmail.findMany({
         where: { status: { in: ['OPEN', 'IN_REVIEW'] } },
         orderBy: [{ urgency: 'asc' }, { createdAt: 'desc' }],
-        take: 100,
         select: {
           id: true,
           orderId: true,
@@ -291,7 +297,8 @@ const handle_get_support_needs_attention = async (_req: Request, res: Response):
       }),
     ]);
 
-    const items = openTickets
+    // Compute exact totals BEFORE capping preview items at 25 for the modal UI
+    const allMatched = openTickets
       .map((t) => {
         const check = classifyNeedsHuman(t, automationConfig.minConfidence);
         if (!check.needsHuman) return null;
@@ -309,17 +316,16 @@ const handle_get_support_needs_attention = async (_req: Request, res: Response):
           createdAt: t.createdAt,
         };
       })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .slice(0, 25);
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-    const urgentCount = items.filter((i) => i.urgency === 'URGENT').length;
+    const urgentCount = allMatched.filter((i) => i.urgency === 'URGENT').length;
     res.json({
       success: true,
       dateKey: istDateKey,
-      total: items.length,
+      total: allMatched.length,
       urgentCount,
-      humanCount: items.length,
-      items,
+      humanCount: allMatched.length,
+      items: allMatched.slice(0, 25),
     });
   } catch (error: any) {
     logger.error('Failed to compute support needs-attention queue', { error: error.message });

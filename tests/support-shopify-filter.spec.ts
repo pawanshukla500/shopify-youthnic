@@ -234,6 +234,11 @@ describe('support-shopify-filter', () => {
     });
     expect(claimedSentReply).toContain("already shared your details");
     expect(claimedSentReply).toContain('https://shopify.youthnic.shop/r/o.3.abc');
+
+    // All-quoted message (quoteIdx === 0) must not misattribute quoted Youthnic text as latest customer reply.
+    const allQuoted = splitEmailQuotes('On Mon, 28 Dec 2026 Youthnic Care wrote:\n> Please share your UPI ID.');
+    expect(allQuoted.latest).toBe('');
+    expect(allQuoted.lastYouthnicNote).toContain('UPI ID');
     expect(shouldAutoReplyTicket({
       config: { ...DEFAULT_AUTOMATION_CONFIG, autoReplyRefundStatus: true },
       category: 'REFUND_STATUS',

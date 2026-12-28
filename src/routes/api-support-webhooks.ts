@@ -1066,7 +1066,9 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
 
     for (const t of openTickets) {
       const q = splitEmailQuotes(t.bodyText);
-      const lower = `${t.subject} ${q.latest} ${q.lastYouthnicNote || ''}`.toLowerCase();
+      const customerLower = `${t.subject} ${q.latest}`.toLowerCase();
+      const priorAskedRefundOrPayout = Boolean(q.lastYouthnicNote && /\b(upi|bank\s+details|refund|account\s+number|ifsc)\b/i.test(q.lastYouthnicNote));
+      const claimedSentReply = /\b(already\s+sent|sent\s+it|shared\s+it|bhej\s+diya|bheja\s+hai|de\s+diya)\b/i.test(q.latest);
 
       let relatedOrders: any[] = t.order ? [t.order] : [];
       if (t.order?.shopifyOrderName) {
@@ -1097,7 +1099,8 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
         nextUrgency = 'URGENT';
         exchangeCritical++;
       } else if (
-        /\b(refund|paise|wapas|nhi\s*aaya|nahi\s*aaya|upi|bank\s+details|already\s+sent|sent\s+it|rrn|amount\s+not\s+received)\b/i.test(lower)
+        /\b(refund|paise|wapas|nhi\s*aaya|nahi\s*aaya|upi|bank\s+details|rrn|amount\s+not\s+received)\b/i.test(customerLower) ||
+        (priorAskedRefundOrPayout && claimedSentReply)
       ) {
         nextCategory = 'REFUND_STATUS';
         nextUrgency = t.urgency === 'URGENT' ? 'URGENT' : 'HIGH';
@@ -1118,7 +1121,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
         latestCustomerText: q.latest,
       });
 
-      const prevAi = (t.aiAnalysis as Record<string, any>) || {};
+      const { exchangeAlert: _staleExchangeAlert, ...restPrevAi } = (t.aiAnalysis as Record<string, any>) || {};
       await prisma.inboundEmail.update({
         where: { id: t.id },
         data: {
@@ -1127,7 +1130,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
           flagReason: exchangeAlert?.isCritical ? exchangeAlert.reason : t.flagReason,
           suggestedReply: draft,
           aiAnalysis: {
-            ...prevAi,
+            ...restPrevAi,
             relatedOrders: summarizeRelatedOrders(relatedOrders) as any,
             ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
             codRefundNeeded: Boolean(codPendingReturn),

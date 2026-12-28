@@ -125,9 +125,9 @@ export function ReturnPortal() {
           <span className="portal-rrn-badge">
             {view.refund.refunded ? 'Refund completed' : 'Refund reference updated'}
           </span>
-          <h2 className="portal-heading" style={{ color: '#14532d' }}>
+          <p className="portal-heading" style={{ color: '#14532d' }}>
             {view.refund.amount ? `${fmtInr(view.refund.amount)} refund processed` : 'Your refund is processed'}
-          </h2>
+          </p>
           {view.refund.rrn && (
             <div className="portal-rrn-box">
               <div>

@@ -31,13 +31,13 @@ export function splitEmailQuotes(rawBody: string | null | undefined): { latest: 
 
   // Strip stray URL-encoded review/tracking noise left inline.
   latest = latest.replace(/https?:\/\/\S{60,}/g, '').replace(/%[0-9A-Fa-f]{2}\S{25,}/g, '').trim();
-  if (!latest && text) {
-    // Fallback: grab first non-quoted, non-URL line if quote marker was at line 0.
+  if (!latest && quoteIdx > 0) {
     const cleanLine = text
+      .slice(0, quoteIdx)
       .split('\n')
       .map((l) => l.trim())
       .find((l) => l && !l.startsWith('>') && !/^On\s+.+wrote:/i.test(l) && !/https?:\/\/\S{50,}/.test(l));
-    latest = cleanLine || text.slice(0, 280);
+    latest = cleanLine || '';
   }
 
   let lastYouthnicNote: string | null = null;

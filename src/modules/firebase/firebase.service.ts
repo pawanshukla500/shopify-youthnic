@@ -544,6 +544,10 @@ export class FirebaseService {
   }
 }
 
+export function getFirebaseAdminApp(): App | null {
+  return firebaseAdminApp;
+}
+
 export const firebaseService = new FirebaseService();
 export default firebaseService;
 

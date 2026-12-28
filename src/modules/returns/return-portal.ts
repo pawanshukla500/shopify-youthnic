@@ -145,6 +145,14 @@ export function buildPortalView(r: PortalRecord) {
     carrier: r.carrier,
     isExchange: r.isExchange,
     orderTotal: Number(r.order.totalAmount || 0),
+    items: Array.isArray((r.order as any).items)
+      ? (r.order as any).items.slice(0, 6).map((item: any) => ({
+          title: String(item.title || ''),
+          variantTitle: item.variantTitle || null,
+          quantity: Number(item.quantity || 1),
+          imageUrl: item.imageUrl || null,
+        }))
+      : [],
     locked: r.portalFailedAttempts >= PORTAL_MAX_FAILED_ATTEMPTS,
     pickup: {
       canRespond: prePickup,
@@ -172,20 +180,20 @@ export function buildPortalView(r: PortalRecord) {
 // ── Actions ─────────────────────────────────────────────────────────────
 
 function loadRecord(id: number) {
-  return prisma.return.findUnique({ where: { id }, include: { order: true, refundDetails: true } });
+  return prisma.return.findUnique({ where: { id }, include: { order: { include: { items: true } }, refundDetails: true } });
 }
 
 async function loadLatestCodOrActiveReturnByOrder(orderId: number) {
   const nonEx = await prisma.return.findFirst({
     where: { orderId, isExchange: false, returnStatus: { not: 'CANCELLED' } },
     orderBy: { createdAt: 'desc' },
-    include: { order: true, refundDetails: true },
+    include: { order: { include: { items: true } }, refundDetails: true },
   });
   if (nonEx) return nonEx;
   return prisma.return.findFirst({
     where: { orderId, returnStatus: { not: 'CANCELLED' } },
     orderBy: { createdAt: 'desc' },
-    include: { order: true, refundDetails: true },
+    include: { order: { include: { items: true } }, refundDetails: true },
   });
 }
 

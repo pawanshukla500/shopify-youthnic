@@ -27,6 +27,7 @@
     "gmail:sync": "tsx scripts/sync-gmail-settlements.ts"
   },
   "dependencies": {
+    "@google-cloud/firestore": "^9.1.0",
     "@prisma/client": "^5.22.0",
     "@types/pg": "^8.23.1",
     "archiver": "^8.0.0",

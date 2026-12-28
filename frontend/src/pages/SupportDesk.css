@@ -127,6 +127,53 @@
   margin-bottom: 14px;
 }
 
+.support-workspace-grid {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.ticket-card-btn {
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.ticket-card-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.ticket-card-btn.is-selected {
+  border-color: var(--ink);
+  background: var(--surface-elevated);
+}
+
+.ticket-card-btn .tone-chip {
+  white-space: nowrap;
+}
+
+.ticket-card-btn.is-urgent {
+  background: var(--panel);
+  border-color: var(--tone-danger-border);
+  border-left: 3px solid var(--tone-danger-fg);
+}
+
+@media (max-width: 1180px) {
+  .support-workspace-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .support-order-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

@@ -19,14 +19,17 @@ import {
   replySupportEmail,
   getCustomerSupportHistory,
   getKnowledgePatterns,
-  analyzeConversationAgent,
   getCustomerAgentMemory,
   getMetaAgentConfig,
   updateMetaAgentConfig,
+  updateSupportTicket,
+  addSupportTicketComment,
+  reanalyzeSupportTicket,
   apiError,
 } from '../shared/api'
 import { Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { GmailLogo } from '../components/GmailLogo'
+import { HelpdeskTicketView } from '../components/HelpdeskTicketView'
 import type { SupportAutomationConfig } from '../shared/types'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import './SupportDesk.css'
@@ -80,6 +83,7 @@ export function SupportDesk() {
   const [deskSection, setDeskSection] = useState<DeskSection>(initialSection)
   const [gmailHint, setGmailHint] = useState('contact@youthnic.com')
   const [isConnectingGmail, setIsConnectingGmail] = useState(false)
+  const [ticketScope, setTicketScope] = useState<'master' | 'archive'>('master')
   const ticketParam = searchParams.get('ticket')
   const filterParam = searchParams.get('filter')
   const [activeTab, setActiveTab] = useState<FilterTab>(filterParam === 'HUMAN' ? 'HUMAN' : 'ALL')
@@ -268,7 +272,7 @@ export function SupportDesk() {
   }
 
   const emailsQuery = useQuery({
-    queryKey: ['support-emails', activeTab, debouncedSearch],
+    queryKey: ['support-emails', activeTab, debouncedSearch, ticketScope],
     queryFn: () => {
       let urgency: string | undefined
       let category: string | undefined
@@ -278,7 +282,7 @@ export function SupportDesk() {
       else if (activeTab === 'REFUNDS') category = 'REFUND_STATUS'
       else if (activeTab === 'DELAYS') category = 'TRANSIT_DELAY'
       else if (activeTab === 'RESOLVED') status = 'RESOLVED'
-      return getSupportEmails({ urgency, category, status, search: debouncedSearch || undefined })
+      return getSupportEmails({ urgency, category, status, search: debouncedSearch || undefined, scope: ticketScope })
     },
     refetchInterval: 30_000,
   })
@@ -397,24 +401,40 @@ export function SupportDesk() {
     }
   }
 
+  const updateTicketMutation = useMutation({
+    mutationFn: ({ id, patch }: { id: number; patch: Parameters<typeof updateSupportTicket>[1] }) =>
+      updateSupportTicket(id, patch),
+    onSuccess: () => {
+      toast.toast('success', 'Ticket updated.')
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+      queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
+      queryClient.invalidateQueries({ queryKey: ['support-needs-attention'] })
+    },
+    onError: (err) => toast.toast('error', `Could not update ticket: ${apiError(err)}`),
+  })
+
+  const commentMutation = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: string }) => addSupportTicketComment(id, body),
+    onSuccess: () => {
+      toast.toast('success', 'Internal comment added.')
+      queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+    },
+    onError: (err) => toast.toast('error', `Could not save comment: ${apiError(err)}`),
+  })
+
   const handleReanalyzeWithMetaLlm = async () => {
     if (!activeTicket) return
     try {
       setIsReanalyzing(true)
-      const result = await analyzeConversationAgent({
-        customerIdentifier: activeTicket.fromEmail,
-        text: activeTicket.bodyText || '',
-        subject: activeTicket.subject,
-        channel: 'EMAIL',
-        orderNumberHint: activeTicket.shopifyOrderName || undefined,
-        autoExecuteActions: true,
-      })
+      const result = await reanalyzeSupportTicket(activeTicket.id)
+      const modelName = result.pipeline?.modelUsed || result.email?.agentTrace?.modelUsed || 'muse-spark-1.3-contributor'
       toast.toast(
         'success',
-        `Re-analyzed (${result.analysis.modelUsed}): ${categoryLabel(result.analysis.intent)}.`
+        `Muse analyzed (${modelName}): ${categoryLabel(result.email.category)}.`
       )
-      if (result.analysis.draftReply) {
-        setReplyText(result.analysis.draftReply)
+      if (result.email.suggestedReply) {
+        setReplyText(result.email.suggestedReply)
       }
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', activeTicket.id] })
@@ -422,7 +442,7 @@ export function SupportDesk() {
       queryClient.invalidateQueries({ queryKey: ['customer-history', activeTicket.fromEmail] })
       queryClient.invalidateQueries({ queryKey: ['orders'] })
     } catch (err: any) {
-      toast.toast('error', `Agent analysis failed: ${apiError(err)}`)
+      toast.toast('error', `Muse analysis failed: ${apiError(err)}`)
     } finally {
       setIsReanalyzing(false)
     }
@@ -1034,6 +1054,14 @@ export function SupportDesk() {
               <button type="button" className={`tab-trigger-21st ${activeTab === 'RESOLVED' ? 'active' : ''}`} onClick={() => setActiveTab('RESOLVED')}>
                 Resolved
               </button>
+              <button
+                type="button"
+                className={`tab-trigger-21st ${ticketScope === 'archive' ? 'active' : ''}`}
+                onClick={() => setTicketScope((prev) => (prev === 'master' ? 'archive' : 'master'))}
+                title="Master tickets show all emails received from today onward; toggle to inspect older pre-cutover emails"
+              >
+                {ticketScope === 'archive' ? 'Archive (pre-cutover)' : 'Master (today+)'}
+              </button>
             </div>
 
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1146,11 +1174,11 @@ export function SupportDesk() {
                         </span>
                       </div>
 
-                      <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--ink)', marginBottom: '2px' }}>
-                        {ticket.subject}
+                      <div style={{ fontWeight: 600, fontSize: '12.5px', color: 'var(--ink)', marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ticket.displaySubject || ticket.subject}
                       </div>
-                      <div style={{ fontSize: '12px', color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {ticket.cleanLatestText || ticket.bodyText}
+                      <div style={{ fontSize: '11.5px', color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ticket.issueSummary || ticket.cleanLatestText || ticket.bodyText}
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', fontSize: '12px', color: 'var(--muted)' }}>
                         <span>{ticket.fromName || ticket.fromEmail}</span>
@@ -1168,431 +1196,59 @@ export function SupportDesk() {
               </div>
             </Panel>
 
-            {/* Ticket workspace */}
+            {/* Ticket workspace (Frappe Helpdesk-inspired 2-panel split) */}
             {activeTicket ? (
-              <div style={{ display: 'grid', gap: '14px' }}>
-                {/* Order & ticket context */}
-                <Panel style={{ padding: '18px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--ink)' }}>
-                          Ticket #{activeTicket.id} · {activeTicket.fromName || activeTicket.fromEmail}
-                        </h3>
-                        {(activeTicket.needsHuman || activeTicket.urgency === 'URGENT') && (
-                          <span className="tone-chip tone-chip--danger">
-                            {activeTicket.needsHumanReason ? 'Human review needed' : 'Action required'}
-                          </span>
-                        )}
-                        {activeTicket.llmHandled && (
-                          <span className="tone-chip tone-chip--info">LLM Auto-Replied</span>
-                        )}
-                        {activeMatchLabel && (
-                          <span className="tone-chip">Matched by {activeMatchLabel}</span>
-                        )}
-                      </div>
-                      {activeTicket.needsHuman && activeTicket.needsHumanReason && (
-                        <div style={{ fontSize: '12px', color: 'var(--tone-danger-fg)', marginTop: '4px', fontWeight: 500 }}>
-                          Escalation reason: {activeTicket.needsHumanReason}
-                        </div>
-                      )}
-                      <div style={{ fontSize: '12.5px', color: 'var(--muted)', marginTop: '3px' }}>
-                        From <strong style={{ color: 'var(--ink-secondary)' }}>{activeTicket.fromEmail}</strong> · {formatDate(activeTicket.createdAt)}
-                        {isThreaded && ' · Gmail thread linked'}
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="button button-secondary"
-                        style={{ height: '32px', padding: '0 10px', fontSize: '12.5px' }}
-                        onClick={() => setShowHistoryDrawer((v) => !v)}
-                      >
-                        <Icon name="clock" size={13} />
-                        <span>Timeline</span>
-                      </button>
-                      {activeTicket.order && (
-                        <button
-                          type="button"
-                          className="button button-secondary"
-                          style={{ height: '32px', padding: '0 10px', fontSize: '12.5px' }}
-                          onClick={() => navigate(`/orders/${activeTicket.order?.id}`)}
-                        >
-                          <Icon name="external" size={13} />
-                          <span>Open order</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {activeTicket.order ? (
-                    <div style={{ display: 'grid', gap: '10px' }}>
-                      <div className="support-order-grid">
-                        <div>
-                          <div className="support-fact-label">Order &amp; total</div>
-                          <div className="support-fact-value">
-                            {activeTicket.order.shopifyOrderName} · {formatMoney(activeTicket.order.totalAmount)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="support-fact-label">Status</div>
-                          <div className="support-fact-value">{activeTicket.order.status}</div>
-                        </div>
-                        <div>
-                          <div className="support-fact-label">Payment</div>
-                          <div className="support-fact-value">{activeTicket.order.paymentMethod || '—'}</div>
-                        </div>
-                        <div>
-                          <div className="support-fact-label">Courier &amp; AWB</div>
-                          <div className="support-fact-value">
-                            {activeShipment?.waybillNumber ? (
-                              <a
-                                href={carrierTrackingUrl(activeShipment.courier, activeShipment.waybillNumber)}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ color: 'var(--tone-info-fg)', textDecoration: 'none' }}
-                              >
-                                {activeCourierName} · {activeShipment.waybillNumber} ↗
-                              </a>
-                            ) : (
-                              'Awaiting AWB'
-                            )}
-                          </div>
-                        </div>
-                        {activeShipment?.trackingLocation && (
-                          <div>
-                            <div className="support-fact-label">Latest scan</div>
-                            <div className="support-fact-value">{activeShipment.trackingLocation}</div>
-                          </div>
-                        )}
-                        {latestReturn && (
-                          <div>
-                            <div className="support-fact-label">{latestReturn.isExchange ? 'Exchange' : 'Return'}</div>
-                            <div className="support-fact-value">
-                              {latestReturn.returnStatus}
-                              {latestReturn.returnWaybillNumber ? ` · ${latestReturn.returnWaybillNumber}` : ''}
-                            </div>
-                          </div>
-                        )}
-                        {(activeRefundRrn || activeRefundArn) && (
-                          <div>
-                            <div className="support-fact-label">Refund ref</div>
-                            <div className="support-fact-value">
-                              {activeRefundRrn ? `RRN ${activeRefundRrn}` : `ARN ${activeRefundArn}`}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {activeTicket.order.items && activeTicket.order.items.length > 0 && (
-                        <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                          Items:{' '}
-                          {activeTicket.order.items
-                            .map((it) => `${it.title}${it.variantTitle ? ` (${it.variantTitle})` : ''} ×${it.quantity}`)
-                            .join(', ')}
-                        </div>
-                      )}
-
-                      {activeTicket.order.hasUrgentSupport && (
-                        <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--tone-danger-fg)', background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', borderRadius: 'var(--radius-md)', padding: '6px 10px' }}>
-                          Order flag: {activeTicket.order.supportFlag || 'Urgent support'}
-                        </div>
-                      )}
-
-                      {exchangeAlert?.isCritical && (
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px', color: 'var(--tone-danger-fg)', background: 'var(--tone-danger-bg)', border: '1px solid var(--tone-danger-border)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
-                          <div>
-                            <strong>Critical exchange pending dispatch:</strong> {exchangeAlert.exchangeOrderName || 'Replacement'} for {exchangeAlert.parentOrderName || activeTicket.order.shopifyOrderName} has not been dispatched yet.
-                          </div>
-                          {exchangeAlert.exchangeOrderId && (
-                            <button
-                              type="button"
-                              className="button button-secondary"
-                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                              onClick={() => navigate(`/orders/${exchangeAlert.exchangeOrderId}`)}
-                            >
-                              Open exchange order
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {relatedOrders.length > 1 && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '12px' }}>
-                          <span style={{ color: 'var(--muted)' }}>All customer orders:</span>
-                          {relatedOrders.map((ro) => (
-                            <button
-                              key={ro.id}
-                              type="button"
-                              className={`tone-chip ${ro.undispatched && ro.isExchangeForward ? 'tone-chip--danger' : 'tone-chip--info'}`}
-                              style={{ cursor: 'pointer', border: 0 }}
-                              onClick={() => navigate(`/orders/${ro.id}`)}
-                              title={`Open ${ro.shopifyOrderName}`}
-                            >
-                              {ro.shopifyOrderName} · {ro.status}
-                              {ro.undispatched && ro.isExchangeForward ? ' (Not dispatched)' : ''}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {isCodTicketOrder && codReturn && (
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
-                          <div>
-                            <strong style={{ color: 'var(--ink)' }}>COD refund link:</strong>{' '}
-                            {codShared ? (
-                              <span style={{ color: 'var(--tone-success-fg)' }}>Submitted &amp; locked ({codShared.masked})</span>
-                            ) : (
-                              <span style={{ color: 'var(--muted)' }}>Permanent order link ready (one-time UPI / bank form, shows RRN once paid).</span>
-                            )}
-                          </div>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                            {activeTicket.codPortalLink && (
-                              <button
-                                type="button"
-                                className="button button-ghost"
-                                style={{ height: '30px', padding: '0 8px', fontSize: '12px' }}
-                                onClick={() => {
-                                  navigator.clipboard
-                                    ?.writeText(activeTicket.codPortalLink || '')
-                                    .then(() => toast.toast('success', 'Permanent order refund link copied.'))
-                                    .catch(() => window.prompt('Copy permanent link:', activeTicket.codPortalLink || ''))
-                                }}
-                              >
-                                <Icon name="copy" size={12} /> Copy link
-                              </button>
-                            )}
-                            {!codShared && (
-                              <button
-                                type="button"
-                                className="button button-secondary"
-                                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                                disabled={codFormMutation.isPending}
-                                onClick={() => codFormMutation.mutate({ ticketId: activeTicket.id, returnId: codReturn.id })}
-                              >
-                                {codFormMutation.isPending ? 'Sending…' : 'Send form (WhatsApp + Email)'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: '12.5px', color: 'var(--muted)', background: 'var(--surface-elevated)', border: '1px solid var(--line)', borderRadius: 'var(--radius-md)', padding: '10px 12px' }}>
-                      No matching Shopify order found automatically. Ask the customer for their order number (for example #26YOU7009) before promising status or refunds.
-                    </div>
-                  )}
-                </Panel>
-
-                {/* Customer message — clean latest reply above the fold */}
-                <Panel style={{ padding: '18px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
-                    <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--ink)' }}>{activeTicket.subject}</h4>
-                    <span style={{ fontSize: '12px', color: 'var(--muted)' }}>To {activeTicket.toEmail}</span>
-                  </div>
-                  {activeTicket.lastYouthnicNote && (
-                    <div style={{ fontSize: '12px', color: 'var(--muted)', background: 'var(--surface-elevated)', borderLeft: '3px solid var(--tone-info-fg)', borderRadius: '4px', padding: '6px 10px', marginBottom: '10px' }}>
-                      <strong style={{ color: 'var(--ink-secondary)' }}>Prior Youthnic reply:</strong> {activeTicket.lastYouthnicNote}
-                    </div>
-                  )}
-                  <div className="support-message-body">{activeTicket.cleanLatestText || activeTicket.bodyText}</div>
-                  {activeTicket.hasQuotedHistory && activeTicket.bodyText && (
-                    <details style={{ marginTop: '8px', fontSize: '12px', color: 'var(--muted)' }}>
-                      <summary style={{ cursor: 'pointer', userSelect: 'none' }}>Show quoted email history</summary>
-                      <pre style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'inherit', fontSize: '11.5px', lineHeight: 1.5, maxHeight: '200px', overflowY: 'auto', padding: '10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--surface-elevated)' }}>
-                        {activeTicket.bodyText}
-                      </pre>
-                    </details>
-                  )}
-
-                  {/* Compact triage line */}
-                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)', fontSize: '12.5px' }}>
-                    <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <span><span style={{ color: 'var(--muted)' }}>Category:</span> <strong>{categoryLabel(activeTicket.category)}</strong></span>
-                      <span><span style={{ color: 'var(--muted)' }}>Urgency:</span> <strong style={{ color: activeTicket.urgency === 'URGENT' ? 'var(--tone-danger-fg)' : 'var(--ink)' }}>{activeTicket.urgency}</strong></span>
-                      <span><span style={{ color: 'var(--muted)' }}>Sentiment:</span> <strong>{activeTicket.sentiment}</strong></span>
-                      <span><span style={{ color: 'var(--muted)' }}>Confidence:</span> <strong>{Math.round((activeTicket.aiAnalysis?.confidence ?? 0.9) * 100)}%</strong></span>
-                      {activeTicket.aiAnalysis?.isLearnedMatch && (
-                        <span className="tone-chip tone-chip--success">Learned pattern</span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="button button-ghost"
-                      style={{ height: '30px', padding: '0 8px', fontSize: '12px' }}
-                      disabled={isReanalyzing}
-                      onClick={handleReanalyzeWithMetaLlm}
-                    >
-                      <Icon name="refresh" size={13} />
-                      <span>{isReanalyzing ? 'Analyzing…' : 'Re-analyze'}</span>
-                    </button>
-                  </div>
-                </Panel>
-
-                {/* Reply composer right above the fold */}
-                <Panel style={{ padding: '18px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-                    <div>
-                      <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--ink)' }}>Reply</h4>
-                      <span style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                        Sends from Youthnic &lt;{senderEmail}&gt;{isThreaded ? ' in the customer’s Gmail thread' : ''}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="button button-secondary"
-                        style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                        disabled={draftMutation.isPending}
-                        onClick={() => draftMutation.mutate(activeTicket.id)}
-                      >
-                        <Icon name="refresh" size={12} />
-                        <span>{draftMutation.isPending ? 'Building…' : 'Rebuild draft from order'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-ghost"
-                        style={{ height: '30px', padding: '0 8px', fontSize: '12px' }}
-                        onClick={() => setReplyText(activeTicket.suggestedReply || '')}
-                      >
-                        Reset draft
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gap: '12px' }}>
-                    <div className="form-field">
-                      <label htmlFor="support-reply-subject" className="field-label">Subject</label>
-                      <input
-                        id="support-reply-subject"
-                        value={replySubject}
-                        onChange={(e) => setReplySubject(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="form-field">
-                      <label htmlFor="support-reply-body" className="field-label">Message</label>
-                      <textarea
-                        id="support-reply-body"
-                        rows={7}
-                        style={{ fontFamily: 'inherit', fontSize: '13px', lineHeight: 1.6, padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--panel)', color: 'var(--ink)' }}
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <label htmlFor="support-learn-toggle" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer', color: 'var(--ink-secondary)' }}>
-                          <input
-                            id="support-learn-toggle"
-                            type="checkbox"
-                            checked={learnPatternToggle}
-                            onChange={(e) => setLearnPatternToggle(e.target.checked)}
-                          />
-                          <span>Teach to knowledge base</span>
-                        </label>
-                        <label htmlFor="support-resolve-toggle" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer', color: 'var(--ink-secondary)' }}>
-                          <input
-                            id="support-resolve-toggle"
-                            type="checkbox"
-                            checked={markResolvedToggle}
-                            onChange={(e) => setMarkResolvedToggle(e.target.checked)}
-                          />
-                          <span>Mark resolved</span>
-                        </label>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="button button-primary"
-                        disabled={replyMutation.isPending || !replyText.trim()}
-                        onClick={() =>
-                          replyMutation.mutate({
-                            id: activeTicket.id,
-                            replyText,
-                            customSubject: replySubject,
-                            fromEmail: senderEmail,
-                            resolved: markResolvedToggle,
-                            learnPattern: learnPatternToggle,
-                          })
-                        }
-                      >
-                        {replyMutation.isPending ? 'Sending…' : 'Send reply'}
-                      </button>
-                    </div>
-                  </div>
-                </Panel>
-
-                {agentMemoryQuery.data?.memory && (
-                  <Panel style={{ padding: '14px 18px' }}>
-                    <details>
-                      <summary style={{ cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px', fontWeight: 600, color: 'var(--ink)' }}>
-                        <span>Customer memory &amp; learned facts</span>
-                        <span className="tone-chip tone-chip--info">
-                          Trust {agentMemoryQuery.data.memory.profile?.trustScore ?? 85}/100
-                        </span>
-                      </summary>
-                      <div style={{ marginTop: '10px', fontSize: '12.5px', color: 'var(--ink-secondary)', lineHeight: 1.6 }}>
-                        {agentMemoryQuery.data.memory.longTermFacts?.length > 0
-                          ? agentMemoryQuery.data.memory.longTermFacts.join(' · ')
-                          : 'No prior facts recorded yet.'}
-                      </div>
-                      {agentMemoryQuery.data.memory.actionHistory?.length > 0 && (
-                        <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid var(--line)', display: 'grid', gap: '4px', fontSize: '12px' }}>
-                          {agentMemoryQuery.data.memory.actionHistory.slice(-3).map((act: any, idx: number) => (
-                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: 'var(--ink-secondary)' }}>
-                              <span><strong style={{ color: 'var(--ink)' }}>{act.actionType}</strong> — {act.reason}</span>
-                              <span style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>{formatDate(act.timestamp)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </details>
-                  </Panel>
-                )}
-
-                {showHistoryDrawer && (
-                  <Panel style={{ padding: '16px 18px' }}>
-                    <PanelHeading
-                      eyebrow="Customer activity"
-                      title={`Timeline for ${activeTicket.fromEmail}`}
-                      action={
-                        <button type="button" className="button button-ghost" onClick={() => setShowHistoryDrawer(false)}>
-                          Close
-                        </button>
-                      }
-                    />
-                    <div style={{ display: 'grid', gap: '8px', marginTop: '10px' }}>
-                      {(customerHistoryQuery.data?.firebaseEvents || []).length === 0 && (
-                        <div style={{ fontSize: '12.5px', color: 'var(--muted)', padding: '12px 0' }}>
-                          No prior events recorded for this customer yet.
-                        </div>
-                      )}
-                      {customerHistoryQuery.data?.firebaseEvents?.map((ev, idx) => (
-                        <div
-                          key={ev.id || idx}
-                          style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--line)', background: 'var(--surface-elevated)', fontSize: '12.5px' }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px', gap: '8px' }}>
-                            <strong style={{ color: 'var(--ink)' }}>{ev.channel === 'WHATSAPP' ? 'WhatsApp' : 'Email'}: {ev.title}</strong>
-                            <span style={{ fontSize: '12px', color: 'var(--muted)', whiteSpace: 'nowrap' }}>{formatDate(ev.timestamp)}</span>
-                          </div>
-                          <div style={{ color: 'var(--muted)', fontSize: '12px' }}>{ev.description}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </Panel>
-                )}
-              </div>
+              <HelpdeskTicketView
+                ticket={activeTicket}
+                replyText={replyText}
+                replySubject={replySubject}
+                setReplyText={setReplyText}
+                setReplySubject={setReplySubject}
+                learnPatternToggle={learnPatternToggle}
+                setLearnPatternToggle={setLearnPatternToggle}
+                markResolvedToggle={markResolvedToggle}
+                setMarkResolvedToggle={setMarkResolvedToggle}
+                onSendReply={(e) => {
+                  e.preventDefault()
+                  replyMutation.mutate({
+                    id: activeTicket.id,
+                    replyText,
+                    customSubject: replySubject,
+                    fromEmail: senderEmail,
+                    resolved: markResolvedToggle,
+                    learnPattern: learnPatternToggle,
+                  })
+                }}
+                sendingReply={replyMutation.isPending}
+                onRebuildDraft={() => draftMutation.mutate(activeTicket.id)}
+                rebuildingDraft={draftMutation.isPending}
+                onReanalyze={handleReanalyzeWithMetaLlm}
+                reanalyzing={isReanalyzing}
+                onUpdateTicket={(patch) => updateTicketMutation.mutate({ id: activeTicket.id, patch })}
+                onAddComment={async (body) => {
+                  await commentMutation.mutateAsync({ id: activeTicket.id, body })
+                }}
+                addingComment={commentMutation.isPending}
+                onSendCodLink={(returnId) => codFormMutation.mutate({ ticketId: activeTicket.id, returnId })}
+                sendingCodLink={codFormMutation.isPending}
+                onOpenOrder={(orderId) => navigate(`/orders/${orderId}`)}
+                onSelectTicket={(id) => setSelectedTicketId(id)}
+                recentCustomerTickets={selectedEmailQuery.data?.recentCustomerTickets || []}
+                customerMemory30d={selectedEmailQuery.data?.customerMemory30d}
+                ticketMemory30d={selectedEmailQuery.data?.ticketMemory30d}
+                onCopyCodLink={(link) => {
+                  navigator.clipboard?.writeText(link)
+                    .then(() => toast.toast('success', 'Permanent COD refund link copied.'))
+                    .catch(() => toast.toast('error', 'Could not copy link.'))
+                }}
+              />
             ) : (
-              <Panel style={{ padding: '40px 24px' }}>
+              <Panel style={{ padding: '48px 24px' }}>
                 <div className="support-empty">
                   <Icon name="mail" size={28} />
-                  <h4 style={{ margin: '4px 0 0', fontSize: '15px', color: 'var(--ink)' }}>Select a ticket</h4>
+                  <h4 style={{ margin: '4px 0 0', fontSize: '15px', color: 'var(--ink)' }}>Select a master ticket</h4>
                   <p style={{ margin: 0, fontSize: '12.5px', maxWidth: '340px', lineHeight: 1.5 }}>
-                    Choose a Shopify inquiry on the left to review order details, courier tracking, return status, and the grounded reply draft.
+                    Choose a Shopify ticket on the left to view the email thread, internal notes, Muse LLM issue summary, order &amp; product details, and 30-day learning trace.
                   </p>
                 </div>
               </Panel>

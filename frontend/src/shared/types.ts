@@ -1434,6 +1434,52 @@ export interface InboundEmail {
   needsHuman?: boolean
   needsHumanReason?: string | null
   llmHandled?: boolean
+  displaySubject?: string
+  issueSummary?: string
+  ticketType?: string
+  assignee?: string | null
+  tags?: string[]
+  sla?: {
+    firstResponseTargetMinutes: number
+    resolutionTargetMinutes: number
+    firstResponseDueAt: string
+    resolutionDueAt: string
+    firstResponseMet: boolean
+    firstResponseDurationMinutes: number | null
+    resolutionMet: boolean
+    resolutionDurationMinutes: number | null
+    firstResponseState: 'FULFILLED' | 'ON_TRACK' | 'OVERDUE'
+    resolutionState: 'FULFILLED' | 'ON_TRACK' | 'OVERDUE'
+  }
+  threadMessages?: Array<{
+    id: string
+    direction: 'INBOUND' | 'OUTBOUND'
+    authorName: string
+    authorEmail: string
+    subject: string
+    body: string
+    quoted?: string | null
+    createdAt: string
+    via?: string
+  }>
+  comments?: Array<{
+    id: string
+    authorName: string
+    authorEmail?: string
+    body: string
+    createdAt: string
+  }>
+  agentTrace?: {
+    traceId: string
+    modelUsed: string
+    fallbackUsed: boolean
+    circuitState: string
+    injectionFlagged: boolean
+    groundingWarnings: string[]
+    hitlGate: { required: boolean; reason: string | null }
+    spans: Array<{ agent: string; status: string; latencyMs: number; note?: string }>
+    totalLatencyMs: number
+  } | null
   createdAt: string
   updatedAt: string
   order?: {
@@ -1461,6 +1507,9 @@ export interface InboundEmail {
       id: number
       title: string
       variantTitle?: string | null
+      sku?: string | null
+      imageUrl?: string | null
+      price?: number | null
       quantity: number
     }>
     returns?: Array<{

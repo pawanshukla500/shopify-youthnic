@@ -383,9 +383,11 @@ export async function getSupportEmails(params?: {
   category?: string
   status?: string
   search?: string
+  scope?: 'master' | 'all' | 'archive'
 }): Promise<{
   success: boolean
   total: number
+  cutoverAt?: string
   urgentCount: number
   openCount: number
   returnCount: number
@@ -424,8 +426,61 @@ export async function getSupportEmail(id: number | string): Promise<{
   success: boolean
   email: import('./types').InboundEmail
   customerHistory: import('./types').CustomerHistoryEvent[]
+  customerMemory30d?: any
+  ticketMemory30d?: any
+  recentCustomerTickets?: Array<{
+    id: number
+    subject: string
+    displaySubject?: string
+    shopifyOrderName?: string | null
+    status: string
+    urgency: string
+    category: string
+    createdAt: string
+  }>
 }> {
   const response = await api.get(`/api/support/emails/${id}`)
+  return response.data
+}
+
+export async function updateSupportTicket(
+  id: number | string,
+  payload: {
+    status?: string
+    urgency?: string
+    assignee?: string | null
+    ticketType?: string
+    tags?: string[]
+    orderNumber?: string
+    orderId?: number
+  }
+): Promise<{ success: boolean; email: import('./types').InboundEmail }> {
+  const response = await api.patch(`/api/support/emails/${id}`, payload)
+  return response.data
+}
+
+export async function addSupportTicketComment(
+  id: number | string,
+  body: string
+): Promise<{ success: boolean; comment: any; comments: any[]; email: import('./types').InboundEmail }> {
+  const response = await api.post(`/api/support/emails/${id}/comment`, { body })
+  return response.data
+}
+
+export async function reanalyzeSupportTicket(
+  id: number | string
+): Promise<{ success: boolean; email: import('./types').InboundEmail; pipeline?: any }> {
+  const response = await api.post(`/api/support/emails/${id}/reanalyze`)
+  return response.data
+}
+
+export async function setSupportCutover(cutoverAt?: string): Promise<{ success: boolean; cutoverAt: string }> {
+  const response = await api.post('/api/support/cutover', cutoverAt ? { cutoverAt } : {})
+  return response.data
+}
+
+export async function pruneSupportMemories(): Promise<{ success: boolean; deletedFirestore: number; deletedRtdb: number }> {
+  const response = await api.post('/api/support/memory/prune')
   return response.data
 }
 

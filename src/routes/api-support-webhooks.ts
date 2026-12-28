@@ -12,6 +12,15 @@ import kwikengageService from '../modules/whatsapp/kwikengage.service';
 import gokwikService from '../modules/payments/gokwik.service';
 import resendService from '../modules/email/resend.service';
 import firebaseService from '../modules/firebase/firebase.service';
+import firebaseLearningStore, { sanitizeFirebaseKey } from '../modules/ai/firebase-learning-store.service';
+import {
+  buildThreadMessages,
+  decorateTicketForHelpdesk,
+  getSupportCutoverIso,
+  getTicketComments,
+  setSupportCutoverIso,
+} from '../modules/support/support-ticket-master';
+import { mapCategoryToTicketType } from '../modules/ai/support-agent-pipeline';
 import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
 import {
   buildOrderGroundedReply,
@@ -108,6 +117,8 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
         ...metaLlmStatus,
         config: metaLlmService.getConfig(),
       },
+      learningStore: firebaseLearningStore.getStoreStatus(),
+      cutoverAt: await getSupportCutoverIso(),
     };
 
     // Update Firebase RTDB diagnostic node asynchronously
@@ -122,11 +133,18 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
 // GET /api/support/emails — List inbound emails with filtering & stats
 const handle_get_support_emails = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { urgency, category, status, search, limit = '50', page = '1' } = req.query;
+    const { urgency, category, status, search, scope = 'all', limit = '50', page = '1' } = req.query;
     const take = parseInt(limit as string, 10) || 50;
     const skip = (Math.max(1, parseInt(page as string, 10)) - 1) * take;
+    const cutoverIso = await getSupportCutoverIso();
+    const cutoverDate = new Date(cutoverIso);
 
     const where: any = {};
+    if (scope === 'master') {
+      where.createdAt = { gte: cutoverDate };
+    } else if (scope === 'archive') {
+      where.createdAt = { lt: cutoverDate };
+    }
     if (urgency && urgency !== 'ALL') {
       where.urgency = urgency;
     }
@@ -184,9 +202,12 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
                   id: true,
                   title: true,
                   variantTitle: true,
+                  sku: true,
+                  imageUrl: true,
+                  price: true,
                   quantity: true,
                 },
-                take: 4,
+                take: 8,
               },
               returns: {
                 orderBy: { createdAt: 'desc' },
@@ -234,14 +255,11 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
       const codRet = t.order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
       const isCod = /cod|cash/i.test(String(t.order?.paymentMethod || ''));
       const codPortalLink = isCod && codRet ? orderPortalLink(t.order.id) : null;
-      const q = splitEmailQuotes(t.bodyText);
       const humanCheck = classifyNeedsHuman(t, automationConfig.minConfidence);
+      const decorated = decorateTicketForHelpdesk(t);
       return {
-        ...t,
+        ...decorated,
         codPortalLink,
-        cleanLatestText: q.latest,
-        hasQuotedHistory: Boolean(q.quoted),
-        lastYouthnicNote: (t.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote || null,
         needsHuman: humanCheck.needsHuman,
         needsHumanReason: humanCheck.reason,
         llmHandled: /auto-reply/i.test(String(t.resolvedBy || '')),
@@ -256,6 +274,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
     res.json({
       success: true,
       total,
+      cutoverAt: cutoverIso,
       urgentCount,
       openCount,
       returnCount,
@@ -389,23 +408,52 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
       return;
     }
 
-    // Also fetch customer history from Firebase RTDB
-    const history = await firebaseService.getCustomerHistory(email.fromEmail);
+    // Fetch customer history, 30-day learning memory & recent tickets for Helpdesk sidebar
+    const [history, customerMemory30d, ticketMemory30d, recentCustomerTickets, automationConfig] = await Promise.all([
+      firebaseService.getCustomerHistory(email.fromEmail),
+      firebaseLearningStore.getCustomerMemory30d(email.fromEmail),
+      firebaseLearningStore.getTicketMemory30d(email.id),
+      prisma.inboundEmail.findMany({
+        where: {
+          fromEmail: { equals: email.fromEmail, mode: 'insensitive' },
+          id: { not: email.id },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+        select: {
+          id: true,
+          subject: true,
+          shopifyOrderName: true,
+          status: true,
+          urgency: true,
+          category: true,
+          createdAt: true,
+        },
+      }),
+      getAutomationConfig(),
+    ]);
     const codRet = (email as any).order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
     const isCod = /cod|cash/i.test(String((email as any).order?.paymentMethod || ''));
     const codPortalLink = isCod && codRet ? orderPortalLink((email as any).order.id) : null;
-    const q = splitEmailQuotes(email.bodyText);
+    const humanCheck = classifyNeedsHuman(email, automationConfig.minConfidence);
+    const decorated = decorateTicketForHelpdesk(email);
 
     res.json({
       success: true,
       email: {
-        ...email,
+        ...decorated,
         codPortalLink,
-        cleanLatestText: q.latest,
-        hasQuotedHistory: Boolean(q.quoted),
-        lastYouthnicNote: (email.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote || null,
+        needsHuman: humanCheck.needsHuman,
+        needsHumanReason: humanCheck.reason,
+        llmHandled: /auto-reply/i.test(String(email.resolvedBy || '')),
       },
       customerHistory: history,
+      customerMemory30d,
+      ticketMemory30d,
+      recentCustomerTickets: recentCustomerTickets.map((rt) => ({
+        ...rt,
+        displaySubject: decorateTicketForHelpdesk(rt).displaySubject,
+      })),
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -461,16 +509,85 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       },
     });
 
-    // 2. Update InboundEmail status in PostgreSQL
+    // 2. Append outbound message into master ticket thread & update PostgreSQL
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const prevMessages = buildThreadMessages(ticket);
+    const nowIso = new Date().toISOString();
+    const operatorEdited = Boolean(ticket.suggestedReply && ticket.suggestedReply.trim() !== String(replyText).trim());
+    const nextMessages = [
+      ...prevMessages,
+      {
+        id: `out-${ticket.id}-${Date.now()}`,
+        direction: 'OUTBOUND' as const,
+        authorName: (req as AuthenticatedRequest).user?.name || 'Youthnic Operator',
+        authorEmail: 'contact@youthnic.com',
+        subject,
+        body: replyText,
+        createdAt: nowIso,
+        via: 'RESEND' as const,
+      },
+    ];
+
     const updatedTicket = await prisma.inboundEmail.update({
       where: { id },
       data: {
         status: resolved ? 'RESOLVED' : 'REPLIED',
         replyText,
-        repliedAt: new Date(),
-        resolvedBy: 'Operator',
+        repliedAt: new Date(nowIso),
+        resolvedBy: (req as AuthenticatedRequest).user?.name || 'Operator',
+        aiAnalysis: {
+          ...prevAi,
+          threadMessages: nextMessages as any,
+          comments: getTicketComments(ticket) as any,
+        },
       },
     });
+
+    // 2b. Save 30-day learning lesson to Firestore + RTDB for this ticket & customer
+    const issueSummary = prevAi.issueSummary || ticket.flagReason || ticket.subject;
+    await Promise.all([
+      firebaseLearningStore.saveTicketMemory30d({
+        ticketId: ticket.id,
+        customerKey: sanitizeFirebaseKey(ticket.fromEmail),
+        customerIdentifier: ticket.fromEmail,
+        shopifyOrderName: ticket.shopifyOrderName || null,
+        issueSummary,
+        category: ticket.category,
+        ticketType: prevAi.ticketType || mapCategoryToTicketType(ticket.category),
+        urgency: ticket.urgency,
+        sentiment: ticket.sentiment,
+        modelUsed: prevAi.agentTrace?.modelUsed || 'operator',
+        traceId: prevAi.agentTrace?.traceId,
+        operatorEdited,
+        approvedReplyPreview: String(replyText).slice(0, 320),
+        resolutionOutcome: resolved ? 'RESOLVED' : 'REPLIED',
+        learnedLessons: [
+          operatorEdited ? 'Operator refined draft before sending' : 'Draft approved as-is',
+          `Outcome: ${resolved ? 'Resolved' : 'Replied'} (${ticket.category})`,
+        ],
+      }),
+      firebaseLearningStore.saveCustomerMemory30d({
+        customerIdentifier: ticket.fromEmail,
+        lesson: {
+          ticketId: ticket.id,
+          issueSummary: String(issueSummary).slice(0, 180),
+          resolutionSummary: String(replyText).slice(0, 220),
+          category: ticket.category,
+          operatorEdited,
+        },
+        ...(learnPattern
+          ? {
+              newFacts: [
+                {
+                  fact: `Resolved ${ticket.category.toLowerCase().replace(/_/g, ' ')} on ${ticket.shopifyOrderName || `ticket #${ticket.id}`}`,
+                  source: 'operator' as const,
+                  ticketId: ticket.id,
+                },
+              ],
+            }
+          : {}),
+      }),
+    ]).catch(() => {});
 
     // 3. Clear urgent flag on order if resolved
     if (resolved && ticket.orderId) {
@@ -1233,11 +1350,237 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
   }
 };
 
+// PATCH /api/support/emails/:id — Helpdesk metadata update (status, urgency, assignee, ticketType, tags, order link)
+const handle_patch_support_emails_id = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const ticket = await prisma.inboundEmail.findUnique({ where: { id } });
+    if (!ticket) {
+      res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      return;
+    }
+    const { status, urgency, assignee, ticketType, tags, orderNumber, orderId } = req.body || {};
+    const allowedStatuses = new Set(['OPEN', 'IN_REVIEW', 'REPLIED', 'RESOLVED', 'CLOSED']);
+    const allowedUrgencies = new Set(['URGENT', 'HIGH', 'NORMAL', 'LOW']);
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const data: any = {};
+    if (status && allowedStatuses.has(String(status).toUpperCase())) {
+      data.status = String(status).toUpperCase();
+    }
+    if (urgency && allowedUrgencies.has(String(urgency).toUpperCase())) {
+      data.urgency = String(urgency).toUpperCase();
+    }
+    let linkedOrder: any = null;
+    if (orderId) {
+      linkedOrder = await prisma.order.findUnique({ where: { id: Number(orderId) } });
+    } else if (typeof orderNumber === 'string' && orderNumber.trim()) {
+      const clean = orderNumber.trim().replace(/^#/, '');
+      linkedOrder = await prisma.order.findFirst({
+        where: {
+          OR: [
+            { shopifyOrderName: { equals: clean, mode: 'insensitive' } },
+            { shopifyOrderName: { equals: `#${clean}`, mode: 'insensitive' } },
+          ],
+        },
+      });
+    }
+    if (linkedOrder) {
+      data.orderId = linkedOrder.id;
+      data.shopifyOrderId = String(linkedOrder.id);
+      data.shopifyOrderName = linkedOrder.shopifyOrderName;
+    }
+    data.aiAnalysis = {
+      ...prevAi,
+      ...(assignee !== undefined ? { assignee: assignee ? String(assignee).trim().slice(0, 80) : null } : {}),
+      ...(ticketType !== undefined ? { ticketType: String(ticketType).trim().slice(0, 40) } : {}),
+      ...(Array.isArray(tags) ? { tags: [...new Set(tags.map((t: any) => String(t).trim().slice(0, 32)).filter(Boolean))].slice(0, 12) } : {}),
+    };
+    const updated = await prisma.inboundEmail.update({
+      where: { id },
+      data,
+      include: {
+        order: { include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } } } },
+      },
+    });
+    if (data.status === 'RESOLVED' || data.status === 'CLOSED') {
+      await firebaseLearningStore
+        .saveTicketMemory30d({
+          ticketId: updated.id,
+          customerKey: sanitizeFirebaseKey(updated.fromEmail),
+          customerIdentifier: updated.fromEmail,
+          shopifyOrderName: updated.shopifyOrderName || null,
+          issueSummary: prevAi.issueSummary || updated.flagReason || updated.subject,
+          category: updated.category,
+          ticketType: (updated.aiAnalysis as any)?.ticketType || mapCategoryToTicketType(updated.category),
+          urgency: updated.urgency,
+          sentiment: updated.sentiment,
+          modelUsed: prevAi.agentTrace?.modelUsed || 'operator',
+          resolutionOutcome: data.status,
+          learnedLessons: [`Ticket marked ${data.status} by ${(req as AuthenticatedRequest).user?.name || 'Operator'}`],
+        })
+        .catch(() => {});
+    }
+    res.json({ success: true, email: decorateTicketForHelpdesk(updated) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// POST /api/support/emails/:id/comment — Private internal operator comment (never emailed)
+const handle_post_support_emails_id_comment = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const body = String(req.body?.body || '').trim();
+    if (!body) {
+      res.status(400).json({ success: false, error: 'Comment text is required.' });
+      return;
+    }
+    const ticket = await prisma.inboundEmail.findUnique({ where: { id } });
+    if (!ticket) {
+      res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      return;
+    }
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const user = (req as AuthenticatedRequest).user;
+    const comment = {
+      id: `cmt-${id}-${Date.now()}`,
+      authorName: user?.name || 'Operator',
+      authorEmail: user?.email || undefined,
+      body: body.slice(0, 2000),
+      createdAt: new Date().toISOString(),
+    };
+    const nextComments = [...getTicketComments(ticket), comment];
+    const updated = await prisma.inboundEmail.update({
+      where: { id },
+      data: {
+        aiAnalysis: {
+          ...prevAi,
+          threadMessages: buildThreadMessages(ticket) as any,
+          comments: nextComments as any,
+        },
+      },
+    });
+    res.json({ success: true, comment, comments: nextComments, email: decorateTicketForHelpdesk(updated) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// POST /api/support/emails/:id/reanalyze — Run Muse LLM 3-agent pipeline on existing ticket
+const handle_post_support_emails_id_reanalyze = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const ticket = await prisma.inboundEmail.findUnique({ where: { id } });
+    if (!ticket) {
+      res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      return;
+    }
+    const q = splitEmailQuotes(ticket.bodyText);
+    const analysis = await emailAnalyzerService.analyzeInboundEmail({
+      fromEmail: ticket.fromEmail,
+      fromName: ticket.fromName || undefined,
+      subject: ticket.subject,
+      bodyText: q.latest || ticket.bodyText || '',
+      toEmail: ticket.toEmail,
+    });
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const pipeline = analysis.pipeline;
+    const issueSummary = pipeline?.issueSummary || analysis.flagReason;
+    const updated = await prisma.inboundEmail.update({
+      where: { id },
+      data: {
+        category: analysis.category,
+        urgency: analysis.urgency,
+        sentiment: analysis.sentiment,
+        flagReason: analysis.flagReason,
+        suggestedReply: analysis.suggestedReply,
+        aiAnalysis: {
+          ...prevAi,
+          confidence: pipeline?.confidence ?? analysis.confidence,
+          issueSummary,
+          ticketType: pipeline?.ticketType || mapCategoryToTicketType(analysis.category),
+          tags: pipeline?.tags || prevAi.tags || [mapCategoryToTicketType(analysis.category)],
+          ...(pipeline
+            ? {
+                agentTrace: {
+                  traceId: pipeline.traceId,
+                  modelUsed: pipeline.modelUsed,
+                  fallbackUsed: pipeline.fallbackUsed,
+                  circuitState: pipeline.circuitState,
+                  injectionFlagged: pipeline.injectionFlagged,
+                  groundingWarnings: pipeline.groundingWarnings,
+                  hitlGate: pipeline.hitlGate,
+                  spans: pipeline.spans,
+                  totalLatencyMs: pipeline.totalLatencyMs,
+                },
+              }
+            : {}),
+        },
+      },
+      include: {
+        order: { include: { shipment: true, items: true, returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } } } },
+      },
+    });
+    await firebaseLearningStore
+      .saveTicketMemory30d({
+        ticketId: updated.id,
+        customerKey: sanitizeFirebaseKey(updated.fromEmail),
+        customerIdentifier: updated.fromEmail,
+        shopifyOrderName: updated.shopifyOrderName || null,
+        issueSummary,
+        category: updated.category,
+        ticketType: (updated.aiAnalysis as any)?.ticketType || mapCategoryToTicketType(updated.category),
+        urgency: updated.urgency,
+        sentiment: updated.sentiment,
+        modelUsed: pipeline?.modelUsed || analysis.modelUsed || 'muse-spark-1.3-contributor',
+        traceId: pipeline?.traceId,
+        learnedLessons: pipeline?.learnedFacts || [],
+      })
+      .catch(() => {});
+    res.json({ success: true, email: decorateTicketForHelpdesk(updated), pipeline });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// POST /api/support/cutover — Set ticket-master start date ("from today onward")
+const handle_post_support_cutover = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const cutoverAt = await setSupportCutoverIso(req.body?.cutoverAt);
+    res.json({ success: true, cutoverAt });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// GET /api/support/memory/:customerKey — Read 30-day Firestore + RTDB customer learning record
+const handle_get_support_memory_30d = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const memory = await firebaseLearningStore.getCustomerMemory30d(req.params.customerKey);
+    res.json({ success: true, store: firebaseLearningStore.getStoreStatus(), memory });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// POST /api/support/memory/prune — Prune expired >30-day learning docs
+const handle_post_support_memory_prune = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await firebaseLearningStore.pruneExpiredMemories();
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
-router.get('/support/needs-attention', handle_get_support_needs_attention);
+  router.get('/support/needs-attention', handle_get_support_needs_attention);
   router.post('/support/emails/retriage', handle_post_support_emails_retriage);
+  router.post('/support/cutover', handle_post_support_cutover);
+  router.get('/support/memory/:customerKey', handle_get_support_memory_30d);
+  router.post('/support/memory/prune', handle_post_support_memory_prune);
   router.post('/support/inbound', handle_post_support_inbound);
   router.get('/support/automation', handle_get_support_automation);
   router.post('/support/automation', handle_post_support_automation);
@@ -1247,6 +1590,9 @@ router.get('/support/needs-attention', handle_get_support_needs_attention);
   router.post('/support/gmail/disconnect', handle_post_support_gmail_disconnect);
   router.post('/support/gmail/sync', handle_post_support_gmail_sync);
   router.get('/support/emails/:id', handle_get_support_emails_id);
+  router.patch('/support/emails/:id', handle_patch_support_emails_id);
+  router.post('/support/emails/:id/comment', handle_post_support_emails_id_comment);
+  router.post('/support/emails/:id/reanalyze', handle_post_support_emails_id_reanalyze);
   router.post('/support/emails/:id/draft', handle_post_support_emails_id_draft);
   router.post('/support/emails/:id/send-cod-refund-link', handle_post_support_emails_id_cod_refund_link);
   router.post('/support/emails/:id/reply', handle_post_support_emails_id_reply);

@@ -1,5 +1,6 @@
 import prisma from '../../database/prisma';
 import firebaseService from '../firebase/firebase.service';
+import firebaseLearningStore from './firebase-learning-store.service';
 import logger from '../../utils/logger';
 
 export interface LearnedResolution {
@@ -252,8 +253,9 @@ contact@youthnic.com`,
         },
       });
 
-      // Synchronize to Firebase Realtime Database
+      // Synchronize to Firebase Firestore + Realtime Database
       await firebaseService.syncKnowledgePattern(pattern);
+      await firebaseLearningStore.syncPattern(pattern);
       logger.info('Learned new resolution pattern', { patternKey: params.patternKey });
       return pattern;
     } catch (err: any) {

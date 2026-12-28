@@ -17,6 +17,7 @@ export interface EmailAnalysisResult {
   matchedOrderId?: number;
   modelUsed?: string;
   senderDesk?: string;
+  pipeline?: import('./support-agent-pipeline').AgentPipelineOutput;
 }
 
 export class EmailAnalyzerService {
@@ -82,6 +83,7 @@ export class EmailAnalyzerService {
       matchedOrderId: agentResult.matchedOrder?.id,
       modelUsed: analysis.modelUsed,
       senderDesk: analysis.senderDesk,
+      pipeline: agentResult.pipeline,
     };
   }
 }

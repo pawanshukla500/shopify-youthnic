@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Server-only collections accessed via Firebase Admin SDK (service account).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

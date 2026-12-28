@@ -1,6 +1,8 @@
 import prisma from '../../database/prisma';
 import metaLlmService, { ConversationAnalysisPayload } from './meta-llm.service';
 import agentMemoryService, { CustomerAgentMemory } from './agent-memory.service';
+import firebaseLearningStore, { sanitizeFirebaseKey } from './firebase-learning-store.service';
+import { executePipelineEnvelope, type AgentPipelineOutput } from './support-agent-pipeline';
 import firebaseService from '../firebase/firebase.service';
 import delhiveryService from '../delhivery/delhivery.service';
 import logger from '../../utils/logger';
@@ -25,6 +27,7 @@ export interface AgentExecutionResult {
   matchedOrder?: any;
   relatedOrders?: any[];
   exchangeAlert?: ExchangeDispatchAlert | null;
+  pipeline?: AgentPipelineOutput;
 }
 
 export class ConversationAgentService {
@@ -62,8 +65,21 @@ export class ConversationAgentService {
 
     const fullMessage = `${subject} ${text}`.trim();
 
-    // 1. Hydrate customer memory from Firebase Realtime Database
-    const initialMemory = await agentMemoryService.getMemory(customerIdentifier);
+    // 1. Hydrate 30-day customer memory from Firestore/RTDB + legacy RTDB turns
+    const [initialMemory, memory30d] = await Promise.all([
+      agentMemoryService.getMemory(customerIdentifier),
+      firebaseLearningStore.getCustomerMemory30d(customerIdentifier),
+    ]);
+    const combinedMemory = {
+      ...initialMemory,
+      longTermFacts: [
+        ...new Set([
+          ...(initialMemory.longTermFacts || []),
+          ...memory30d.learnedFacts.map((f) => f.fact),
+          ...memory30d.recentLessons.slice(-4).map((l) => `Prior ticket #${l.ticketId} (${l.category}): ${l.resolutionSummary}`),
+        ]),
+      ].slice(-25),
+    };
 
     // 2. Resolve exact matching order AND all related/sibling orders (including -EX-FWD)
     const orderInclude = {
@@ -144,23 +160,40 @@ export class ConversationAgentService {
     const codPendingReturn = findCodReturnNeedingDetails(matchedOrder);
     const codPortalLink = codPendingReturn ? (orderPortalLink(matchedOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
 
-    // 3. Run Meta LLM Analysis using muse-spark-1.3-contributor with full multi-order context
-    const analysis = await metaLlmService.analyzeConversation({
+    // 3. Run Muse LLM Analysis (`muse-spark-1.3-contributor`) + Grounding Guard & HITL Gate
+    const rawAnalysis = await metaLlmService.analyzeConversation({
       customerIdentifier,
       inboundText: text,
       channel,
       subject,
-      customerMemory: initialMemory,
+      customerMemory: combinedMemory,
       orderDetails: matchedOrder,
       relatedOrders,
       exchangeAlert,
       codPortalLink,
     });
-
-    if (exchangeAlert?.isCritical) {
-      analysis.urgency = 'URGENT';
-      analysis.summary = exchangeAlert.reason;
-    }
+    const pipeline = executePipelineEnvelope({
+      subject,
+      rawBody: text,
+      fromName: fromName || matchedOrder?.customerName || undefined,
+      order: matchedOrder,
+      relatedOrders,
+      exchangeAlert,
+      codPortalLink,
+      codPending: Boolean(codPendingReturn),
+      llmAnalysis: rawAnalysis,
+    });
+    const analysis: ConversationAnalysisPayload = {
+      ...rawAnalysis,
+      urgency: pipeline.urgency,
+      sentiment: pipeline.sentiment,
+      summary: pipeline.issueSummary,
+      learnedFacts: pipeline.learnedFacts,
+      draftReply: pipeline.draftReply,
+      confidence: pipeline.confidence,
+      modelUsed: pipeline.modelUsed,
+      isFallback: pipeline.fallbackUsed,
+    };
 
     const triggeredActions: Array<{
       actionType: string;
@@ -293,10 +326,31 @@ export class ConversationAgentService {
         }
       );
 
-      // Action: Save Extracted Long-Term Facts to Firebase RTDB
+      // Action: Save Extracted Long-Term Facts to 30-day Firestore + RTDB learning store
       if (analysis.learnedFacts && analysis.learnedFacts.length > 0) {
         await agentMemoryService.addLongTermFacts(customerIdentifier, analysis.learnedFacts);
       }
+      await firebaseLearningStore.saveCustomerMemory30d({
+        customerIdentifier,
+        profilePatch: {
+          name: matchedOrder?.customerName || fromName || memory30d.profile.name,
+          email: matchedOrder?.customerEmail || (customerIdentifier.includes('@') ? customerIdentifier : undefined),
+          phone: matchedOrder?.customerPhone || (!customerIdentifier.includes('@') ? customerIdentifier : undefined),
+          totalOrders: Math.max(memory30d.profile.totalOrders, relatedOrders.length || 0),
+          returnCount: memory30d.profile.returnCount + (analysis.intent === 'RETURN_REQUEST' ? 1 : 0),
+        },
+        newFacts: (analysis.learnedFacts || []).map((fact) => ({ fact, source: 'muse_llm' as const })),
+      });
+      await firebaseLearningStore.saveAgentTrace({
+        traceId: pipeline.traceId,
+        customerKey: sanitizeFirebaseKey(customerIdentifier),
+        modelUsed: pipeline.modelUsed,
+        fallbackUsed: pipeline.fallbackUsed,
+        circuitState: pipeline.circuitState,
+        totalLatencyMs: pipeline.totalLatencyMs,
+        hitlGate: pipeline.hitlGate,
+        spans: pipeline.spans,
+      });
 
       // Action: Sync Unified Event to Customer History in Firebase RTDB
       await firebaseService.syncCustomerHistory(customerIdentifier, {
@@ -335,6 +389,7 @@ export class ConversationAgentService {
       matchedOrder,
       relatedOrders,
       exchangeAlert,
+      pipeline,
     };
   }
 }

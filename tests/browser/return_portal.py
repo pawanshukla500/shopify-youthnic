@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -22,6 +23,15 @@ VIEW = {
     "returnAwb": "30100810012345",
     "carrier": "Delhivery",
     "isExchange": False,
+    "orderTotal": 769,
+    "items": [
+        {
+            "title": "Maroon Cotton Blend Block Print Straight Kurta with Farshi Salwar Set",
+            "variantTitle": "S",
+            "quantity": 1,
+            "imageUrl": None,
+        }
+    ],
     "locked": False,
     "pickup": {"canRespond": True, "issue": "The courier could not complete your pickup.", "response": None},
     "refund": {"cod": True, "refunded": False, "canShareDetails": True, "shared": None},
@@ -89,6 +99,8 @@ def run():
                         route.fulfill(status=200, content_type="application/json", body=json.dumps(view))
                     elif req.url.endswith("/refund-details"):
                         view["refund"]["shared"] = {"masked": "Riya Shah · UPI ri••••@okaxis", "at": "2026-12-01T10:00:00Z"}
+                        view["refund"]["canShareDetails"] = False
+                        view["refund"]["detailsLocked"] = True
                         route.fulfill(status=200, content_type="application/json", body=json.dumps(view))
                     else:
                         route.fulfill(status=404, content_type="application/json", body="{}")
@@ -113,25 +125,34 @@ def run():
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "horizontal scroll at 375px"
                 checks.append("no horizontal scroll at 375px")
 
+                # Verify real Youthnic logo loads and radio dot is circular (never stretched oval)
+                logo = page.locator("img.portal-brand-logo")
+                expect(logo).to_be_visible()
+                logo_ok = page.evaluate("() => { const img = document.querySelector('img.portal-brand-logo'); return Boolean(img && img.complete && img.naturalWidth > 0); }")
+                assert logo_ok, "Youthnic logo failed to load"
+                dot_box = page.locator(".portal-radio-dot").first.bounding_box()
+                assert dot_box and abs(dot_box["width"] - 18) <= 2 and abs(dot_box["height"] - 18) <= 2, dot_box
+
                 # Wrong digits -> server error shown; right digits -> saved
+                future_date = (datetime.now(timezone.utc) + timedelta(hours=5.5, days=2)).strftime("%Y-%m-%d")
                 page.get_by_label("Pick up on another date").check()
-                page.get_by_label("Pickup date").fill("2026-12-03")
+                page.get_by_label("Pickup date").fill(future_date)
                 digits = page.locator("#portal-digits-pickup")
                 digits.fill("1111")
-                page.get_by_role("button", name="Send").click()
+                page.get_by_role("button", name="Save pickup request").click()
                 expect(page.get_by_text("The last 4 digits do not match")).to_be_visible()
                 digits.fill("3210")
-                page.get_by_role("button", name="Send").click()
-                expect(page.get_by_text("Our team will arrange the pickup")).to_be_visible()
+                page.get_by_role("button", name="Save pickup request").click()
+                expect(page.get_by_text("Our team will update the courier pickup shortly.")).to_be_visible()
                 pickup_calls = [c for c in calls if c[1].endswith("/pickup")]
-                assert pickup_calls[-1][2] == {"action": "RESCHEDULE", "phoneLast4": "3210", "preferredDate": "2026-12-03"}, pickup_calls[-1][2]
+                assert pickup_calls[-1][2] == {"action": "RESCHEDULE", "phoneLast4": "3210", "preferredDate": future_date}, pickup_calls[-1][2]
                 checks.append("reschedule request needs phone digits and posts action + date")
 
                 # COD refund details (UPI)
                 page.get_by_label("Account holder name").fill("Riya Shah")
-                page.get_by_label("UPI ID").fill("riya@okaxis")
+                page.locator("#portal-upi").fill("riya@okaxis")
                 page.locator("#portal-digits-refund").fill("3210")
-                page.get_by_role("button", name="Save refund details").click()
+                page.get_by_role("button", name="Submit once & lock securely").click()
                 expect(page.get_by_text("Riya Shah · UPI ri••••@okaxis")).to_be_visible()
                 refund_calls = [c for c in calls if c[1].endswith("/refund-details")]
                 assert refund_calls[0][2] == {"method": "UPI", "accountHolder": "Riya Shah", "phoneLast4": "3210", "upiId": "riya@okaxis"}, refund_calls[0][2]
@@ -139,6 +160,9 @@ def run():
                 checks.append("UPI refund details submitted and shown masked; no staff token sent")
 
                 page.screenshot(path=str(artifacts / "return_portal_mobile.png"), full_page=True)
+                page.set_viewport_size({"width": 1280, "height": 900})
+                page.wait_for_timeout(150)
+                page.screenshot(path=str(artifacts / "return_portal_desktop.png"), full_page=True)
                 browser.close()
 
             print(json.dumps({"result": "PASS", "checks": checks, "artifacts": str(artifacts)}, indent=2))

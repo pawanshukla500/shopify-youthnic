@@ -489,7 +489,7 @@ class NotificationEngine {
 
   /**
    * Refund processed — sent when Shopify, GoKwik, RTO, or manual COD refund is completed.
-   * Dispatches WhatsApp refund notice + official Refund Receipt Email from refunds@youthnic.com
+   * Dispatches WhatsApp refund notice + official Refund Receipt Email from contact@youthnic.com
    * with exact Refund RRN, Gateway ARN, Shopify Refund ID, Refund Source, and refunded items.
    */
   async notifyRefundProcessed(

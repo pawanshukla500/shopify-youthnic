@@ -529,7 +529,7 @@ export function SupportDesk() {
                   Support Gmail Connection
                 </h3>
                 <p style={{ margin: '2px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
-                  Read-only inbound sync (`gmail.readonly`) — outbound replies continue via Resend (`Youthnic &lt;contact@youthnic.com&gt;`).
+                  Read-only inbound sync (<code>gmail.readonly</code>) — outbound replies continue via Resend (<code>Youthnic &lt;contact@youthnic.com&gt;</code>).
                 </p>
               </div>
             </div>
@@ -619,7 +619,7 @@ export function SupportDesk() {
             <strong>Authorized Redirect URI (Google Cloud Console):</strong>{' '}
             <code style={{ userSelect: 'all' }}>{gmailStatus?.redirectUri || `${window.location.origin}/api/support/gmail/oauth/callback`}</code>
             <br />
-            Token is stored encrypted (`AES-256-GCM`) in PostgreSQL and isolated from the Easebuzz settlement Gmail mailbox (`returnorders@vbexports.co.in`).
+            Token is stored encrypted (<code>AES-256-GCM</code>) in PostgreSQL and isolated from the Easebuzz settlement Gmail mailbox (<code>returnorders@vbexports.co.in</code>).
           </div>
         </Panel>
         </div>

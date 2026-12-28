@@ -182,6 +182,18 @@ describe('Youthnic email brand identity', () => {
     expect(ref).toContain('email-hl-green');
   });
 
+  it('escapes HTML/script tags in customMessage across support reply and custom templates', () => {
+    const xss = '<script>alert(1)</script><img src=x onerror=alert(2)>';
+    const supportHtml = renderSupportReply({ ...baseData, customMessage: xss }).html;
+    expect(supportHtml).not.toContain('<script>alert(1)</script>');
+    expect(supportHtml).not.toContain('<img src=x onerror=alert(2)>');
+    expect(supportHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+    const customHtml = templates.renderCustomEmail({ ...baseData, customMessage: xss }).html;
+    expect(customHtml).not.toContain('<script>alert(1)</script>');
+    expect(customHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+
   it('ndr: brand invariants hold', () => {
     const { html } = renderNdrEmail(baseData);
     assertBrandInvariants(html, 'ndr');

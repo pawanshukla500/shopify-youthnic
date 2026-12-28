@@ -90,11 +90,7 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
         ...resendStatus,
         senderDefault: 'contact@youthnic.com',
       },
-      supportGmail: {
-        configured: supportGmailSyncService.isConfigured(),
-        enabled: config.supportGmail.enabled,
-        userEmail: config.supportGmail.userEmail,
-      },
+      supportGmail: await supportGmailSyncService.getStatus(),
       metaLlm: {
         ...metaLlmStatus,
         config: metaLlmService.getConfig(),
@@ -792,6 +788,50 @@ const handle_post_webhooks_gokwik = async (req: Request, res: Response): Promise
   }
 };
 
+const handle_get_support_gmail_status = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.json(await supportGmailSyncService.getStatus());
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+const handle_get_support_gmail_oauth_url = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const loginHint = typeof req.query.loginHint === 'string' ? req.query.loginHint : undefined;
+    const authUrl = await supportGmailSyncService.createOAuthUrl(loginHint);
+    res.json({ success: true, authUrl, redirectUri: supportGmailSyncService.getRedirectUri() });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error.message });
+  }
+};
+
+const handle_get_support_gmail_oauth_callback = async (req: Request, res: Response): Promise<void> => {
+  const base = config.appBaseUrl.replace(/\/+$/, '');
+  const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+  if (oauthError) {
+    res.redirect(302, `${base}/support?tab=gmail&gmail=error&reason=${encodeURIComponent(oauthError)}`);
+    return;
+  }
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  try {
+    const { userEmail } = await supportGmailSyncService.handleOAuthCallback(code, state);
+    res.redirect(302, `${base}/support?tab=gmail&gmail=connected&email=${encodeURIComponent(userEmail)}`);
+  } catch (error: any) {
+    logger.warn('[SupportGmail] OAuth callback failed', { error: error.message });
+    res.redirect(302, `${base}/support?tab=gmail&gmail=error&reason=${encodeURIComponent(error.message || 'OAuth failed')}`);
+  }
+};
+
+const handle_post_support_gmail_disconnect = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.json(await supportGmailSyncService.disconnect());
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 const handle_post_support_gmail_sync = async (_req: Request, res: Response): Promise<void> => {
   try {
     const result = await supportGmailSyncService.syncSupportEmails();
@@ -805,6 +845,10 @@ export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/diagnostics', handle_get_support_diagnostics);
   router.get('/support/emails', handle_get_support_emails);
   router.post('/support/inbound', handle_post_support_inbound);
+  router.get('/support/gmail/status', handle_get_support_gmail_status);
+  router.get('/support/gmail/oauth/url', handle_get_support_gmail_oauth_url);
+  router.get('/support/gmail/oauth/callback', handle_get_support_gmail_oauth_callback);
+  router.post('/support/gmail/disconnect', handle_post_support_gmail_disconnect);
   router.post('/support/gmail/sync', handle_post_support_gmail_sync);
   router.get('/support/emails/:id', handle_get_support_emails_id);
   router.post('/support/emails/:id/reply', handle_post_support_emails_id_reply);

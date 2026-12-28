@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { GmailLogo } from '../components/GmailLogo'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   getEmailLogs,
@@ -138,6 +139,7 @@ export function Communications() {
   const [newEstimatedDelivery, setNewEstimatedDelivery] = useState('Within 2-3 Business Days')
   const [customMessage, setCustomMessage] = useState('')
 
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   useEffect(() => {
     const orderIdParam = searchParams.get('orderId')
@@ -279,11 +281,19 @@ export function Communications() {
         title="Communications & Consumer Email Center"
         description="Dispatch branded logistics alerts, notify customers of in-transit delays, track customer engagement, and measure RTO prevention conversions powered by Resend."
         action={
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="button button-secondary"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}
+              onClick={() => navigate('/support?tab=gmail')}
+            >
+              <GmailLogo size={16} />
+              <span>Support &amp; Connect Gmail</span>
+            </button>
             <button
               type="button"
               className="button button-primary"
-              style={{ background: '#2563eb', borderColor: '#1d4ed8' }}
               onClick={() => {
                 resetSendForm()
                 setIsSendModalOpen(true)
@@ -1238,12 +1248,13 @@ function getSampleHtmlForPreview(type: EmailTemplateType): string {
 </head>
 <body>
   <div class="card">
+    <div style="height: 4px; background: #06162f;"></div>
+    <div style="height: 3px; background: #ede700;"></div>
     <div class="header">
       <div>
-        <div class="brand">YOUTHNIC</div>
-        <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Ethnic Elegance · Surat Fulfillment Center</div>
+        <div class="brand" style="letter-spacing: 0.4px; color: #06162f;">Youthnic</div>
       </div>
-      <span style="font-size: 10.5px; font-weight: 700; padding: 4px 10px; border-radius: 20px; background: #f1f5f9; color: #475569; text-transform: uppercase;">
+      <span style="font-size: 10.5px; font-weight: 700; padding: 4px 10px; border-radius: 20px; background: #f1f5f9; color: #06162f;">
         ${TEMPLATE_PREVIEWS[type]?.sender || 'contact@youthnic.com'}
       </span>
     </div>

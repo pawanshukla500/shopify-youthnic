@@ -13,6 +13,7 @@ const prismaMock = vi.hoisted(() => ({
   setting: {
     findUnique: vi.fn(),
     upsert: vi.fn(),
+    delete: vi.fn(),
   },
   inboundEmail: {
     create: vi.fn(),
@@ -30,21 +31,25 @@ vi.mock('../src/modules/firebase/firebase.service', () => ({
   default: { syncInboundEmail, syncCustomerHistory },
 }));
 
-vi.mock('../src/config', () => ({
-  config: {
-    gmail: { clientId: 'cid', clientSecret: 'csecret' },
-    supportGmail: {
-      refreshToken: 'rtok',
-      userEmail: 'contact@youthnic.com',
-      query: 'in:inbox -from:me',
-      enabled: true,
-    },
+const mockConfig = vi.hoisted(() => ({
+  appBaseUrl: 'https://shopify.youthnic.shop',
+  gmail: { clientId: 'cid', clientSecret: 'csecret' },
+  supportGmail: {
+    refreshToken: 'rtok',
+    userEmail: 'contact@youthnic.com',
+    query: 'in:inbox -from:me',
+    enabled: true,
   },
 }));
+vi.mock('../src/config', () => ({ config: mockConfig }));
 
 import {
+  SUPPORT_GMAIL_EMAIL_KEY,
+  SUPPORT_GMAIL_TOKEN_KEY,
   SUPPORT_GMAIL_WATERMARK_KEY,
   SupportGmailSyncService,
+  decryptToken,
+  encryptToken,
   extractEmailBodyText,
   parseFromHeader,
 } from '../src/modules/support/support-gmail-sync.service';
@@ -64,6 +69,10 @@ describe('SupportGmailSyncService', () => {
       const val = settingStore.has(where.key) ? update.value : create.value;
       settingStore.set(where.key, val);
       return { key: where.key, value: val };
+    });
+    prismaMock.setting.delete.mockImplementation(async ({ where }: any) => {
+      settingStore.delete(where.key);
+      return { key: where.key };
     });
     prismaMock.inboundEmail.create.mockImplementation(async ({ data }: any) => {
       const row = { id: createdTickets.length + 1, createdAt: new Date('2026-12-28T07:00:00Z'), ...data };
@@ -256,5 +265,69 @@ describe('SupportGmailSyncService', () => {
     expect(second).toMatchObject({ success: true, scanned: 2, ingested: 0, skipped: 2, errors: [] });
     expect(createdTickets).toHaveLength(1);
     expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440900');
+  });
+
+  it('encrypts/decrypts refresh tokens and completes OAuth URL -> single-use callback -> status -> disconnect', async () => {
+    const enc = encryptToken('1//secret-refresh-token');
+    expect(enc.startsWith('enc:v1:')).toBe(true);
+    expect(enc).not.toContain('secret-refresh-token');
+    expect(decryptToken(enc)).toBe('1//secret-refresh-token');
+
+    const svc = new SupportGmailSyncService();
+    const authUrl = await svc.createOAuthUrl('contact@youthnic.com');
+    const parsed = new URL(authUrl);
+    const state = parsed.searchParams.get('state')!;
+    expect(parsed.searchParams.get('redirect_uri')).toBe(
+      'https://shopify.youthnic.shop/api/support/gmail/oauth/callback'
+    );
+    expect(parsed.searchParams.get('scope')).toBe(
+      'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email'
+    );
+    expect(parsed.searchParams.get('login_hint')).toBe('contact@youthnic.com');
+
+    // Rejects forged state.
+    await expect(svc.handleOAuthCallback('code123', 'bad-state')).rejects.toThrow(/state/i);
+
+    axiosPost.mockResolvedValueOnce({
+      data: { access_token: 'atok', refresh_token: '1//db-refresh-token' },
+    });
+    axiosGet.mockResolvedValueOnce({ data: { emailAddress: 'contact@youthnic.com' } });
+
+    const cb = await svc.handleOAuthCallback('code123', state);
+    expect(cb).toEqual({ userEmail: 'contact@youthnic.com' });
+    // Single-use state deleted after exchange.
+    await expect(svc.handleOAuthCallback('code123', state)).rejects.toThrow(/state/i);
+
+    // Status uses DB token (source: 'db') and never leaks token string.
+    const status = await svc.getStatus();
+    expect(status).toMatchObject({
+      configured: true,
+      source: 'db',
+      connectedEmail: 'contact@youthnic.com',
+      oauthConfigured: true,
+    });
+    expect(JSON.stringify(status)).not.toContain('db-refresh-token');
+    expect(settingStore.get(SUPPORT_GMAIL_TOKEN_KEY)).toMatch(/^enc:v1:/);
+    expect(settingStore.get(SUPPORT_GMAIL_EMAIL_KEY)).toBe('contact@youthnic.com');
+
+    // Disconnect revokes & removes DB keys, and honestly reports env fallback still active.
+    axiosPost.mockResolvedValueOnce({ status: 200 });
+    const discWithEnv = await svc.disconnect();
+    expect(discWithEnv.disconnected).toBe(false);
+    expect(discWithEnv.source).toBe('env');
+    expect(settingStore.has(SUPPORT_GMAIL_TOKEN_KEY)).toBe(false);
+    expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
+
+    // Without env token and even without OAuth client, disconnect removes DB keys cleanly.
+    mockConfig.supportGmail.refreshToken = '';
+    mockConfig.gmail.clientSecret = '';
+    settingStore.set(SUPPORT_GMAIL_TOKEN_KEY, 'enc:v1:stale');
+    settingStore.set(SUPPORT_GMAIL_EMAIL_KEY, 'contact@youthnic.com');
+    const discClean = await svc.disconnect();
+    expect(discClean).toEqual({ disconnected: true, source: 'db' });
+    expect(settingStore.has(SUPPORT_GMAIL_TOKEN_KEY)).toBe(false);
+    expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
+    mockConfig.supportGmail.refreshToken = 'rtok';
+    mockConfig.gmail.clientSecret = 'csecret';
   });
 });

@@ -1,13 +1,15 @@
 /**
  * Read-Only Support Gmail Sync Service
  *
- * Polls `contact@youthnic.com` using the existing Google OAuth client
- * (`GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`) + `SUPPORT_GMAIL_REFRESH_TOKEN`
- * (`gmail.readonly` scope only). Reuses the Support Desk ingestion pipeline so
- * inbound tickets flow through AI triage, Postgres, and Firebase RTDB while
- * outbound replies continue sending via Resend from `Youthnic <contact@youthnic.com>`.
+ * Polls the connected support Gmail inbox (default `contact@youthnic.com`)
+ * using the existing Google OAuth client (`GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`)
+ * and `gmail.readonly` scope only. Credentials can be connected/disconnected live
+ * from the Support Desk UI (stored encrypted in `prisma.setting`) or provided via
+ * `SUPPORT_GMAIL_REFRESH_TOKEN`. Outbound replies continue sending via Resend
+ * from `Youthnic <contact@youthnic.com>`.
  */
 
+import crypto from 'crypto';
 import axios from 'axios';
 import { config } from '../../config';
 import prisma from '../../database/prisma';
@@ -16,7 +18,13 @@ import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseService from '../firebase/firebase.service';
 
 export const SUPPORT_GMAIL_WATERMARK_KEY = 'support_gmail_watermark_epoch';
+export const SUPPORT_GMAIL_TOKEN_KEY = 'support_gmail_refresh_token';
+export const SUPPORT_GMAIL_EMAIL_KEY = 'support_gmail_user_email';
+const OAUTH_STATE_PREFIX = 'support_gmail_oauth_state_';
 const PROCESSED_PREFIX = 'support_gmail_processed_';
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const GMAIL_SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email';
+const MAX_PAGES = 10;
 
 export interface IngestSupportEmailInput {
   fromEmail: string;
@@ -36,6 +44,47 @@ export interface SupportGmailSyncResult {
   ingested: number;
   skipped: number;
   errors: string[];
+}
+
+export interface SupportGmailStatus {
+  configured: boolean;
+  enabled: boolean;
+  oauthConfigured: boolean;
+  connectedEmail: string | null;
+  source: 'db' | 'env' | 'none';
+  lastWatermarkEpoch: number | null;
+  redirectUri: string;
+}
+
+function getEncryptionKey(): Buffer {
+  const secret = config.gmail.clientSecret || '';
+  if (!secret) throw new Error('GMAIL_CLIENT_SECRET is required to protect OAuth tokens.');
+  return crypto.createHash('sha256').update(`support-gmail:${secret}`).digest();
+}
+
+export function encryptToken(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${enc.toString('base64url')}`;
+}
+
+export function decryptToken(stored: string): string {
+  if (!stored.startsWith('enc:v1:')) return stored;
+  const parts = stored.split(':');
+  if (parts.length !== 5) throw new Error('Malformed encrypted Support Gmail token.');
+  const [, , ivB64, tagB64, ctB64] = parts;
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getEncryptionKey(),
+    Buffer.from(ivB64, 'base64url')
+  );
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ctB64, 'base64url')),
+    decipher.final(),
+  ]).toString('utf8');
 }
 
 export function parseFromHeader(raw: string): { fromName: string; fromEmail: string } {
@@ -178,30 +227,228 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
 }
 
 export class SupportGmailSyncService {
-  private cachedToken: { value: string; expiresAt: number } | null = null;
+  private cachedToken: { value: string; expiresAt: number; sourceKey: string } | null = null;
   private syncing = false;
 
+  getRedirectUri(): string {
+    const base = (config.appBaseUrl || 'http://localhost:3000').replace(/\/+$/, '');
+    return `${base}/api/support/gmail/oauth/callback`;
+  }
+
+  hasOAuthClient(): boolean {
+    return Boolean(config.gmail.clientId && config.gmail.clientSecret);
+  }
+
   isConfigured(): boolean {
-    return Boolean(
-      config.gmail.clientId &&
-        config.gmail.clientSecret &&
-        config.supportGmail.refreshToken
+    return Boolean(this.hasOAuthClient() && config.supportGmail.refreshToken);
+  }
+
+  async getCredentials(): Promise<{ refreshToken: string; userEmail: string; source: 'db' | 'env' | 'none' }> {
+    if (!this.hasOAuthClient()) {
+      return { refreshToken: '', userEmail: '', source: 'none' };
+    }
+    const dbTokenRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } });
+    if (dbTokenRow?.value) {
+      const dbEmailRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_EMAIL_KEY } });
+      return {
+        refreshToken: decryptToken(String(dbTokenRow.value)),
+        userEmail: String(dbEmailRow?.value || config.supportGmail.userEmail || 'contact@youthnic.com'),
+        source: 'db',
+      };
+    }
+    if (config.supportGmail.refreshToken) {
+      return {
+        refreshToken: config.supportGmail.refreshToken,
+        userEmail: config.supportGmail.userEmail || 'contact@youthnic.com',
+        source: 'env',
+      };
+    }
+    return { refreshToken: '', userEmail: '', source: 'none' };
+  }
+
+  async hasCredentials(): Promise<boolean> {
+    const creds = await this.getCredentials();
+    return Boolean(creds.refreshToken);
+  }
+
+  async getStatus(): Promise<SupportGmailStatus> {
+    const creds = await this.getCredentials();
+    const watermarkRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
+    const parsedEpoch = watermarkRow?.value ? Number(watermarkRow.value) : NaN;
+    return {
+      configured: Boolean(creds.refreshToken),
+      enabled: config.supportGmail.enabled,
+      oauthConfigured: this.hasOAuthClient(),
+      connectedEmail: creds.refreshToken ? creds.userEmail : null,
+      source: creds.source,
+      lastWatermarkEpoch: Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? parsedEpoch : null,
+      redirectUri: this.getRedirectUri(),
+    };
+  }
+
+  async createOAuthUrl(loginHint?: string): Promise<string> {
+    if (!this.hasOAuthClient()) {
+      throw new Error('Google OAuth client is not configured on the server (GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET).');
+    }
+    const state = crypto.randomBytes(24).toString('base64url');
+    await prisma.setting.upsert({
+      where: { key: `${OAUTH_STATE_PREFIX}${state}` },
+      create: {
+        key: `${OAUTH_STATE_PREFIX}${state}`,
+        value: JSON.stringify({ createdAt: Date.now() }),
+      },
+      update: { value: JSON.stringify({ createdAt: Date.now() }) },
+    });
+
+    const params = new URLSearchParams({
+      client_id: config.gmail.clientId,
+      redirect_uri: this.getRedirectUri(),
+      response_type: 'code',
+      scope: GMAIL_SCOPES,
+      access_type: 'offline',
+      prompt: 'consent',
+      state,
+    });
+    const cleanHint = String(loginHint || '').trim();
+    if (cleanHint && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanHint)) {
+      params.set('login_hint', cleanHint);
+    }
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
+  async handleOAuthCallback(code: string, state: string): Promise<{ userEmail: string }> {
+    if (!this.hasOAuthClient()) {
+      throw new Error('Google OAuth client is not configured on the server.');
+    }
+    if (!code || !state) {
+      throw new Error('Missing OAuth code or state.');
+    }
+    const stateKey = `${OAUTH_STATE_PREFIX}${state}`;
+    const stateRow = await prisma.setting.findUnique({ where: { key: stateKey } });
+    if (!stateRow?.value) {
+      throw new Error('Invalid or expired OAuth state. Please click Connect Gmail again.');
+    }
+    await prisma.setting.delete({ where: { key: stateKey } }).catch(() => {});
+
+    let createdAt = 0;
+    try {
+      createdAt = Number(JSON.parse(String(stateRow.value))?.createdAt || 0);
+    } catch {
+      createdAt = 0;
+    }
+    if (!createdAt || Date.now() - createdAt > OAUTH_STATE_TTL_MS) {
+      throw new Error('OAuth session expired. Please click Connect Gmail again.');
+    }
+
+    const tokenRes = await axios.post(
+      'https://oauth2.googleapis.com/token',
+      new URLSearchParams({
+        code,
+        client_id: config.gmail.clientId,
+        client_secret: config.gmail.clientSecret,
+        redirect_uri: this.getRedirectUri(),
+        grant_type: 'authorization_code',
+      }),
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
     );
+
+    const accessToken = tokenRes.data?.access_token;
+    const refreshToken = tokenRes.data?.refresh_token;
+    if (!accessToken || !refreshToken) {
+      throw new Error('Google did not return a refresh token. Please try connecting again.');
+    }
+
+    const profileRes = await axios.get('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: 15000,
+    });
+    const userEmail = String(profileRes.data?.emailAddress || '').trim().toLowerCase();
+    if (!userEmail) {
+      throw new Error('Could not verify connected Gmail address.');
+    }
+
+    const encrypted = encryptToken(refreshToken);
+    await prisma.setting.upsert({
+      where: { key: SUPPORT_GMAIL_TOKEN_KEY },
+      create: { key: SUPPORT_GMAIL_TOKEN_KEY, value: encrypted },
+      update: { value: encrypted },
+    });
+    await prisma.setting.upsert({
+      where: { key: SUPPORT_GMAIL_EMAIL_KEY },
+      create: { key: SUPPORT_GMAIL_EMAIL_KEY, value: userEmail },
+      update: { value: userEmail },
+    });
+
+    const existingWatermark = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
+    if (!existingWatermark) {
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      await prisma.setting.upsert({
+        where: { key: SUPPORT_GMAIL_WATERMARK_KEY },
+        create: { key: SUPPORT_GMAIL_WATERMARK_KEY, value: String(nowEpoch) },
+        update: { value: String(nowEpoch) },
+      });
+    }
+
+    this.cachedToken = null;
+    logger.info('[SupportGmail] Connected support Gmail via OAuth', { userEmail });
+    return { userEmail };
+  }
+
+  async disconnect(): Promise<{ disconnected: boolean; source: 'db' | 'env' | 'none'; note?: string }> {
+    const dbTokenRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } });
+    const hadDbToken = Boolean(dbTokenRow?.value);
+
+    if (hadDbToken) {
+      if (this.hasOAuthClient()) {
+        try {
+          const token = decryptToken(String(dbTokenRow!.value));
+          await axios
+            .post(
+              'https://oauth2.googleapis.com/revoke',
+              new URLSearchParams({ token }).toString(),
+              { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 }
+            )
+            .catch((err) => logger.warn('[SupportGmail] Best-effort revoke failed', { error: err?.message }));
+        } catch (err: any) {
+          logger.warn('[SupportGmail] Could not decrypt token during disconnect; removing DB keys', { error: err?.message });
+        }
+      }
+      await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } }).catch(() => {});
+      await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_EMAIL_KEY } }).catch(() => {});
+    }
+
+    this.cachedToken = null;
+    if (config.supportGmail.refreshToken) {
+      return {
+        disconnected: false,
+        source: 'env',
+        note: hadDbToken
+          ? 'Removed DB token, but SUPPORT_GMAIL_REFRESH_TOKEN is still set in server env/secrets — remove it there to stop syncing.'
+          : 'SUPPORT_GMAIL_REFRESH_TOKEN is configured via server environment variable; remove it from env/secrets to disconnect.',
+      };
+    }
+    return { disconnected: true, source: hadDbToken ? 'db' : 'none' };
   }
 
   async getAccessToken(): Promise<string> {
-    if (this.cachedToken && this.cachedToken.expiresAt - 60_000 > Date.now()) {
-      return this.cachedToken.value;
+    const creds = await this.getCredentials();
+    if (!creds.refreshToken) {
+      throw new Error('Support Gmail is not connected. Connect Gmail from Support & Returns Desk.');
     }
-    if (!this.isConfigured()) {
-      throw new Error('Support Gmail credentials missing (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, SUPPORT_GMAIL_REFRESH_TOKEN).');
+    const sourceKey = `${creds.source}:${creds.userEmail}`;
+    if (
+      this.cachedToken &&
+      this.cachedToken.sourceKey === sourceKey &&
+      this.cachedToken.expiresAt - 60_000 > Date.now()
+    ) {
+      return this.cachedToken.value;
     }
     const res = await axios.post(
       'https://oauth2.googleapis.com/token',
       new URLSearchParams({
         client_id: config.gmail.clientId,
         client_secret: config.gmail.clientSecret,
-        refresh_token: config.supportGmail.refreshToken,
+        refresh_token: creds.refreshToken,
         grant_type: 'refresh_token',
       }),
       { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15000 }
@@ -211,12 +458,14 @@ export class SupportGmailSyncService {
     this.cachedToken = {
       value: token,
       expiresAt: Date.now() + (Number(res.data?.expires_in) || 3600) * 1000,
+      sourceKey,
     };
     return token;
   }
 
   async syncSupportEmails(): Promise<SupportGmailSyncResult> {
-    if (!this.isConfigured()) {
+    const creds = await this.getCredentials();
+    if (!creds.refreshToken) {
       return { success: false, configured: false, scanned: 0, ingested: 0, skipped: 0, errors: [] };
     }
     if (this.syncing) {
@@ -249,10 +498,10 @@ export class SupportGmailSyncService {
       const token = await this.getAccessToken();
       const headers = { Authorization: `Bearer ${token}` };
 
+      // shortcut: caps at 500 messages/run (10 pages); raise MAX_PAGES or use History API if support volume exceeds 100/min.
       const messages: Array<{ id: string }> = [];
       let pageToken: string | undefined;
       let hasMorePages = false;
-      const MAX_PAGES = 10;
       for (let page = 0; page < MAX_PAGES; page++) {
         const listRes = await axios.get('https://gmail.googleapis.com/gmail/v1/users/me/messages', {
           params: { q: query, maxResults: 50, ...(pageToken ? { pageToken } : {}) },
@@ -269,7 +518,7 @@ export class SupportGmailSyncService {
       }
 
       scanned = messages.length;
-      const ownEmail = config.supportGmail.userEmail.toLowerCase();
+      const ownEmail = creds.userEmail.toLowerCase();
       let maxSeenEpoch = watermarkEpoch;
       let hadFailure = false;
 

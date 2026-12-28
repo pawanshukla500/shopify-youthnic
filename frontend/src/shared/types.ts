@@ -1459,4 +1459,15 @@ export interface SupportDiagnosticsData {
     message?: string
     senderDefault: string
   }
+  supportGmail?: SupportGmailStatus
+}
+
+export interface SupportGmailStatus {
+  configured: boolean
+  enabled: boolean
+  oauthConfigured: boolean
+  connectedEmail: string | null
+  source: 'db' | 'env' | 'none'
+  lastWatermarkEpoch: number | null
+  redirectUri: string
 }

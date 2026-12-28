@@ -31,18 +31,17 @@ vi.mock('../src/modules/firebase/firebase.service', () => ({
   default: { syncInboundEmail, syncCustomerHistory },
 }));
 
-vi.mock('../src/config', () => ({
-  config: {
-    appBaseUrl: 'https://shopify.youthnic.shop',
-    gmail: { clientId: 'cid', clientSecret: 'csecret' },
-    supportGmail: {
-      refreshToken: 'rtok',
-      userEmail: 'contact@youthnic.com',
-      query: 'in:inbox -from:me',
-      enabled: true,
-    },
+const mockConfig = vi.hoisted(() => ({
+  appBaseUrl: 'https://shopify.youthnic.shop',
+  gmail: { clientId: 'cid', clientSecret: 'csecret' },
+  supportGmail: {
+    refreshToken: 'rtok',
+    userEmail: 'contact@youthnic.com',
+    query: 'in:inbox -from:me',
+    enabled: true,
   },
 }));
+vi.mock('../src/config', () => ({ config: mockConfig }));
 
 import {
   SUPPORT_GMAIL_EMAIL_KEY,
@@ -311,11 +310,24 @@ describe('SupportGmailSyncService', () => {
     expect(settingStore.get(SUPPORT_GMAIL_TOKEN_KEY)).toMatch(/^enc:v1:/);
     expect(settingStore.get(SUPPORT_GMAIL_EMAIL_KEY)).toBe('contact@youthnic.com');
 
-    // Disconnect revokes token and removes DB keys.
+    // Disconnect revokes & removes DB keys, and honestly reports env fallback still active.
     axiosPost.mockResolvedValueOnce({ status: 200 });
-    const disc = await svc.disconnect();
-    expect(disc).toEqual({ disconnected: true, source: 'db' });
+    const discWithEnv = await svc.disconnect();
+    expect(discWithEnv.disconnected).toBe(false);
+    expect(discWithEnv.source).toBe('env');
     expect(settingStore.has(SUPPORT_GMAIL_TOKEN_KEY)).toBe(false);
     expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
+
+    // Without env token and even without OAuth client, disconnect removes DB keys cleanly.
+    mockConfig.supportGmail.refreshToken = '';
+    mockConfig.gmail.clientSecret = '';
+    settingStore.set(SUPPORT_GMAIL_TOKEN_KEY, 'enc:v1:stale');
+    settingStore.set(SUPPORT_GMAIL_EMAIL_KEY, 'contact@youthnic.com');
+    const discClean = await svc.disconnect();
+    expect(discClean).toEqual({ disconnected: true, source: 'db' });
+    expect(settingStore.has(SUPPORT_GMAIL_TOKEN_KEY)).toBe(false);
+    expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
+    mockConfig.supportGmail.refreshToken = 'rtok';
+    mockConfig.gmail.clientSecret = 'csecret';
   });
 });

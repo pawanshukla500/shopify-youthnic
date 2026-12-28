@@ -294,7 +294,6 @@ export function Communications() {
             <button
               type="button"
               className="button button-primary"
-              style={{ background: '#06162f', borderColor: '#06162f' }}
               onClick={() => {
                 resetSendForm()
                 setIsSendModalOpen(true)

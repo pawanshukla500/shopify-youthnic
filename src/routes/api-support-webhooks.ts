@@ -807,7 +807,7 @@ const handle_get_support_gmail_oauth_url = async (req: Request, res: Response): 
 };
 
 const handle_get_support_gmail_oauth_callback = async (req: Request, res: Response): Promise<void> => {
-  const base = (config.appBaseUrl || 'http://localhost:5173').replace(/\/+$/, '');
+  const base = config.appBaseUrl.replace(/\/+$/, '');
   const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
   if (oauthError) {
     res.redirect(302, `${base}/support?tab=gmail&gmail=error&reason=${encodeURIComponent(oauthError)}`);

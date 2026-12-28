@@ -395,30 +395,39 @@ export class SupportGmailSyncService {
   }
 
   async disconnect(): Promise<{ disconnected: boolean; source: 'db' | 'env' | 'none'; note?: string }> {
-    const creds = await this.getCredentials();
-    if (creds.source === 'db' && creds.refreshToken) {
-      await axios
-        .post(
-          'https://oauth2.googleapis.com/revoke',
-          new URLSearchParams({ token: creds.refreshToken }).toString(),
-          { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 }
-        )
-        .catch((err) => logger.warn('[SupportGmail] Best-effort revoke failed', { error: err?.message }));
+    const dbTokenRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } });
+    const hadDbToken = Boolean(dbTokenRow?.value);
 
+    if (hadDbToken) {
+      if (this.hasOAuthClient()) {
+        try {
+          const token = decryptToken(String(dbTokenRow!.value));
+          await axios
+            .post(
+              'https://oauth2.googleapis.com/revoke',
+              new URLSearchParams({ token }).toString(),
+              { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 }
+            )
+            .catch((err) => logger.warn('[SupportGmail] Best-effort revoke failed', { error: err?.message }));
+        } catch (err: any) {
+          logger.warn('[SupportGmail] Could not decrypt token during disconnect; removing DB keys', { error: err?.message });
+        }
+      }
       await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } }).catch(() => {});
       await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_EMAIL_KEY } }).catch(() => {});
-      this.cachedToken = null;
-      return { disconnected: true, source: 'db' };
     }
+
     this.cachedToken = null;
-    if (creds.source === 'env') {
+    if (config.supportGmail.refreshToken) {
       return {
         disconnected: false,
         source: 'env',
-        note: 'SUPPORT_GMAIL_REFRESH_TOKEN is configured via server environment variable; remove it from env/secrets to disconnect.',
+        note: hadDbToken
+          ? 'Removed DB token, but SUPPORT_GMAIL_REFRESH_TOKEN is still set in server env/secrets — remove it there to stop syncing.'
+          : 'SUPPORT_GMAIL_REFRESH_TOKEN is configured via server environment variable; remove it from env/secrets to disconnect.',
       };
     }
-    return { disconnected: true, source: 'none' };
+    return { disconnected: true, source: hadDbToken ? 'db' : 'none' };
   }
 
   async getAccessToken(): Promise<string> {

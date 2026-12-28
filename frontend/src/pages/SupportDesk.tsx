@@ -444,16 +444,48 @@ export function SupportDesk() {
       </div>
 
       {/* ─── Top-Level Support Desk Tabs ─────────────────────────── */}
-      <div className="segmented-tabs-container" style={{ marginBottom: '18px' }}>
+      <div
+        className="segmented-tabs-container"
+        role="tablist"
+        aria-label="Support Desk sections"
+        style={{ marginBottom: '18px' }}
+        onKeyDown={(e) => {
+          const order: DeskSection[] = ['INBOX', 'GMAIL', 'KNOWLEDGE']
+          const idx = order.indexOf(deskSection)
+          if (e.key === 'ArrowRight') {
+            e.preventDefault()
+            setDeskSection(order[(idx + 1) % order.length])
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault()
+            setDeskSection(order[(idx - 1 + order.length) % order.length])
+          } else if (e.key === 'Home') {
+            e.preventDefault()
+            setDeskSection(order[0])
+          } else if (e.key === 'End') {
+            e.preventDefault()
+            setDeskSection(order[order.length - 1])
+          }
+        }}
+      >
         <button
+          id="support-tab-inbox"
           type="button"
+          role="tab"
+          aria-selected={deskSection === 'INBOX'}
+          aria-controls="support-panel-inbox"
+          tabIndex={deskSection === 'INBOX' ? 0 : -1}
           className={`tab-trigger-21st ${deskSection === 'INBOX' ? 'active' : ''}`}
           onClick={() => setDeskSection('INBOX')}
         >
           <Icon name="mail" size={14} /> Inbox &amp; Tickets <span className="tab-badge">{emailsQuery.data?.total ?? 0}</span>
         </button>
         <button
+          id="support-tab-gmail"
           type="button"
+          role="tab"
+          aria-selected={deskSection === 'GMAIL'}
+          aria-controls="support-panel-gmail"
+          tabIndex={deskSection === 'GMAIL' ? 0 : -1}
           className={`tab-trigger-21st ${deskSection === 'GMAIL' ? 'active' : ''}`}
           onClick={() => setDeskSection('GMAIL')}
           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
@@ -471,7 +503,12 @@ export function SupportDesk() {
           </span>
         </button>
         <button
+          id="support-tab-knowledge"
           type="button"
+          role="tab"
+          aria-selected={deskSection === 'KNOWLEDGE'}
+          aria-controls="support-panel-knowledge"
+          tabIndex={deskSection === 'KNOWLEDGE' ? 0 : -1}
           className={`tab-trigger-21st ${deskSection === 'KNOWLEDGE' ? 'active' : ''}`}
           onClick={() => setDeskSection('KNOWLEDGE')}
         >
@@ -480,6 +517,7 @@ export function SupportDesk() {
       </div>
 
       {deskSection === 'GMAIL' && (
+        <div id="support-panel-gmail" role="tabpanel" aria-labelledby="support-tab-gmail">
         <Panel style={{ padding: '24px', maxWidth: '820px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', marginBottom: '20px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
@@ -525,8 +563,9 @@ export function SupportDesk() {
           </div>
 
           <div className="form-field" style={{ marginBottom: '16px', maxWidth: '380px' }}>
-            <label className="field-label">Google Account Hint (optional)</label>
+            <label htmlFor="support-gmail-hint" className="field-label">Google Account Hint (optional)</label>
             <input
+              id="support-gmail-hint"
               type="email"
               value={gmailHint}
               onChange={(e) => setGmailHint(e.target.value)}
@@ -537,10 +576,10 @@ export function SupportDesk() {
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '18px' }}>
             <button
               type="button"
-              className="button button-primary"
+              className="button button-secondary"
               disabled={isConnectingGmail || gmailStatus?.oauthConfigured === false}
               onClick={handleConnectGmail}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#ffffff', color: '#0f172a', border: '1px solid var(--border-strong)' }}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'var(--panel)', color: 'var(--ink)' }}
             >
               <GmailLogo size={17} />
               <span>
@@ -583,14 +622,19 @@ export function SupportDesk() {
             Token is stored encrypted (`AES-256-GCM`) in PostgreSQL and isolated from the Easebuzz settlement Gmail mailbox (`returnorders@vbexports.co.in`).
           </div>
         </Panel>
+        </div>
       )}
 
       {deskSection === 'KNOWLEDGE' && (
+        <div id="support-panel-knowledge" role="tabpanel" aria-labelledby="support-tab-knowledge">
         <Panel style={{ padding: '20px' }}>
           <PanelHeading
+            eyebrow="Zero-token offline cache"
             title="Self-Learned Resolution Patterns"
-            subtitle="Offline zero-token replies matched before calling the AI model."
           />
+          <p style={{ margin: '6px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
+            Offline zero-token replies matched before calling the AI model.
+          </p>
           <div style={{ display: 'grid', gap: '10px', marginTop: '14px' }}>
             {(patternsQuery.data?.patterns || []).length === 0 && (
               <div style={{ padding: '24px', textAlign: 'center', fontSize: '13px', color: 'var(--muted)' }}>
@@ -615,10 +659,11 @@ export function SupportDesk() {
             ))}
           </div>
         </Panel>
+        </div>
       )}
 
       {deskSection === 'INBOX' && (
-      <>
+      <div id="support-panel-inbox" role="tabpanel" aria-labelledby="support-tab-inbox">
       {/* ─── Filters & Search Bar ─────────────────────────────────── */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '14px', flexWrap: 'wrap', marginBottom: '18px' }}>
         <div className="segmented-tabs-container">
@@ -1160,7 +1205,7 @@ export function SupportDesk() {
           </Panel>
         )}
       </div>
-      </>
+      </div>
       )}
 
       {/* ─── Simulation Modal for Testing Inbound Customer Emails ──── */}

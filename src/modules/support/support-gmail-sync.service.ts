@@ -469,7 +469,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         text: cleanLatest,
         category: analysis.category,
         order: assistantOrder,
-        hasOpenReturn: Boolean(assistantOrder?.returns?.some((r: any) => r.returnStatus !== 'CANCELLED')),
+        hasPriorReturn: Boolean(assistantOrder?.returns?.some((r: any) => r.returnStatus !== 'CANCELLED')),
       });
 
   const refundIntentDetected = isRefundQueryText(cleanLatest);

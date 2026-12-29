@@ -95,7 +95,8 @@ describe('support assistant', () => {
   it('stays out when the window is over, the parcel is not delivered, or a return already exists', () => {
     expect(plan({ reason: 'SIZE', order: delivered(8) })).toBeNull();
     expect(plan({ reason: 'SIZE', order: { status: 'IN_TRANSIT' } })).toBeNull();
-    expect(plan({ reason: 'SIZE', hasOpenReturn: true })).toBeNull();
+    expect(plan({ reason: 'SIZE', hasPriorReturn: true })).toBeNull();
+    expect(plan({ reason: 'SIZE', order: { status: 'DELIVERED', deliveredAt: null } })!.body).toContain('within 7 days of delivery');
   });
 
   it('uses the model for a reason keywords miss, and its wording only when it adds nothing', async () => {

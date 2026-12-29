@@ -32,7 +32,8 @@ export interface ReturnPlanInput {
   category: string;
   /** Pass only an order the sender owns and clearly means; otherwise null. */
   order?: { status?: string | null; deliveredAt?: Date | string | null } | null;
-  hasOpenReturn?: boolean;
+  /** Any return not cancelled, finished ones included: a second go at the same order is for a person. */
+  hasPriorReturn?: boolean;
   now?: number;
 }
 
@@ -116,12 +117,13 @@ function orderBlocksAutomation(order: ReturnPlanInput['order'], now: number): bo
  */
 export function planReturnReply(input: ReturnPlanInput & { reason: ReturnReason | null }): ReturnPlan | null {
   const { stage, text, reason, order } = input;
-  if (isClosedStage(stage) || input.hasOpenReturn) return null;
+  if (isClosedStage(stage) || input.hasPriorReturn) return null;
   if (orderBlocksAutomation(order, input.now ?? Date.now())) return null;
   if (!stage && !isReturnRequest(text, input.category)) return null;
 
   const askOrder = order ? '' : ' Please send your order number too, so I can look it up.';
-  const windowNote = order ? '' : ` within ${RETURN_WINDOW_DAYS} days of delivery`;
+  // State the limit unless the delivery date proves we are inside it.
+  const windowNote = order && returnWindowClosesAt(order) ? '' : ` within ${RETURN_WINDOW_DAYS} days of delivery`;
 
   if (reason === 'DAMAGED') {
     return {
@@ -245,7 +247,7 @@ async function phraseNaturally(template: string, customerText: string): Promise<
 /** Read the reason, choose the step, then word it. */
 export async function planAssistantReply(input: ReturnPlanInput): Promise<ReturnPlan | null> {
   const { stage, text } = input;
-  if (!text.trim() || isClosedStage(stage) || input.hasOpenReturn) return null;
+  if (!text.trim() || isClosedStage(stage) || input.hasPriorReturn) return null;
   if (!stage && !isReturnRequest(text, input.category)) return null;
 
   const answeringWhy = stage === 'ASKED_REASON';

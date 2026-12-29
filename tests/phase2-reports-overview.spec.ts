@@ -689,10 +689,83 @@ describe('Phase 2 & 3 Regression Suite — Reports, Overview, Reconciliation, Pa
     expect(prismaMock.order.findMany).toHaveBeenCalledTimes(3);
   });
 
-  it('safe CSV builder escapes RFC-4180 quotes/commas/newlines and neutralizes spreadsheet formula injection', () => {
+  it('Overview aligns bankReceivedAmount & bankReceivedPercent to collectible population (DELIVERED + IN_TRANSIT) and isolates unrefunded cancelled receipts', async () => {
+    const orders = [
+      // 1. Delivered prepaid order with UTR receipt (1000)
+      {
+        id: 20,
+        shopifyOrderId: '20',
+        shopifyOrderName: '#26YOU20',
+        customerName: 'A',
+        customerCity: 'Surat',
+        customerState: 'Gujarat',
+        customerPincode: '395002',
+        totalAmount: 1000,
+        currency: 'INR',
+        status: 'DELIVERED',
+        paymentMethod: 'Pre-paid',
+        paymentGateway: 'gokwik',
+        deliveredAt: new Date(),
+        paymentReceivedAt: new Date(),
+        paymentReceivedAmount: 1000,
+        paymentReceivedUtr: 'UTR-DEL-20',
+        shopifyCreatedAt: new Date(),
+        createdAt: new Date(),
+        items: [{ quantity: 1 }],
+        shipment: { id: 20, orderId: 20, courier: 'Delhivery', status: 'DELIVERED', waybillNumber: 'DEL20' },
+        returns: [],
+      },
+      // 2. Cancelled prepaid order whose bank receipt arrived (1500) before refund was processed — MUST NOT inflate bankReceivedPercent > 100%
+      {
+        id: 21,
+        shopifyOrderId: '21',
+        shopifyOrderName: '#26YOU21',
+        customerName: 'B',
+        customerCity: 'Mumbai',
+        customerState: 'Maharashtra',
+        customerPincode: '400001',
+        totalAmount: 1500,
+        currency: 'INR',
+        status: 'CANCELLED',
+        paymentMethod: 'Pre-paid',
+        paymentGateway: 'gokwik',
+        paymentReceivedAt: new Date(),
+        paymentReceivedAmount: 1500,
+        paymentReceivedUtr: 'UTR-CANCEL-21',
+        shopifyCreatedAt: new Date(),
+        createdAt: new Date(),
+        items: [{ quantity: 1 }],
+        shipment: null,
+        returns: [],
+      },
+    ];
+
+    prismaMock.order.findMany.mockResolvedValueOnce(orders);
+    prismaMock.shipment.findMany.mockResolvedValueOnce([{ ...orders[0].shipment, order: orders[0] }]);
+    prismaMock.return.findMany.mockResolvedValueOnce([]);
+    prismaMock.gatewaySettlementBatch.findFirst.mockResolvedValueOnce(null);
+    prismaMock.setting.findUnique.mockResolvedValueOnce(null);
+
+    const router = Router();
+    registerDashboardRoutes(router);
+    const { status, body } = await invokeRoute(router, 'GET', '/dashboard/stats', { period: 'all', fresh: 'true' });
+    expect(status).toBe(200);
+    expect(body.kpis.expectedCollectible).toBe(1000);
+    expect(body.kpis.bankReceivedAmount).toBe(1000);
+    expect(body.kpis.bankReceivedPercent).toBe(100);
+    expect(body.kpis.refundPendingOnLostAmount).toBe(1500);
+    expect(body.reconciliation.gokwikPrepaid.collectibleAmount).toBe(1000);
+    expect(body.reconciliation.gokwikPrepaid.receivedAmount).toBe(1000);
+  });
+
+  it('safe CSV builder escapes RFC-4180 quotes/commas/newlines and neutralizes spreadsheet formula injection including leading whitespace', () => {
     expect(csvCell('=SUM(A1:A5)')).toBe("'=SUM(A1:A5)");
+    expect(csvCell(' =SUM(A1:A2)')).toBe("' =SUM(A1:A2)");
+    expect(csvCell('  +1+1')).toBe("'  +1+1");
+    expect(csvCell('\t=cmd')).toBe("'\t=cmd");
     expect(csvCell('+cmd|"/C calc"!A0')).toBe('"\'+cmd|""/C calc""!A0"');
     expect(csvCell('-100+20')).toBe("'-100+20");
+    expect(csvCell(' -42.5')).toBe("' -42.5");
     expect(csvCell('@HYPERLINK("http://bad")')).toBe('"\'@HYPERLINK(""http://bad"")"');
     expect(csvCell('Ahmedabad, Gujarat')).toBe('"Ahmedabad, Gujarat"');
     expect(csvCell('Line1\nLine2')).toBe('"Line1\nLine2"');

@@ -127,6 +127,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     let expectedCollectible = 0;
     let gatewayFeesDeducted = 0;
     let bankReceivedAmount = 0;
+    let refundPendingOnLostAmount = 0;
     let pendingDeliveredUnremitted = 0;
     let pendingOpenInTransit = 0;
 
@@ -151,20 +152,25 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
       bucket.amount = round2(bucket.amount + amt);
 
       const receipt = orderPaymentReceipt(o);
-      bankReceivedAmount = round2(bankReceivedAmount + receipt.netReceived);
       if (classified.outcome === 'DELIVERED' || classified.outcome === 'IN_TRANSIT') {
         expectedCollectible = round2(expectedCollectible + amt);
+        bankReceivedAmount = round2(bankReceivedAmount + receipt.netReceived);
         gatewayFeesDeducted = round2(gatewayFeesDeducted + receipt.feeDeducted);
         if (classified.outcome === 'DELIVERED') {
           pendingDeliveredUnremitted = round2(pendingDeliveredUnremitted + receipt.pendingForCollectible);
         } else {
           pendingOpenInTransit = round2(pendingOpenInTransit + receipt.pendingForCollectible);
         }
+      } else if (receipt.netReceived > 0) {
+        // Unrefunded bank credit on Cancelled / RTO / Customer Return orders — reported separately so bankReceivedPercent stays <= 100%
+        refundPendingOnLostAmount = round2(refundPendingOnLostAmount + receipt.netReceived);
       }
     }
     const pendingPaymentTotal = round2(pendingDeliveredUnremitted + pendingOpenInTransit);
     const bankReceivedPercent =
-      expectedCollectible > 0 ? Math.round((bankReceivedAmount / expectedCollectible) * 1000) / 10 : 0;
+      expectedCollectible > 0
+        ? Math.min(100, Math.round((bankReceivedAmount / expectedCollectible) * 1000) / 10)
+        : 0;
 
     // Delivery & Dispatches — operational queues include exchanges so warehouse never misses a parcel.
     const tabOf = (order: (typeof allOrders)[number]) => classifyOrderTab(order);
@@ -210,9 +216,9 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         totalAmount = round2(totalAmount + amt);
         const out = outcomeByOrderId.get(o.id)?.outcome;
         const receipt = orderPaymentReceipt(o);
-        receivedAmount = round2(receivedAmount + receipt.netReceived);
         if (out === 'DELIVERED' || out === 'IN_TRANSIT') {
           collectibleAmount = round2(collectibleAmount + amt);
+          receivedAmount = round2(receivedAmount + receipt.netReceived);
           pendingAmount = round2(pendingAmount + receipt.pendingForCollectible);
         }
         if (o.shipment?.codCollected) {
@@ -465,6 +471,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         gatewayFeesDeducted,
         bankReceivedAmount,
         bankReceivedPercent,
+        refundPendingOnLostAmount,
         pendingDeliveredUnremitted,
         pendingOpenInTransit,
         pendingPaymentTotal,

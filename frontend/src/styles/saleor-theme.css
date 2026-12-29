@@ -672,7 +672,7 @@ body,
 }
 
 .app-shell .dash-metrics-bar {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-radius: var(--radius-lg);
 }
 
@@ -689,9 +689,18 @@ body,
   box-shadow: none;
 }
 
+@media (max-width: 1260px) {
+  .app-shell .dash-metrics-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .app-shell .dash-metrics-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .app-shell .dash-metrics-bar .dash-metric-cell.is-primary {
+    grid-column: span 2;
   }
 }
 

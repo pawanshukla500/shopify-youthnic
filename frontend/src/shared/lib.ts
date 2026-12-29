@@ -319,7 +319,7 @@ export function sortRows<T>(rows: readonly T[], key: keyof T, dir: SortDir): T[]
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return ''
   let text = String(value)
-  if (typeof value !== 'number' && /^[=+\-@\t\r]/.test(text)) {
+  if (typeof value !== 'number' && /^\s*[=+\-@\t\r]/.test(text)) {
     text = `'${text}`
   }
   if (/[",\r\n]/.test(text)) {

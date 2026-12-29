@@ -293,17 +293,37 @@ export function SalesTrendChart({
               )
             })}
 
-            {data.map((pt, i) => (
-              <rect
-                key={`hit-${pt.date}`}
-                x={Math.max(padL, barCenterX(i) - barSlot / 2)}
-                y={padT}
-                width={barSlot}
-                height={plotH}
-                fill="transparent"
-                onMouseEnter={() => setHoverIdx(i)}
-              />
-            ))}
+            {data.map((pt, i) => {
+              const seg = segmentsOf(pt)
+              const fmtVal = (v: number) =>
+                mode === 'revenue' ? formatMoney(v, 'INR') : v.toLocaleString('en-IN')
+              return (
+                <rect
+                  key={`hit-${pt.date}`}
+                  x={Math.max(padL, barCenterX(i) - barSlot / 2)}
+                  y={padT}
+                  width={barSlot}
+                  height={plotH}
+                  fill="transparent"
+                  tabIndex={0}
+                  role="button"
+                  style={{ cursor: 'pointer', outline: 'none' }}
+                  aria-label={`${pt.label}: Gross ${formatMoney(pt.revenue, 'INR')}, ${pt.orders} orders, ${pt.qty ?? 0} units, Net delivered ${fmtVal(seg.delivered)}, Open ${fmtVal(seg.open)}, Cancel/RTO/Return ${fmtVal(seg.excluded)}`}
+                  onMouseEnter={() => setHoverIdx(i)}
+                  onFocus={() => setHoverIdx(i)}
+                  onBlur={() => setHoverIdx((prev) => (prev === i ? null : prev))}
+                  onClick={() => setHoverIdx((prev) => (prev === i ? null : i))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setHoverIdx((prev) => (prev === i ? null : i))
+                    } else if (e.key === 'Escape') {
+                      setHoverIdx(null)
+                    }
+                  }}
+                />
+              )
+            })}
           </svg>
 
           {hovered && (() => {
@@ -352,6 +372,37 @@ export function SalesTrendChart({
             <span><i style={{ background: 'var(--chart-indigo)' }} />Open / In-transit</span>
             <span><i style={{ background: 'var(--chart-crimson)' }} />Cancel + RTO + Return</span>
           </div>
+
+          <table className="sr-only">
+            <caption>Sales trend data ({periodLabel})</caption>
+            <thead>
+              <tr>
+                <th>Bucket</th>
+                <th>Gross sales</th>
+                <th>Orders</th>
+                <th>Unit qty</th>
+                <th>Net delivered</th>
+                <th>Open / In-transit</th>
+                <th>Cancel + RTO + Return</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((pt) => {
+                const seg = segmentsOf(pt)
+                return (
+                  <tr key={`sr-${pt.date}`}>
+                    <td>{pt.label}</td>
+                    <td>{formatMoney(pt.revenue, 'INR')}</td>
+                    <td>{pt.orders}</td>
+                    <td>{pt.qty ?? 0}</td>
+                    <td>{mode === 'revenue' ? formatMoney(seg.delivered, 'INR') : seg.delivered}</td>
+                    <td>{mode === 'revenue' ? formatMoney(seg.open, 'INR') : seg.open}</td>
+                    <td>{mode === 'revenue' ? formatMoney(seg.excluded, 'INR') : seg.excluded}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </section>
@@ -464,7 +515,22 @@ export function MonthlyFinancialBarChart({ data }: { data: MonthlyChartPoint[] }
                 width={slotW}
                 height={plotH}
                 fill="transparent"
+                tabIndex={0}
+                role="button"
+                style={{ cursor: 'pointer', outline: 'none' }}
+                aria-label={`${pt.month}: ${pt.noOfOrders} orders, ${pt.grossQty} units, Gross ${formatMoney(pt.grossAmount, 'INR')}, Bank received ${formatMoney(pt.receivedPayment, 'INR')}, Pending ${formatMoney(pt.pendingPayment, 'INR')}, Cancel/RTO/Return ${formatMoney(pt.lossAmount, 'INR')}`}
                 onMouseEnter={() => setHoverIdx(i)}
+                onFocus={() => setHoverIdx(i)}
+                onBlur={() => setHoverIdx((prev) => (prev === i ? null : prev))}
+                onClick={() => setHoverIdx((prev) => (prev === i ? null : i))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setHoverIdx((prev) => (prev === i ? null : i))
+                  } else if (e.key === 'Escape') {
+                    setHoverIdx(null)
+                  }
+                }}
               />
             </g>
           )
@@ -507,6 +573,34 @@ export function MonthlyFinancialBarChart({ data }: { data: MonthlyChartPoint[] }
         <span><i style={{ background: 'var(--chart-amber)' }} />Pending payment (₹)</span>
         <span><i style={{ background: 'var(--chart-crimson)' }} />Cancel + RTO + Return (₹)</span>
       </div>
+
+      <table className="sr-only">
+        <caption>Monthly financial breakdown</caption>
+        <thead>
+          <tr>
+            <th>Month</th>
+            <th>Orders</th>
+            <th>Qty</th>
+            <th>Gross sales</th>
+            <th>Bank received</th>
+            <th>Pending payment</th>
+            <th>Cancel + RTO + Return</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((pt) => (
+            <tr key={`sr-${pt.monthKey}`}>
+              <td>{pt.month}</td>
+              <td>{pt.noOfOrders}</td>
+              <td>{pt.grossQty}</td>
+              <td>{formatMoney(pt.grossAmount, 'INR')}</td>
+              <td>{formatMoney(pt.receivedPayment, 'INR')}</td>
+              <td>{formatMoney(pt.pendingPayment, 'INR')}</td>
+              <td>{formatMoney(pt.lossAmount, 'INR')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

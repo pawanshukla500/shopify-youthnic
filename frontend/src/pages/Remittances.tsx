@@ -203,7 +203,7 @@ export function Remittances() {
     {!valid && <ErrorBox message="Select a valid report period; end date must not precede start date." />}{query.isLoading && <LoadingState label="Loading settlement evidence…" />}{query.isError && <ErrorBox message={apiError(query.error)} />}
     <div className="remittance-metrics">{[['Orders placed', 'Orders placed'], ['Closed for accounts', 'Closed (delivered, paid, return window over)'], ['Recorded bank credits', 'Received in bank (₹)'], ['Shipping costs', 'Shipping cost total (₹)']].map(([label, key], i) => <div key={key}><span>{label}</span><strong>{i > 1 && typeof metric(key) === 'number' ? formatMoney(Number(metric(key))) : metric(key)}</strong></div>)}</div>
     {serverUnremittedSummary?.byProvider && (
-      <div className="remittance-metrics" style={{ marginTop: '-4px' }} aria-label="Pending unremitted breakdown by provider">
+      <div className="remittance-metrics" style={{ marginTop: '-4px' }} role="group" aria-label="Pending unremitted breakdown by provider">
         {([
           ['Delhivery', 'Delhivery COD pending'],
           ['Velocity', 'Velocity COD pending'],
@@ -215,21 +215,15 @@ export function Remittances() {
             <button
               key={key}
               type="button"
+              className="remittance-metrics-btn"
+              aria-pressed={provider === key}
               onClick={() => { setProvider(key); setFilter('All statuses'); setExpanded(null) }}
-              style={{
-                textAlign: 'left',
-                border: provider === key ? '1px solid var(--blue)' : '1px solid var(--line)',
-                background: 'var(--panel)',
-                borderRadius: '10px',
-                padding: '12px 14px',
-                cursor: 'pointer',
-              }}
             >
-              <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)' }}>{label}</span>
-              <strong style={{ display: 'block', fontSize: '17px', marginTop: '3px', color: stats.totalAmount > 0 ? 'var(--tone-warning-fg)' : 'var(--ink)' }}>
+              <span>{label}</span>
+              <strong style={{ color: stats.totalAmount > 0 ? 'var(--tone-warning-fg)' : 'var(--ink)' }}>
                 {formatMoney(stats.totalAmount)}
               </strong>
-              <small style={{ display: 'block', fontSize: '11.5px', color: 'var(--muted)', marginTop: '2px' }}>
+              <small>
                 {stats.count} order{stats.count === 1 ? '' : 's'}{stats.overdueCount > 0 ? ` · ${stats.overdueCount} overdue (7d+)` : ''}
               </small>
             </button>

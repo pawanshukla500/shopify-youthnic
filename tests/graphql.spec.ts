@@ -138,6 +138,22 @@ describe('Youthnic GraphQL API', () => {
         shipment: { waybillNumber: 'DEL999', courier: 'Delhivery', status: 'IN_TRANSIT' },
         returns: [],
       },
+      // Label/AWB created awaiting carrier pickup ('ready' tab -> MUST count in pendingDispatch, NOT inTransit!)
+      {
+        id: 106,
+        shopifyOrderId: 'gid-106',
+        shopifyOrderName: '#26YOU6928',
+        totalAmount: 650,
+        paymentMethod: 'Pre-paid',
+        paymentGateway: 'phonepe',
+        financialStatus: 'paid',
+        paymentVerified: true,
+        paymentVerificationSource: null,
+        tags: '',
+        status: 'DISPATCHED',
+        shipment: { waybillNumber: 'DEL106', courier: 'Delhivery', status: 'AWB_ASSIGNED', trackingStatus: 'Manifested' },
+        returns: [],
+      },
       // Exchange replacement — MUST be excluded from totalOrders & totalRevenue
       {
         id: 104,
@@ -169,12 +185,12 @@ describe('Youthnic GraphQL API', () => {
     });
     expect(res.errors).toBeUndefined();
     expect(res.data?.dashboardSummary).toMatchObject({
-      totalOrders: 3,
-      pendingDispatch: 1,
-      inTransit: 1,
+      totalOrders: 4,
+      pendingDispatch: 2, // dispatch (#102) + ready (#106)
+      inTransit: 1,       // strictly transit (#103)
       delivered: 1,
-      totalRevenue: 3297,
-      prepaidOrders: 2,
+      totalRevenue: 3947,
+      prepaidOrders: 3,
       codOrders: 1,
       openReturns: 3,
       openTickets: 2,

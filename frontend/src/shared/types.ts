@@ -725,6 +725,7 @@ export interface DashboardStats {
     gatewayFeesDeducted?: number
     bankReceivedAmount?: number
     bankReceivedPercent?: number
+    refundPendingOnLostAmount?: number
     pendingDeliveredUnremitted?: number
     pendingOpenInTransit?: number
     pendingPaymentTotal?: number

@@ -709,6 +709,9 @@ export function Dashboard() {
           </div>
           <span className="dash-metric-sub">
             <strong>{bankReceivedPct.toFixed(1)}%</strong> collected of {compactInrShort(expectedCollectible)} collectible (UTR)
+            {(kpis?.refundPendingOnLostAmount ?? 0) > 0 && (
+              <> · {compactInrShort(kpis?.refundPendingOnLostAmount ?? 0)} refund pending</>
+            )}
           </span>
         </button>
 

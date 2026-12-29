@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
@@ -86,6 +86,43 @@ export function Analytics() {
   >('EXECUTIVE_PL_DIGEST')
   const [distNotes, setDistNotes] = useState('')
   const [previewLogHtml, setPreviewLogHtml] = useState<string | null>(null)
+  const previewTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const previewDialogRef = useRef<HTMLDivElement | null>(null)
+  const previewCloseBtnRef = useRef<HTMLButtonElement | null>(null)
+  const closePreviewModal = () => {
+    setPreviewLogHtml(null)
+    requestAnimationFrame(() => previewTriggerRef.current?.focus())
+  }
+
+  useEffect(() => {
+    if (!previewLogHtml) return
+    const dialog = previewDialogRef.current
+    previewCloseBtnRef.current?.focus()
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closePreviewModal()
+        return
+      }
+      if (e.key === 'Tab' && dialog) {
+        const focusables = dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+        if (!focusables.length) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [previewLogHtml])
 
   const activeRange = useMemo(() => {
     if (datePreset === 'custom') {
@@ -1395,6 +1432,7 @@ export function Analytics() {
               <button
                 key={seg.key}
                 type="button"
+                aria-pressed={accountSegmentFilter === seg.key}
                 onClick={() => setAccountSegmentFilter((prev) => (prev === seg.key ? 'ALL' : seg.key))}
                 style={{
                   textAlign: 'left',
@@ -1773,7 +1811,10 @@ export function Analytics() {
                             <Button
                               type="button"
                               className="button-secondary button-small"
-                              onClick={() => setPreviewLogHtml(log.htmlPreview || null)}
+                              onClick={(e) => {
+                                previewTriggerRef.current = e.currentTarget
+                                setPreviewLogHtml(log.htmlPreview || null)
+                              }}
                             >
                               Preview
                             </Button>
@@ -2002,13 +2043,15 @@ export function Analytics() {
       {previewLogHtml && (
         <div
           className="modal-backdrop"
-          onClick={() => setPreviewLogHtml(null)}
+          onClick={closePreviewModal}
         >
           <div
+            ref={previewDialogRef}
             className="modal-card"
             role="dialog"
             aria-modal="true"
             aria-label="Report HTML Preview"
+            tabIndex={-1}
             style={{
               maxWidth: '750px',
               width: '100%',
@@ -2020,7 +2063,7 @@ export function Analytics() {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '12px' }}>
               <h3 style={{ margin: 0, color: 'var(--ink)' }}>Report HTML Preview</h3>
-              <button type="button" className="modal-close-btn" aria-label="Close modal" onClick={() => setPreviewLogHtml(null)}>
+              <button ref={previewCloseBtnRef} type="button" className="modal-close-btn" aria-label="Close modal" onClick={closePreviewModal}>
                 <Icon name="close" size={18} />
               </button>
             </div>

@@ -6,9 +6,15 @@
 .remittance-actions { gap:8px; flex-shrink:0; }
 .remittance-period>label:first-child { align-self:center; display:flex; gap:8px; align-items:center; font-size:13px; }
 .remittance-period>span { max-width:48ch; font-size:12px; color:var(--muted); padding-bottom:8px; }
-.remittance-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border:1px solid var(--line); border-radius:10px; background:var(--panel); margin-bottom:16px; }
+.remittance-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border:1px solid var(--line); border-radius:10px; background:var(--panel); margin-bottom:16px; overflow:hidden; }
 .remittance-metrics>div { padding:18px 20px; border-right:1px solid var(--line); }
 .remittance-metrics>div:last-child { border-right:0; }
+.remittance-metrics-btn { display:block; width:100%; text-align:left; border:0; border-right:1px solid var(--line); border-radius:0; background:transparent; padding:14px 18px; cursor:pointer; color:inherit; font:inherit; transition:background-color 120ms ease; }
+.remittance-metrics-btn:last-child { border-right:0; }
+.remittance-metrics-btn:hover { background:var(--surface-elevated); }
+.remittance-metrics-btn[aria-pressed="true"] { background:var(--tone-info-bg); box-shadow:inset 0 -2px 0 var(--blue); }
+.remittance-metrics-btn small { display:block; font-size:11.5px; color:var(--muted); margin-top:2px; }
+.remittance-metrics-btn strong { font-size:18px; margin-top:4px; }
 .remittance-metrics span { display:block; color:var(--muted); font-size:12px; }
 .remittance-metrics strong { display:block; margin-top:6px; font-size:23px; font-weight:650; font-variant-numeric:tabular-nums; }
 .remittance-provider-nav { display:flex; gap:8px; flex-wrap:wrap; overflow-x:auto; margin:20px 0 18px; padding-bottom:2px; }
@@ -44,7 +50,7 @@
 [data-theme="dark"] .remittance-logo-btn[aria-pressed="true"] { background:#f4f4f5; border-color:#f4f4f5; color:#111114; }
 [data-theme="dark"] .remittance-logo-btn[aria-pressed="true"] .remittance-tab-count { background:rgba(17,17,20,0.14); color:#111114; }
 .remittance-workspace .button-secondary { background:var(--panel); color:var(--ink); border-color:var(--line); }
-@media(max-width:900px) { .remittance-header { flex-direction:column; } .remittance-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .remittance-metrics>div { border-bottom:1px solid var(--line); } }
+@media(max-width:900px) { .remittance-header { flex-direction:column; } .remittance-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .remittance-metrics>div,.remittance-metrics-btn { border-bottom:1px solid var(--line); } }
 @media(max-width:560px) { .remittance-form-grid { grid-template-columns:minmax(0,1fr); } .remittance-metrics strong { font-size:20px; } .remittance-workspace .panel { padding:16px; } .remittance-header h1 { font-size:23px; } }
 
 .remittance-storage-badge { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:4px; background:#eff6ff; color:#1d4ed8; font-size:12px; font-weight:550; margin-top:4px; border:1px solid #bfdbfe; }

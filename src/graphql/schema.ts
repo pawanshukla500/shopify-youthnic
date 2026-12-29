@@ -222,8 +222,8 @@ export const rootResolvers = {
       if (isPrepaidOrder(o)) prepaidOrders += 1;
       else codOrders += 1;
       const tab = classifyOrderTab(o);
-      if (tab === 'new' || tab === 'dispatch') pendingDispatch += 1;
-      else if (tab === 'ready' || tab === 'transit') inTransit += 1;
+      if (tab === 'new' || tab === 'dispatch' || tab === 'ready') pendingDispatch += 1;
+      else if (tab === 'transit') inTransit += 1;
       else if (tab === 'delivered' || tab === 'closed') delivered += 1;
     }
 

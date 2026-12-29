@@ -205,9 +205,10 @@ export function isSafeRewrite(candidate: string, template: string): boolean {
   const text = candidate.trim();
   const source = template.toLowerCase();
   if (text.length < 30 || text.length > 900) return false;
-  if (/https?:|www\.|@|^(?:hi|hello|dear|namaste)\b|regards|youthnic support/i.test(text)) return false;
+  // Any "word.tld" counts as a link, with or without a scheme.
+  if (/https?:|www\.|@|\w\.[a-z]{2,}\b|^(?:hi|hello|dear|namaste)\b|regards|youthnic support/i.test(text)) return false;
   const added = text.match(
-    /\d+|refund|money\s*back|discount|coupon|cashback|compensat|store\s+credit|₹|\brs\b|rupee|guarantee|approved|free|muft|\b(?:today|tonight|tomorrow|kal|aaj|hours?|days?|weeks?|pick[\s-]?up|courier|dispatch\w*|ship(?:s|ped|ping)?|deliver\w*)\b/gi
+    /\d+|refund|money\s*back|discount|coupon|cashback|compensat|store\s+credit|₹|\brs\b|rupee|guarantee|approved|free|muft|complimentary|voucher|gift|waiv\w*|bonus|no\s+(?:extra\s+)?(?:cost|charge)|\b(?:today|tonight|tomorrow|kal|aaj|hours?|days?|weeks?|pick[\s-]?up|courier|dispatch\w*|ship(?:s|ped|ping)?|deliver\w*)\b/gi
   );
   if (added?.some((word) => !source.includes(word.toLowerCase()))) return false;
   if (template.includes('?') && !text.includes('?')) return false;

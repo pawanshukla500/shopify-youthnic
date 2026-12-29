@@ -121,6 +121,9 @@ describe('support assistant', () => {
     expect(isSafeRewrite('Why? We will refund you. Share your order number please.', template)).toBe(false);
     expect(isSafeRewrite('Why send it back? Order number please, we reply in 2 hours.', template)).toBe(false);
     expect(isSafeRewrite('Hi Priya, why send it back? Order number please.', template)).toBe(false);
+    for (const extra of ['See youthnic.com/offer.', 'A complimentary exchange is possible.', 'There is no extra charge.']) {
+      expect(isSafeRewrite(`Why send it back? Order number please. ${extra}`, template), extra).toBe(false);
+    }
     const offer = plan({ reason: 'SIZE' })!.body;
     expect(isSafeRewrite('We can exchange it for another size, free of charge. Which size? Or you can return it.', offer)).toBe(true);
     expect(isSafeRewrite('We can exchange it for another size. Which size? Or you can return it.', offer)).toBe(false);

@@ -33,14 +33,19 @@ describe('buildDailyTrend', () => {
     expect(slot8).toMatchObject({ orders: 2, revenue: 1499, codOrders: 1, prepaidOrders: 1 });
   });
 
-  it('anchors all-time window to the latest real order date', () => {
+  it('aggregates all-time window by IST month with zero-filled gaps and C2P prepaid detection', () => {
     const now = new Date('2026-12-28T12:00:00+05:30');
     const orders = [
-      { shopifyCreatedAt: '2026-11-17T10:00:00+05:30', totalAmount: 2000, paymentMethod: 'Pre-paid' },
+      // 2026-09-30T19:00:00Z == 2026-10-01 00:30 IST -> October
+      { shopifyCreatedAt: '2026-09-30T19:00:00Z', totalAmount: 2000, paymentMethod: 'Pre-paid' },
+      // C2P converted order in December (paymentMethod COD but tagged c2p_converted -> prepaid)
+      { shopifyCreatedAt: '2026-12-17T10:00:00+05:30', totalAmount: 1500, paymentMethod: 'COD', tags: 'c2p_converted' },
     ];
 
     const series = buildDailyTrend(orders, 'all', now);
-    expect(series).toHaveLength(30);
-    expect(series[29]).toMatchObject({ date: '2026-11-17', orders: 1, revenue: 2000 });
+    expect(series).toHaveLength(3); // Oct, Nov (zero-filled), Dec
+    expect(series[0]).toMatchObject({ date: '2026-10', label: 'Oct 2026', orders: 1, revenue: 2000, prepaidOrders: 1, codOrders: 0 });
+    expect(series[1]).toMatchObject({ date: '2026-11', label: 'Nov 2026', orders: 0, revenue: 0, prepaidOrders: 0, codOrders: 0 });
+    expect(series[2]).toMatchObject({ date: '2026-12', label: 'Dec 2026', orders: 1, revenue: 1500, prepaidOrders: 1, codOrders: 0 });
   });
 });

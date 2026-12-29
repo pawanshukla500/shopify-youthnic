@@ -25,6 +25,8 @@ import {
   getReportCcRecipients,
   getReportRecipients,
   isExchangeReplacement,
+  isRealSaleOrder,
+  monthOf,
   previousMonth,
   money,
   monthRange,
@@ -32,7 +34,7 @@ import {
   sum,
   paymentStatus,
 } from './accounts-helpers';
-export { paymentStatus };
+export { monthOf, paymentStatus };
 import { registerChannel, REGISTER_CHANNELS, type RegisterChannel } from './gst-register.service';
 import { reconcileProvider, PROVIDER_CODES, type Consumption, type ProviderCode, type ProviderReconRow } from './provider-invoice.service';
 
@@ -42,15 +44,6 @@ const RTO_STATUSES = new Set(['RTO_INITIATED', 'RTO_DELIVERED']);
 const GST_FREIGHT_RATE = 18;
 
 // ─── Small helpers ─────────────────────────────────────────
-
-/** 'YYYY-MM' of an instant, in IST. */
-export function monthOf(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  const ist = new Date(d.getTime() + IST_OFFSET_MS);
-  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
-}
 
 export function shiftMonth(month: string, by: number): string {
   const [y, m] = month.split('-').map(Number);
@@ -207,7 +200,7 @@ function shopifyRate(order: any): number | null {
 
 /** The pack month that recognises this order's sale, or null when it isn't a sale. */
 export function saleMonth(order: any, sentAt: Map<string, Date>, now: Date): string | null {
-  if (!order.deliveredAt || isExchangeReplacement(order) || order.status === 'CANCELLED' || RTO_STATUSES.has(order.status)) return null;
+  if (!order.deliveredAt || !isRealSaleOrder(order) || order.status === 'CANCELLED' || RTO_STATUSES.has(order.status)) return null;
   const delivered = new Date(order.deliveredAt);
   let m = monthOf(order.shopifyCreatedAt)!;
   const last = monthOf(now)!;
@@ -238,7 +231,7 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
   const returns: ReturnRow[] = [];
   const charges: ChargeLine[] = [];
   const inTransit: any[] = [];
-  const realOrders = data.orders.filter((o) => !isExchangeReplacement(o));
+  const realOrders = data.orders.filter((o) => isRealSaleOrder(o));
   const replacementByParentId = new Map<string, any>();
   const replacementByParentName = new Map<string, any>();
   for (const o of data.orders) {
@@ -463,7 +456,7 @@ export function orderMovements(order: any, data: PackData, now: Date): Movement[
 }
 
 export function buildLedger(data: PackData, month: string, now: Date): LedgerRow[] {
-  return data.orders.filter((o) => !isExchangeReplacement(o)).map((o) => {
+  return data.orders.filter((o) => isRealSaleOrder(o)).map((o) => {
     const moves = orderMovements(o, data, now);
     const total = (filter: (m: Movement) => boolean, key: keyof Omit<Movement, 'month'>) => sum(moves.filter(filter).map((m) => m[key]));
     const before = (m: Movement) => m.month < month;
@@ -600,10 +593,22 @@ export async function zipFiles(files: Array<{ name: string; buffer: Buffer }>): 
 
 export interface GeneratedPack { pack: MonthlyPack; files: Array<{ name: string; buffer: Buffer }>; zip: Buffer; zipName: string }
 
-export async function generateMonthlyPack(month: string, now: Date = new Date()): Promise<GeneratedPack> {
+/** Compute monthly pack checks & roll-forward in memory WITHOUT rendering Excel workbooks or ZIP. */
+export async function buildMonthlyPackData(month: string, now: Date = new Date()): Promise<MonthlyPack> {
   monthRange(month);
   const data = await loadPackData(month);
-  const pack = buildMonthlyPack(data, month, now);
+  return buildMonthlyPack(data, month, now);
+}
+
+/** Generate a single Excel workbook from the monthly pack (1–6) without building the other 5 or ZIP. */
+export async function generateMonthlyPackFile(month: string, fileNumber: number, now: Date = new Date()): Promise<{ name: string; buffer: Buffer }> {
+  const pack = await buildMonthlyPackData(month, now);
+  const { renderPackWorkbook } = await import('./monthly-pack.workbooks');
+  return renderPackWorkbook(pack, fileNumber);
+}
+
+export async function generateMonthlyPack(month: string, now: Date = new Date()): Promise<GeneratedPack> {
+  const pack = await buildMonthlyPackData(month, now);
   const { renderPackWorkbooks } = await import('./monthly-pack.workbooks');
   const files = await renderPackWorkbooks(pack);
   const zip = await zipFiles(files);

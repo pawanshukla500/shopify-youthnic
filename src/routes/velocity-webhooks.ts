@@ -7,6 +7,7 @@ import trackingService from '../modules/tracking/tracking.service';
 import logger from '../utils/logger';
 import { recordAccountTrailEvent } from '../modules/accounts/account-trail.service';
 import { orderStatusForReturn, shouldAdvanceReturnStatus, CarrierReturnStatus } from '../modules/returns/return-tracking';
+import { invalidateDashboardStatsCache } from './api-dashboard';
 
 const router = Router();
 
@@ -267,6 +268,7 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
           }
         }
 
+        invalidateDashboardStatsCache();
         res.status(200).json({
           success: true,
           message: 'Velocity return/exchange tracking updated',
@@ -365,6 +367,7 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
       }).catch((e) => logger.warn('Audit trail failed for Velocity webhook', { error: e.message }));
     }
 
+    invalidateDashboardStatsCache();
     res.status(200).json({
       success: true,
       message: 'Status processed successfully',

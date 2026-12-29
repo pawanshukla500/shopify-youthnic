@@ -6,6 +6,9 @@
  */
 import { buildSchema, graphql } from 'graphql';
 import prisma from '../database/prisma';
+import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
+import { isRealSaleOrder } from '../modules/accounts/accounts-helpers';
+import { classifyOrderTab, isPrepaidOrder } from '../modules/orders/order-tabs';
 
 export const youthnicSchema = buildSchema(`
   type OrderItemGql {
@@ -161,59 +164,80 @@ const orderInclude = {
   },
 };
 
-function periodCutoff(period?: string | null): Date | null {
-  const now = Date.now();
-  if (period === 'today') return new Date(now - 24 * 3600_000);
-  if (period === '7days') return new Date(now - 7 * 86400_000);
-  if (period === 'month') return new Date(now - 30 * 86400_000);
-  return null;
-}
-
 export const rootResolvers = {
   async dashboardSummary({ period }: { period?: string }) {
-    const cutoff = periodCutoff(period);
-    const whereOrder = cutoff ? { shopifyCreatedAt: { gte: cutoff } } : {};
-    const [
-      totalOrders,
-      pendingDispatch,
-      inTransit,
-      delivered,
-      openReturns,
-      openTickets,
-      urgentTickets,
-      revenueAgg,
-      codOrders,
-    ] = await Promise.all([
-      prisma.order.count({ where: whereOrder }),
-      prisma.order.count({ where: { ...whereOrder, status: { in: ['NEW', 'DISPATCH_PENDING'] } } }),
-      prisma.order.count({ where: { ...whereOrder, status: { in: ['DISPATCHED', 'SHIPPED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } }),
-      prisma.order.count({ where: { ...whereOrder, status: 'DELIVERED' } }),
-      prisma.return.count({ where: { returnStatus: { notIn: ['REFUNDED', 'CANCELLED'] } } }),
-      prisma.inboundEmail.count({ where: { status: 'OPEN' } }),
-      prisma.inboundEmail.count({ where: { status: 'OPEN', urgency: 'URGENT' } }),
-      prisma.order.aggregate({ where: whereOrder, _sum: { totalAmount: true } }),
-      prisma.order.count({
-        where: {
-          ...whereOrder,
-          OR: [
-            { paymentMethod: { equals: 'COD', mode: 'insensitive' } },
-            { paymentGateway: { contains: 'cash', mode: 'insensitive' } },
-          ],
+    const range = dashboardPeriodRange(period || 'all');
+    const whereOrder = range.gte || range.lt ? { shopifyCreatedAt: range } : {};
+    const [allOrders, openReturns, openTickets, urgentTickets] = await Promise.all([
+      prisma.order.findMany({
+        where: whereOrder,
+        select: {
+          status: true,
+          shopifyOrderId: true,
+          shopifyOrderName: true,
+          totalAmount: true,
+          paymentMethod: true,
+          paymentGateway: true,
+          financialStatus: true,
+          paymentVerified: true,
+          paymentVerificationSource: true,
+          tags: true,
+          deliveredAt: true,
+          paymentReceivedAt: true,
+          paymentReceivedUtr: true,
+          shipment: {
+            select: {
+              status: true,
+              waybillNumber: true,
+              trackingStatus: true,
+              trackingUpdatedAt: true,
+              courier: true,
+              codRemitted: true,
+            },
+          },
+          returns: { select: { returnStatus: true, isExchange: true } },
         },
       }),
+      prisma.return.count({
+        where: {
+          isExchange: false,
+          returnStatus: { notIn: ['REFUNDED', 'CANCELLED'] },
+          ...(range.gte || range.lt ? { order: whereOrder } : {}),
+        },
+      }),
+      prisma.inboundEmail.count({ where: { status: 'OPEN' } }),
+      prisma.inboundEmail.count({ where: { status: 'OPEN', urgency: 'URGENT' } }),
     ]);
 
+    const saleOrders = allOrders.filter((o) => isRealSaleOrder(o));
+    let pendingDispatch = 0;
+    let inTransit = 0;
+    let delivered = 0;
+    let codOrders = 0;
+    let prepaidOrders = 0;
+    let totalRevenue = 0;
+
+    for (const o of saleOrders) {
+      totalRevenue += Number(o.totalAmount || 0);
+      if (isPrepaidOrder(o)) prepaidOrders += 1;
+      else codOrders += 1;
+      const tab = classifyOrderTab(o);
+      if (tab === 'new' || tab === 'dispatch' || tab === 'ready') pendingDispatch += 1;
+      else if (tab === 'transit') inTransit += 1;
+      else if (tab === 'delivered' || tab === 'closed') delivered += 1;
+    }
+
     return {
-      totalOrders,
+      totalOrders: saleOrders.length,
       pendingDispatch,
       inTransit,
       delivered,
       openReturns,
       openTickets,
       urgentTickets,
-      totalRevenue: Number(revenueAgg._sum.totalAmount || 0),
+      totalRevenue: Math.round(totalRevenue * 100) / 100,
       codOrders,
-      prepaidOrders: Math.max(0, totalOrders - codOrders),
+      prepaidOrders,
     };
   },
 

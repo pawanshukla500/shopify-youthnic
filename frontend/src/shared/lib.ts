@@ -311,3 +311,36 @@ export function sortRows<T>(rows: readonly T[], key: keyof T, dir: SortDir): T[]
     return c * sign
   })
 }
+
+/**
+ * RFC-4180 CSV cell escaping with spreadsheet formula-injection neutralization.
+ * Prefixes leading =, +, -, @, \t, \r with a single quote before quoting.
+ */
+export function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  let text = String(value)
+  if (typeof value !== 'number' && /^\s*[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`
+  }
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`
+  }
+  return text
+}
+
+export function buildSafeCsv(headers: string[], rows: Array<Array<unknown>>): string {
+  return '\uFEFF' + [headers.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))].join('\r\n')
+}
+
+export function downloadSafeCsv(fileName: string, headers: string[], rows: Array<Array<unknown>>): void {
+  const csvContent = buildSafeCsv(headers, rows)
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', fileName)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

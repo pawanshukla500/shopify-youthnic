@@ -82,7 +82,13 @@ export interface AccountsOverview {
   label: string
   summary: Array<{ label: string; value: number | string; note?: string }>
   deliveredUnremitted?: DeliveredUnremittedItem[]
-  deliveredUnremittedSummary?: { count: number; totalAmount: number; overdueCount: number }
+  deliveredUnremittedSummary?: {
+    count: number
+    totalAmount: number
+    overdueCount: number
+    truncated?: boolean
+    byProvider?: Record<string, { count: number; totalAmount: number; overdueCount: number }>
+  }
   openOrders: Array<{ orderNo: string; paymentMode: 'COD' | 'Prepaid'; orderValue: number; pending: string }>
   recipients: string[]
   reportSentAt: { sentAt: string; to: string[] } | null
@@ -627,7 +633,18 @@ export interface PackChecks {
   gaps: number
   gapItems?: PackGapItem[]
   roll: { opening: number; sales: number; returns: number; deductions: number; receipts: number; closing: number; walletFreight: number }
-  counts: { sales: number; returns: number; charges: number }
+  counts: {
+    sales: number
+    salesQty?: number
+    returns: number
+    returnsQty?: number
+    rto?: number
+    rtoQty?: number
+    exchanges?: number
+    exchangesQty?: number
+    cancellations?: number
+    charges: number
+  }
   status: { sent: { sentAt: string; to: string[]; cc: string[]; forced?: boolean } | null; held: { heldAt: string; to: string[]; failed: string[] } | null }
   recipients: { to: string[]; cc: string[]; hold: string[] }
   reportDay: number

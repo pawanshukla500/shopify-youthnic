@@ -131,13 +131,21 @@ export function Remittances() {
     return (provider === 'All history' || provider === source) && (!search || text.includes(search.toLowerCase())) && (filter === 'All statuses' || filter === state)
   }), [query.data, provider, search, filter])
   const deliveredUnremittedAll = query.data?.deliveredUnremitted || []
+  const serverUnremittedSummary = query.data?.deliveredUnremittedSummary
   const pendingByProvider = useMemo(() => {
+    if (serverUnremittedSummary?.byProvider) {
+      const counts: Record<string, number> = { 'All history': serverUnremittedSummary.count }
+      for (const [key, stats] of Object.entries(serverUnremittedSummary.byProvider)) {
+        counts[key] = stats.count
+      }
+      return counts
+    }
     const counts: Record<string, number> = { 'All history': deliveredUnremittedAll.length }
     for (const row of deliveredUnremittedAll) {
       counts[row.provider] = (counts[row.provider] || 0) + 1
     }
     return counts
-  }, [deliveredUnremittedAll])
+  }, [deliveredUnremittedAll, serverUnremittedSummary])
   const deliveredUnremitted = useMemo(
     () =>
       deliveredUnremittedAll.filter((r) => {
@@ -150,8 +158,18 @@ export function Remittances() {
       }),
     [deliveredUnremittedAll, provider, search]
   )
-  const unremittedTotal = deliveredUnremitted.reduce((sum, r) => sum + (r.amount || 0), 0)
-  const unremittedOverdue = deliveredUnremitted.filter((r) => r.daysPending >= 7).length
+  const useServerTotals = !search.trim() && Boolean(serverUnremittedSummary)
+  const providerServerStats =
+    provider === 'All history'
+      ? serverUnremittedSummary
+      : serverUnremittedSummary?.byProvider?.[provider] ?? (serverUnremittedSummary?.byProvider ? { count: 0, totalAmount: 0, overdueCount: 0 } : undefined)
+  const unremittedCount = useServerTotals && providerServerStats ? providerServerStats.count : deliveredUnremitted.length
+  const unremittedTotal = useServerTotals && providerServerStats
+    ? providerServerStats.totalAmount
+    : deliveredUnremitted.reduce((sum, r) => sum + (r.amount || 0), 0)
+  const unremittedOverdue = useServerTotals && providerServerStats
+    ? providerServerStats.overdueCount
+    : deliveredUnremitted.filter((r) => r.daysPending >= 7).length
 
   const metric = (name: string) => query.data?.summary?.find((r) => r.label === name)?.value ?? '—'
   return <div className="remittance-workspace">
@@ -184,6 +202,35 @@ export function Remittances() {
       <span>Report dates use Asia/Kolkata. History shows recent uploaded files across all dates.</span></div>
     {!valid && <ErrorBox message="Select a valid report period; end date must not precede start date." />}{query.isLoading && <LoadingState label="Loading settlement evidence…" />}{query.isError && <ErrorBox message={apiError(query.error)} />}
     <div className="remittance-metrics">{[['Orders placed', 'Orders placed'], ['Closed for accounts', 'Closed (delivered, paid, return window over)'], ['Recorded bank credits', 'Received in bank (₹)'], ['Shipping costs', 'Shipping cost total (₹)']].map(([label, key], i) => <div key={key}><span>{label}</span><strong>{i > 1 && typeof metric(key) === 'number' ? formatMoney(Number(metric(key))) : metric(key)}</strong></div>)}</div>
+    {serverUnremittedSummary?.byProvider && (
+      <div className="remittance-metrics" style={{ marginTop: '-4px' }} role="group" aria-label="Pending unremitted breakdown by provider">
+        {([
+          ['Delhivery', 'Delhivery COD pending'],
+          ['Velocity', 'Velocity COD pending'],
+          ['GoKwik', 'GoKwik Prepaid pending'],
+          ['PhonePe', 'PhonePe Prepaid pending'],
+        ] as const).map(([key, label]) => {
+          const stats = serverUnremittedSummary.byProvider?.[key] ?? { count: 0, totalAmount: 0, overdueCount: 0 }
+          return (
+            <button
+              key={key}
+              type="button"
+              className="remittance-metrics-btn"
+              aria-pressed={provider === key}
+              onClick={() => { setProvider(key); setFilter('All statuses'); setExpanded(null) }}
+            >
+              <span>{label}</span>
+              <strong style={{ color: stats.totalAmount > 0 ? 'var(--tone-warning-fg)' : 'var(--ink)' }}>
+                {formatMoney(stats.totalAmount)}
+              </strong>
+              <small>
+                {stats.count} order{stats.count === 1 ? '' : 's'}{stats.overdueCount > 0 ? ` · ${stats.overdueCount} overdue (7d+)` : ''}
+              </small>
+            </button>
+          )
+        })}
+      </div>
+    )}
     <p className="remittance-explainer">Shopify “Paid” is customer payment capture—not bank settlement. Accounts close only after delivery, a recorded bank UTR, the return window and no open return. Delhivery remittances and freight costs require uploaded panel reports.</p>
     {uploadOpen && <Panel><PanelHeading title="Import a provider report" action={<Button className="button-secondary" loading={template.isPending} onClick={() => template.mutate()}>Download template</Button>} /><div className="remittance-form-grid">
       <FormField label="Report type"><select value={kind} onChange={(e) => { setKind(e.target.value as AccountsImportKind); setDuplicate(false) }}>{options.map((o) => <option key={o.kind} value={o.kind}>{o.label}</option>)}</select></FormField>
@@ -357,7 +404,7 @@ export function Remittances() {
     )}
     <Panel>
       <PanelHeading
-        title={`Delivered · Payment not remitted (${deliveredUnremitted.length})`}
+        title={`Delivered · Payment not remitted (${unremittedCount}${unremittedCount > deliveredUnremitted.length ? ` · showing ${deliveredUnremitted.length}` : ''})`}
         action={
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {unremittedOverdue > 0 && (

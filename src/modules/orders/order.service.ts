@@ -2623,10 +2623,13 @@ await prisma.syncLog.create({
     const rows = await prisma.order.findMany({
       select: {
         status: true,
+        shopifyOrderId: true,
+        shopifyOrderName: true,
         paymentMethod: true,
         paymentGateway: true,
         financialStatus: true,
         paymentVerified: true,
+        paymentVerificationSource: true,
         tags: true,
         shipment: {
           select: {
@@ -2635,9 +2638,10 @@ await prisma.syncLog.create({
             trackingStatus: true,
             trackingUpdatedAt: true,
             courier: true,
+            codRemitted: true,
           },
         },
-        returns: { select: { returnStatus: true } },
+        returns: { select: { returnStatus: true, isExchange: true } },
         deliveredAt: true,
         paymentReceivedAt: true,
         paymentReceivedUtr: true,

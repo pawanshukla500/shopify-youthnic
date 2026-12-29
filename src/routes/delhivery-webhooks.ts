@@ -17,6 +17,7 @@ import {
 } from '../modules/orders/order-lifecycle';
 import { config } from '../config';
 import logger from '../utils/logger';
+import { invalidateDashboardStatsCache } from './api-dashboard';
 
 const router = Router();
 
@@ -302,6 +303,7 @@ export async function handleScanPush(req: Request, res: Response): Promise<void>
       });
     }
 
+    invalidateDashboardStatsCache();
     res.status(200).json({ received: true, processed: normalized.length });
   } catch (error: any) {
     logger.error('Delhivery webhook processing error', { error: error.message });

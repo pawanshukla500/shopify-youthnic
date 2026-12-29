@@ -305,27 +305,55 @@ export function Dashboard() {
 
   // Proportional payment channel mix (derived strictly from live reconciliation totals)
   const totalRev = kpis?.totalRevenue || 0
+  const totalQty = kpis?.totalQty ?? 0
+  const deliveredRev = kpis?.deliveredRevenue ?? 0
+  const deliveredQty = kpis?.deliveredQty ?? 0
+  const totalDiscounts = kpis?.totalDiscounts ?? 0
+  const totalShippingCollected = kpis?.totalShippingCollected ?? 0
+  const totalTax = kpis?.totalTax ?? 0
+  const cancelledCount = kpis?.cancelledCount ?? 0
+  const rtoCount = kpis?.rtoCount ?? 0
+  const customerReturnCount = kpis?.customerReturnCount ?? 0
+  const lossTotalCount = cancelledCount + rtoCount + customerReturnCount
+  const lossPct = totalOrders > 0 ? (lossTotalCount / totalOrders) * 100 : 0
+  const exchangeOrdersCount = stats?.excludedCounts?.exchanges ?? kpis?.exchangeOrdersCount ?? 0
+  const exchangeQty = stats?.excludedCounts?.exchangeQty ?? kpis?.exchangeQty ?? 0
+  const duplicateDraftsCount = stats?.excludedCounts?.duplicateDrafts ?? 0
+  const expectedCollectible = kpis?.expectedCollectible ?? 0
+  const bankReceivedAmount = kpis?.bankReceivedAmount ?? 0
+  const bankReceivedPct = kpis?.bankReceivedPercent ?? (expectedCollectible > 0 ? (bankReceivedAmount / expectedCollectible) * 100 : 0)
+  const pendingPaymentTotal = kpis?.pendingPaymentTotal ?? 0
+  const pendingDeliveredUnremitted = kpis?.pendingDeliveredUnremitted ?? 0
+  const pendingOpenInTransit = kpis?.pendingOpenInTransit ?? 0
+  const pendingDelivShare = pendingPaymentTotal > 0 ? (pendingDeliveredUnremitted / pendingPaymentTotal) * 100 : 0
+  const pendingOpenShare = pendingPaymentTotal > 0 ? (pendingOpenInTransit / pendingPaymentTotal) * 100 : 0
+
   const revDenom = totalRev > 0 ? totalRev : 1
-  const codAmt = recon?.delhiveryCod.totalAmount ?? 0
+  const delhiveryCodAmt = recon?.delhiveryCod.totalAmount ?? 0
+  const velocityCodAmt = recon?.velocityCod?.totalAmount ?? 0
   const gokwikAmt = recon?.gokwikPrepaid.totalAmount ?? 0
-  const directAmt = (recon?.phonepePrepaid.totalAmount ?? 0) + (recon?.manualPrepaid.totalAmount ?? 0)
+  const phonepeAmt = recon?.phonepePrepaid.totalAmount ?? 0
+  const manualAmt = recon?.manualPrepaid.totalAmount ?? 0
   const gokwikPct = (gokwikAmt / revDenom) * 100
-  const codPct = (codAmt / revDenom) * 100
-  const directPct = (directAmt / revDenom) * 100
-  const directOrderCount = (recon?.phonepePrepaid.orderCount ?? 0) + (recon?.manualPrepaid.orderCount ?? 0)
+  const delhiveryCodPct = (delhiveryCodAmt / revDenom) * 100
+  const velocityCodPct = (velocityCodAmt / revDenom) * 100
+  const phonepePct = (phonepeAmt / revDenom) * 100
   const prepaidMixPct = Math.round(kpis?.prepaidRatio ?? 0)
   const codMixPct = Math.round(kpis?.codRatio ?? 0)
-  const prepaidRev = kpis?.prepaidRevenue ?? 0
-  const codRev = kpis?.codRevenue ?? 0
-  const payRevTotal = prepaidRev + codRev
-  const prepaidRevPct = payRevTotal > 0 ? (prepaidRev / payRevTotal) * 100 : prepaidMixPct
-  const codRevPct = payRevTotal > 0 ? (codRev / payRevTotal) * 100 : codMixPct
 
   const deliveredCount = kpis?.deliveredCount ?? 0
   const deliveryRatePct = totalOrders > 0 ? (deliveredCount / totalOrders) * 100 : 0
-  const freightTotal = kpis?.totalEstimatedLogisticsCost ?? 0
-  const freightSharePct = totalRev > 0 ? (freightTotal / totalRev) * 100 : 0
-  const returnRatePct = kpis?.returnRate ?? 0
+
+  const lifecycle = stats?.lifecycle
+  const lcDelivered = lifecycle?.delivered ?? { count: deliveredCount, qty: deliveredQty, amount: deliveredRev }
+  const lcOpen = lifecycle?.open ?? { count: kpis?.openCount ?? 0, qty: kpis?.openQty ?? 0, amount: kpis?.openRevenue ?? 0 }
+  const lcCancelled = lifecycle?.cancelled ?? { count: cancelledCount, qty: kpis?.cancelledQty ?? 0, amount: kpis?.cancelledRevenue ?? 0 }
+  const lcRto = lifecycle?.rto ?? { count: rtoCount, qty: kpis?.rtoQty ?? 0, amount: kpis?.rtoRevenue ?? 0 }
+  const lcReturn = lifecycle?.customerReturn ?? { count: customerReturnCount, qty: kpis?.customerReturnQty ?? 0, amount: kpis?.customerReturnRevenue ?? 0 }
+  const lcTotal = lifecycle?.total ?? { count: totalOrders, qty: totalQty, amount: totalRev }
+  const lcMatchedCount = lcDelivered.count + lcOpen.count + lcCancelled.count + lcRto.count + lcReturn.count
+  const lcMatchedQty = lcDelivered.qty + lcOpen.qty + lcCancelled.qty + lcRto.qty + lcReturn.qty
+  const lcShare = (count: number) => (lcTotal.count > 0 ? `${((count / lcTotal.count) * 100).toFixed(1)}%` : '0.0%')
 
   const stage1Total = funnel?.intake.total ?? 0
   const stage2Total = (funnel?.warehouse.dispatchPending ?? 0) + (funnel?.warehouse.dispatched ?? 0)
@@ -334,14 +362,16 @@ export function Dashboard() {
     (funnel?.logistics.inTransit ?? 0) +
     (funnel?.logistics.outForDelivery ?? 0)
   const failedDeliveryCount = funnel?.finalMile.failedDelivery ?? 0
-  // Backend transitOrders includes FAILED_DELIVERY; exclude it from the bar partition so it is not counted twice with stage 5.
-  const stage3ExclFailed = Math.max(0, stage3Total - failedDeliveryCount)
   const stage4Total = funnel?.finalMile.delivered ?? 0
-  const stage5Total =
-    failedDeliveryCount +
-    (funnel?.finalMile.rtoInitiated ?? 0) +
-    (funnel?.returns.requested ?? 0)
-  const pipelineTotal = stage1Total + stage2Total + stage3ExclFailed + stage4Total + stage5Total
+  const totalRtoFunnel = (funnel?.finalMile.rtoInitiated ?? 0) + (funnel?.finalMile.rtoDelivered ?? 0)
+  const totalReturnFunnel =
+    (funnel?.returns.requested ?? 0) +
+    (funnel?.returns.dispatched ?? 0) +
+    (funnel?.returns.received ?? 0) +
+    (funnel?.returns.refunded ?? 0)
+  const stage5Total = failedDeliveryCount + totalRtoFunnel + totalReturnFunnel
+  const stage6Cancelled = funnel?.finalMile.cancelled ?? 0
+  const pipelineTotal = stage1Total + stage2Total + stage3Total + stage4Total + stage5Total + stage6Cancelled
   const pipelineShare = (count: number) => (pipelineTotal > 0 ? `${((count / pipelineTotal) * 100).toFixed(1)}%` : '0.0%')
 
   const delhiveryTotal = stats?.carriers?.delhivery.totalShipments ?? stats?.carriers?.delhivery.total ?? 0
@@ -600,30 +630,31 @@ export function Dashboard() {
         </button>
       </section>
 
-      {/* ─── 3. Crisp 4-Card KPI Strip (Zero Truncation) ────────── */}
+      {/* ─── 3. Crisp 5-Card KPI Strip (Zero Truncation) ────────── */}
       <section className="dash-metrics-bar" aria-label="Key business metrics">
-        <button type="button" className="dash-metric-cell is-primary" onClick={() => navigate('/orders')}>
+        <button type="button" className="dash-metric-cell is-primary" onClick={() => navigate('/orders?tab=delivered')}>
           <div className="dash-metric-head">
-            <span>Gross revenue</span>
+            <span>Net delivered sales</span>
             <Icon name="rupee" size={14} />
           </div>
-          <span className="dash-metric-value">{formatMoney(totalRev, 'INR')}</span>
-          <div
-            className="dash-mini-split"
-            title={`Prepaid revenue ${prepaidRevPct.toFixed(1)}% · COD revenue ${codRevPct.toFixed(1)}%`}
-            aria-hidden="true"
-          >
-            <span className="dash-mini-seg indigo" style={{ width: `${prepaidRevPct}%` }} />
-            <span className="dash-mini-seg amber" style={{ width: `${codRevPct}%` }} />
+          <span className="dash-metric-value">{formatMoney(deliveredRev, 'INR')}</span>
+          <div className="dash-mini-track" aria-hidden="true">
+            <span
+              className="dash-mini-fill green"
+              style={{ width: `${totalRev > 0 ? Math.min(100, (deliveredRev / totalRev) * 100) : 0}%` }}
+            />
           </div>
           <span className="dash-metric-sub">
-            AOV <strong>{formatMoney(kpis?.averageOrderValue ?? 0, 'INR')}</strong> · Freight {compactInrShort(freightTotal)} ({freightSharePct.toFixed(1)}%)
+            <strong>{fmtCount(deliveredQty)}</strong> units · Gross {compactInrShort(totalRev)}
+            {totalDiscounts > 0 ? ` · Disc ${compactInrShort(totalDiscounts)}` : ''}
+            {totalShippingCollected > 0 ? ` · Ship ${compactInrShort(totalShippingCollected)}` : ''}
+            {totalTax > 0 ? ` · Tax ${compactInrShort(totalTax)}` : ''}
           </span>
         </button>
 
         <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders')}>
           <div className="dash-metric-head">
-            <span>Total orders</span>
+            <span>Total sale orders</span>
             <Icon name="box" size={14} />
           </div>
           <span className="dash-metric-value">{fmtCount(totalOrders)}</span>
@@ -632,41 +663,72 @@ export function Dashboard() {
             <span className="dash-mini-seg amber" style={{ width: `${codMixPct}%` }} />
           </div>
           <span className="dash-metric-sub">
-            <strong>{prepaidMixPct}%</strong> Prepaid · <strong>{codMixPct}%</strong> COD
+            <strong>{fmtCount(totalQty)}</strong> units · {prepaidMixPct}% Pre / {codMixPct}% COD
+            {(exchangeOrdersCount > 0 || duplicateDraftsCount > 0) && (
+              <> · Excl. {fmtCount(exchangeOrdersCount)} exch, {fmtCount(duplicateDraftsCount)} dup</>
+            )}
           </span>
         </button>
 
-        <button type="button" className="dash-metric-cell" onClick={() => setQueueModal('dispatch')}>
+        <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders?tab=return')}>
           <div className="dash-metric-head">
-            <span>Ready to ship</span>
-            <Icon name="truck" size={14} />
+            <span>Cancel · RTO · Return</span>
+            <Icon name="return" size={14} />
           </div>
-          <span className="dash-metric-value">{fmtCount(readyToDispatch)}</span>
+          <span className="dash-metric-value">
+            {fmtCount(lossTotalCount)}{' '}
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--muted)' }}>
+              ({lossPct.toFixed(1)}%)
+            </span>
+          </span>
           <div className="dash-mini-track" aria-hidden="true">
             <span
-              className={`dash-mini-fill ${readyToDispatch > 0 ? 'amber' : 'green'}`}
-              style={{ width: `${totalOrders > 0 ? Math.min(100, Math.max(readyToDispatch > 0 ? 4 : 0, (readyToDispatch / totalOrders) * 100)) : 0}%` }}
+              className="dash-mini-fill red"
+              style={{ width: `${Math.min(100, lossPct)}%` }}
             />
           </div>
           <span className="dash-metric-sub">
-            <strong>{fmtCount(funnel?.warehouse.dispatched ?? 0)}</strong> labelled{delayedCount > 0 ? ` · ${fmtCount(delayedCount)} SLA overdue` : ' · on track'}
+            Cancel <strong>{fmtCount(cancelledCount)}</strong> · RTO <strong>{fmtCount(rtoCount)}</strong> · Ret <strong>{fmtCount(customerReturnCount)}</strong>
+            {' · '}Exchanges {fmtCount(exchangeOrdersCount)} ({fmtCount(exchangeQty)} qty)
           </span>
         </button>
 
-        <button type="button" className="dash-metric-cell" onClick={() => navigate('/orders?tab=delivered')}>
+        <button type="button" className="dash-metric-cell" onClick={() => navigate('/remittance')}>
           <div className="dash-metric-head">
-            <span>Delivered & returns</span>
+            <span>Payment received</span>
             <Icon name="check" size={14} />
           </div>
-          <span className="dash-metric-value">{deliveryRatePct.toFixed(1)}%</span>
+          <span className="dash-metric-value" style={{ color: 'var(--tone-success-fg)' }}>
+            {formatMoney(bankReceivedAmount, 'INR')}
+          </span>
           <div className="dash-mini-track" aria-hidden="true">
             <span
               className="dash-mini-fill green"
-              style={{ width: `${Math.min(100, deliveryRatePct)}%` }}
+              style={{ width: `${Math.min(100, bankReceivedPct)}%` }}
             />
           </div>
           <span className="dash-metric-sub">
-            <strong>{fmtCount(deliveredCount)}</strong> delivered · {fmtCount(kpis?.totalReturnsCount ?? 0)} returns ({returnRatePct.toFixed(1)}%)
+            <strong>{bankReceivedPct.toFixed(1)}%</strong> collected of {compactInrShort(expectedCollectible)} collectible (UTR)
+            {(kpis?.refundPendingOnLostAmount ?? 0) > 0 && (
+              <> · {compactInrShort(kpis?.refundPendingOnLostAmount ?? 0)} refund pending</>
+            )}
+          </span>
+        </button>
+
+        <button type="button" className="dash-metric-cell" onClick={() => navigate('/remittance')}>
+          <div className="dash-metric-head">
+            <span>Pending payment</span>
+            <Icon name="clock" size={14} />
+          </div>
+          <span className="dash-metric-value" style={{ color: pendingPaymentTotal > 0 ? 'var(--tone-warning-fg)' : 'var(--ink)' }}>
+            {formatMoney(pendingPaymentTotal, 'INR')}
+          </span>
+          <div className="dash-mini-split" aria-hidden="true">
+            <span className="dash-mini-seg amber" style={{ width: `${pendingDelivShare}%` }} />
+            <span className="dash-mini-seg indigo" style={{ width: `${pendingOpenShare}%` }} />
+          </div>
+          <span className="dash-metric-sub">
+            Deliv. unremitted <strong>{compactInrShort(pendingDeliveredUnremitted)}</strong> · Open <strong>{compactInrShort(pendingOpenInTransit)}</strong>
           </span>
         </button>
       </section>
@@ -676,7 +738,7 @@ export function Dashboard() {
         <SalesTrendChart
           data={dailyTrend}
           periodLabel={periodMeta.summaryText}
-          bucketUnit={period === 'today' || period === 'yesterday' ? '2h' : 'day'}
+          bucketUnit={period === 'today' || period === 'yesterday' ? '2h' : period === 'all' ? 'month' : 'day'}
         />
 
         <DonutChartCard
@@ -687,15 +749,6 @@ export function Dashboard() {
           action={<Link to="/remittance" className="dash-link-btn">Remittances →</Link>}
           slices={[
             {
-              key: 'cod',
-              label: 'Delhivery COD',
-              sublabel: `${fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders`,
-              value: codAmt,
-              displayValue: compactInrShort(codAmt),
-              color: 'var(--chart-amber)',
-              to: '/orders?gateway=cod',
-            },
-            {
               key: 'gokwik',
               label: 'GoKwik Prepaid',
               sublabel: `${fmtCount(recon?.gokwikPrepaid.orderCount ?? 0)} orders`,
@@ -705,19 +758,50 @@ export function Dashboard() {
               to: '/orders?gateway=gokwik',
             },
             {
-              key: 'direct',
-              label: 'PhonePe & Direct',
-              sublabel: `${fmtCount(directOrderCount)} orders`,
-              value: directAmt,
-              displayValue: compactInrShort(directAmt),
+              key: 'phonepe',
+              label: 'PhonePe Prepaid',
+              sublabel: `${fmtCount(recon?.phonepePrepaid.orderCount ?? 0)} orders`,
+              value: phonepeAmt,
+              displayValue: compactInrShort(phonepeAmt),
               color: 'var(--chart-emerald)',
               to: '/orders?gateway=phonepe',
             },
+            {
+              key: 'delhivery-cod',
+              label: 'Delhivery COD',
+              sublabel: `${fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders`,
+              value: delhiveryCodAmt,
+              displayValue: compactInrShort(delhiveryCodAmt),
+              color: 'var(--chart-amber)',
+              to: '/orders?gateway=cod',
+            },
+            {
+              key: 'velocity-cod',
+              label: 'Velocity COD',
+              sublabel: `${fmtCount(recon?.velocityCod?.orderCount ?? 0)} orders`,
+              value: velocityCodAmt,
+              displayValue: compactInrShort(velocityCodAmt),
+              color: 'var(--chart-crimson)',
+              to: '/orders?gateway=cod',
+            },
+            ...(manualAmt > 0
+              ? [
+                  {
+                    key: 'manual',
+                    label: 'Direct / Manual',
+                    sublabel: `${fmtCount(recon?.manualPrepaid.orderCount ?? 0)} orders`,
+                    value: manualAmt,
+                    displayValue: compactInrShort(manualAmt),
+                    color: 'var(--chart-slate)',
+                    to: '/orders',
+                  },
+                ]
+              : []),
           ]}
           footer={
             <>
-              <span>COD pending remittance</span>
-              <strong>{formatMoney(recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}</strong>
+              <span>Pending bank payout</span>
+              <strong>{formatMoney(pendingDeliveredUnremitted, 'INR')}</strong>
             </>
           }
         />
@@ -733,8 +817,9 @@ export function Dashboard() {
             { key: 'delivered', label: 'Delivered', value: stage4Total, displayValue: fmtCount(stage4Total), color: 'var(--chart-emerald)', to: '/orders?tab=delivered' },
             { key: 'intake', label: 'Intake', value: stage1Total, displayValue: fmtCount(stage1Total), color: 'var(--chart-slate)', to: '/orders?tab=new' },
             { key: 'manifest', label: 'Manifest', value: stage2Total, displayValue: fmtCount(stage2Total), color: 'var(--chart-amber)', to: '/orders?tab=dispatch' },
-            { key: 'transit', label: 'In transit', value: stage3ExclFailed, displayValue: fmtCount(stage3ExclFailed), color: 'var(--chart-indigo)', to: '/orders?tab=transit' },
-            { key: 'exceptions', label: 'NDR & Returns', value: stage5Total, displayValue: fmtCount(stage5Total), color: 'var(--chart-crimson)', to: '/orders?filter=NDR' },
+            { key: 'transit', label: 'In transit', value: stage3Total, displayValue: fmtCount(stage3Total), color: 'var(--chart-indigo)', to: '/orders?tab=transit' },
+            { key: 'exceptions', label: 'NDR, RTO & Returns', value: stage5Total, displayValue: fmtCount(stage5Total), color: 'var(--chart-crimson)', to: '/orders?tab=return' },
+            { key: 'cancelled', label: 'Cancelled', value: stage6Cancelled, displayValue: fmtCount(stage6Cancelled), color: 'var(--muted)', to: '/orders?tab=cancel' },
           ]}
         />
 
@@ -776,30 +861,74 @@ export function Dashboard() {
         />
       </div>
 
-      {/* ─── 4. Fulfillment Pipeline with Volume Proportion Bar ─── */}
-      <section className="dash-card" aria-label="Fulfillment pipeline">
+      {/* ─── 4. Order Lifecycle Reconciliation + Fulfillment Pipeline ─ */}
+      <section className="dash-card" aria-label="Order lifecycle reconciliation and fulfillment pipeline">
         <div className="dash-card-head">
           <div>
-            <h2 className="dash-card-title">Fulfillment pipeline</h2>
+            <h2 className="dash-card-title">Order lifecycle reconciliation</h2>
             <p className="dash-card-subtitle">
-              Live distribution across {fmtCount(pipelineTotal)} active & completed orders · Select a stage to inspect
+              Delivered + Open / Transit / NDR + Cancel + RTO + Customer Return = Total sale orders ({fmtCount(lcTotal.qty)} units)
+              {exchangeOrdersCount > 0 ? ` · ${fmtCount(exchangeOrdersCount)} exchange replacement(s) tracked separately` : ''}
             </p>
           </div>
-          <Link to="/orders" className="dash-link-btn">
-            View all orders →
-          </Link>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span className={`dash-badge ${lcMatchedCount === lcTotal.count && lcMatchedQty === lcTotal.qty ? 'green' : 'red'}`}>
+              {fmtCount(lcMatchedCount)} / {fmtCount(lcTotal.count)} matched
+            </span>
+            <Link to="/orders" className="dash-link-btn">
+              View all orders →
+            </Link>
+          </div>
         </div>
 
         <div
           className="dash-pipe-distribution"
           role="img"
-          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3ExclFailed)}, Delivered ${pipelineShare(stage4Total)}, NDR and returns ${pipelineShare(stage5Total)}`}
+          aria-label={`Reconciliation: Delivered ${lcShare(lcDelivered.count)}, Open and in transit ${lcShare(lcOpen.count)}, Cancel ${lcShare(lcCancelled.count)}, RTO ${lcShare(lcRto.count)}, Customer return ${lcShare(lcReturn.count)}`}
         >
-          {stage1Total > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: stage1Total }} title={`Intake: ${fmtCount(stage1Total)} (${pipelineShare(stage1Total)})`} />}
-          {stage2Total > 0 && <span className="dash-pipe-seg amber" style={{ flexGrow: stage2Total }} title={`Manifest: ${fmtCount(stage2Total)} (${pipelineShare(stage2Total)})`} />}
-          {stage3ExclFailed > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3ExclFailed }} title={`In transit (excl. NDR): ${fmtCount(stage3ExclFailed)} (${pipelineShare(stage3ExclFailed)})`} />}
-          {stage4Total > 0 && <span className="dash-pipe-seg green" style={{ flexGrow: stage4Total }} title={`Delivered: ${fmtCount(stage4Total)} (${pipelineShare(stage4Total)})`} />}
-          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR & Returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
+          {lcDelivered.count > 0 && <span className="dash-pipe-seg green" style={{ flexGrow: lcDelivered.count }} title={`Delivered: ${fmtCount(lcDelivered.count)} orders · ${fmtCount(lcDelivered.qty)} qty (${lcShare(lcDelivered.count)})`} />}
+          {lcOpen.count > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: lcOpen.count }} title={`Open / Transit / NDR: ${fmtCount(lcOpen.count)} orders · ${fmtCount(lcOpen.qty)} qty (${lcShare(lcOpen.count)})`} />}
+          {lcCancelled.count > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: lcCancelled.count }} title={`Cancelled: ${fmtCount(lcCancelled.count)} orders · ${fmtCount(lcCancelled.qty)} qty (${lcShare(lcCancelled.count)})`} />}
+          {lcRto.count > 0 && <span className="dash-pipe-seg amber" style={{ flexGrow: lcRto.count }} title={`RTO: ${fmtCount(lcRto.count)} orders · ${fmtCount(lcRto.qty)} qty (${lcShare(lcRto.count)})`} />}
+          {lcReturn.count > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: lcReturn.count }} title={`Customer Return: ${fmtCount(lcReturn.count)} orders · ${fmtCount(lcReturn.qty)} qty (${lcShare(lcReturn.count)})`} />}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
+            gap: '8px',
+            marginBottom: '12px',
+          }}
+        >
+          {[
+            { label: 'Delivered', dot: 'green', metric: lcDelivered, to: '/orders?tab=delivered' },
+            { label: 'Open / Transit / NDR', dot: 'blue', metric: lcOpen, to: '/orders?tab=transit' },
+            { label: 'Cancelled', dot: 'slate', metric: lcCancelled, to: '/orders?tab=cancel' },
+            { label: 'RTO', dot: 'amber', metric: lcRto, to: '/orders?tab=return' },
+            { label: 'Customer Return', dot: 'red', metric: lcReturn, to: '/orders?tab=return' },
+          ].map((b) => (
+            <button
+              key={b.label}
+              type="button"
+              className="dash-stage-btn"
+              onClick={() => navigate(b.to)}
+            >
+              <div className="dash-stage-top">
+                <span className="dash-stage-name">
+                  <span className={`dash-stage-dot ${b.dot}`} aria-hidden="true" />
+                  {b.label}
+                </span>
+                <span className="dash-stage-count">{fmtCount(b.metric.count)}</span>
+              </div>
+              <div className="dash-stage-lines">
+                <span className="dash-stage-line">
+                  <span>{fmtCount(b.metric.qty)} units · {lcShare(b.metric.count)}</span>
+                  <strong>{compactInrShort(b.metric.amount)}</strong>
+                </span>
+              </div>
+            </button>
+          ))}
         </div>
 
         <div className="dash-pipeline-rail">
@@ -926,7 +1055,7 @@ export function Dashboard() {
               </span>
               <span className="dash-stage-line">
                 <span>RTO · Returns</span>
-                <strong>{fmtCount(funnel?.finalMile.rtoInitiated ?? 0)} · {fmtCount(funnel?.returns.requested ?? 0)}</strong>
+                <strong>{fmtCount(totalRtoFunnel)} · {fmtCount(totalReturnFunnel)}</strong>
               </span>
             </div>
           </button>
@@ -1085,12 +1214,14 @@ export function Dashboard() {
           )}
         </section>
 
-        {/* Right: Cash Flow & Easebuzz Settlements */}
+        {/* Right: Payments & Bank Settlements (4 Real Rails) */}
         <section className="dash-card dash-card-fill" aria-label="Payment and settlement summary">
           <div className="dash-card-head">
             <div>
-              <h2 className="dash-card-title">Payments & settlements</h2>
-              <p className="dash-card-subtitle">Gateway share & bank remittance status</p>
+              <h2 className="dash-card-title">Payments &amp; bank settlements</h2>
+              <p className="dash-card-subtitle">
+                Collectible {formatMoney(expectedCollectible, 'INR')} · <strong>{bankReceivedPct.toFixed(1)}%</strong> bank-verified ({formatMoney(bankReceivedAmount, 'INR')} received · {formatMoney(pendingPaymentTotal, 'INR')} pending)
+              </p>
             </div>
             <Link to="/remittance" className="dash-link-btn">
               Remittances →
@@ -1101,12 +1232,13 @@ export function Dashboard() {
             <div className="dash-share-block">
               <div
                 className="dash-split-bar"
-                title={`GoKwik ${gokwikPct.toFixed(1)}% · Delhivery COD ${codPct.toFixed(1)}% · Direct ${directPct.toFixed(1)}%`}
+                title={`GoKwik ${gokwikPct.toFixed(1)}% · PhonePe ${phonepePct.toFixed(1)}% · Delhivery COD ${delhiveryCodPct.toFixed(1)}% · Velocity COD ${velocityCodPct.toFixed(1)}%`}
                 aria-hidden="true"
               >
                 {gokwikAmt > 0 && <div className="dash-split-seg blue" style={{ flexGrow: gokwikAmt }} />}
-                {codAmt > 0 && <div className="dash-split-seg amber" style={{ flexGrow: codAmt }} />}
-                {directAmt > 0 && <div className="dash-split-seg green" style={{ flexGrow: directAmt }} />}
+                {phonepeAmt > 0 && <div className="dash-split-seg green" style={{ flexGrow: phonepeAmt }} />}
+                {delhiveryCodAmt > 0 && <div className="dash-split-seg amber" style={{ flexGrow: delhiveryCodAmt }} />}
+                {velocityCodAmt > 0 && <div className="dash-split-seg red" style={{ flexGrow: velocityCodAmt }} />}
               </div>
               <div className="dash-legend-row">
                 <span className="dash-legend-item">
@@ -1114,12 +1246,16 @@ export function Dashboard() {
                   GoKwik {gokwikPct.toFixed(1)}%
                 </span>
                 <span className="dash-legend-item">
-                  <span className="dash-legend-dot amber" aria-hidden="true" />
-                  COD {codPct.toFixed(1)}%
+                  <span className="dash-legend-dot green" aria-hidden="true" />
+                  PhonePe {phonepePct.toFixed(1)}%
                 </span>
                 <span className="dash-legend-item">
-                  <span className="dash-legend-dot green" aria-hidden="true" />
-                  Direct {directPct.toFixed(1)}%
+                  <span className="dash-legend-dot amber" aria-hidden="true" />
+                  Delhivery COD {delhiveryCodPct.toFixed(1)}%
+                </span>
+                <span className="dash-legend-item">
+                  <span className="dash-legend-dot red" aria-hidden="true" />
+                  Velocity COD {velocityCodPct.toFixed(1)}%
                 </span>
               </div>
             </div>
@@ -1128,32 +1264,13 @@ export function Dashboard() {
               <div className="dash-recon-row">
                 <div className="dash-recon-row-left">
                   <span className="dash-recon-name">
-                    <span className="dash-legend-dot amber" aria-hidden="true" />
-                    <span>Delhivery COD</span>
-                    <span className="dash-badge amber">{fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders</span>
-                  </span>
-                  <span className="dash-recon-meta">
-                    Remitted {formatMoney(recon?.delhiveryCod.remittedAmount ?? 0, 'INR')} · Pending{' '}
-                    {formatMoney(recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}
-                  </span>
-                </div>
-                <div className="dash-recon-right">
-                  <div className="dash-recon-amt">{formatMoney(codAmt, 'INR')}</div>
-                  <Link to="/orders?gateway=cod" className="dash-link-btn">
-                    {codPct.toFixed(1)}% · View orders →
-                  </Link>
-                </div>
-              </div>
-
-              <div className="dash-recon-row">
-                <div className="dash-recon-row-left">
-                  <span className="dash-recon-name">
                     <span className="dash-legend-dot blue" aria-hidden="true" />
                     <span>GoKwik Prepaid</span>
                     <span className="dash-badge blue">{fmtCount(recon?.gokwikPrepaid.orderCount ?? 0)} orders</span>
                   </span>
                   <span className="dash-recon-meta">
-                    {fmtCount(recon?.gokwikPrepaid.verifiedCount ?? 0)} verified · Est. net {formatMoney(recon?.gokwikPrepaid.estimatedPayout ?? 0, 'INR')}
+                    Received {formatMoney(recon?.gokwikPrepaid.receivedAmount ?? 0, 'INR')} · Pending{' '}
+                    {formatMoney(recon?.gokwikPrepaid.pendingAmount ?? 0, 'INR')}
                   </span>
                 </div>
                 <div className="dash-recon-right">
@@ -1168,20 +1285,83 @@ export function Dashboard() {
                 <div className="dash-recon-row-left">
                   <span className="dash-recon-name">
                     <span className="dash-legend-dot green" aria-hidden="true" />
-                    <span>PhonePe & Direct</span>
-                    <span className="dash-badge green">{fmtCount(directOrderCount)} orders</span>
+                    <span>PhonePe Prepaid</span>
+                    <span className="dash-badge green">{fmtCount(recon?.phonepePrepaid.orderCount ?? 0)} orders</span>
                   </span>
                   <span className="dash-recon-meta">
-                    PhonePe PG ({fmtCount(recon?.phonepePrepaid.orderCount ?? 0)}) & Manual ({fmtCount(recon?.manualPrepaid.orderCount ?? 0)})
+                    Received {formatMoney(recon?.phonepePrepaid.receivedAmount ?? 0, 'INR')} · Pending{' '}
+                    {formatMoney(recon?.phonepePrepaid.pendingAmount ?? 0, 'INR')}
                   </span>
                 </div>
                 <div className="dash-recon-right">
-                  <div className="dash-recon-amt">{formatMoney(directAmt, 'INR')}</div>
+                  <div className="dash-recon-amt">{formatMoney(phonepeAmt, 'INR')}</div>
                   <Link to="/orders?gateway=phonepe" className="dash-link-btn">
-                    {directPct.toFixed(1)}% · View orders →
+                    {phonepePct.toFixed(1)}% · View orders →
                   </Link>
                 </div>
               </div>
+
+              <div className="dash-recon-row">
+                <div className="dash-recon-row-left">
+                  <span className="dash-recon-name">
+                    <span className="dash-legend-dot amber" aria-hidden="true" />
+                    <span>Delhivery COD</span>
+                    <span className="dash-badge amber">{fmtCount(recon?.delhiveryCod.orderCount ?? 0)} orders</span>
+                  </span>
+                  <span className="dash-recon-meta">
+                    Received {formatMoney(recon?.delhiveryCod.receivedAmount ?? recon?.delhiveryCod.remittedAmount ?? 0, 'INR')} · Pending{' '}
+                    {formatMoney(recon?.delhiveryCod.pendingAmount ?? recon?.delhiveryCod.pendingRemittance ?? 0, 'INR')}
+                  </span>
+                </div>
+                <div className="dash-recon-right">
+                  <div className="dash-recon-amt">{formatMoney(delhiveryCodAmt, 'INR')}</div>
+                  <Link to="/orders?gateway=cod" className="dash-link-btn">
+                    {delhiveryCodPct.toFixed(1)}% · View orders →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="dash-recon-row">
+                <div className="dash-recon-row-left">
+                  <span className="dash-recon-name">
+                    <span className="dash-legend-dot red" aria-hidden="true" />
+                    <span>Velocity COD</span>
+                    <span className="dash-badge red">{fmtCount(recon?.velocityCod?.orderCount ?? 0)} orders</span>
+                  </span>
+                  <span className="dash-recon-meta">
+                    Received {formatMoney(recon?.velocityCod?.receivedAmount ?? recon?.velocityCod?.remittedAmount ?? 0, 'INR')} · Pending{' '}
+                    {formatMoney(recon?.velocityCod?.pendingAmount ?? recon?.velocityCod?.pendingRemittance ?? 0, 'INR')}
+                  </span>
+                </div>
+                <div className="dash-recon-right">
+                  <div className="dash-recon-amt">{formatMoney(velocityCodAmt, 'INR')}</div>
+                  <Link to="/orders?gateway=cod" className="dash-link-btn">
+                    {velocityCodPct.toFixed(1)}% · View orders →
+                  </Link>
+                </div>
+              </div>
+
+              {(recon?.manualPrepaid.orderCount ?? 0) > 0 && (
+                <div className="dash-recon-row">
+                  <div className="dash-recon-row-left">
+                    <span className="dash-recon-name">
+                      <span className="dash-legend-dot slate" aria-hidden="true" />
+                      <span>Direct / Manual</span>
+                      <span className="dash-badge">{fmtCount(recon?.manualPrepaid.orderCount ?? 0)} orders</span>
+                    </span>
+                    <span className="dash-recon-meta">
+                      Received {formatMoney(recon?.manualPrepaid.receivedAmount ?? 0, 'INR')} · Pending{' '}
+                      {formatMoney(recon?.manualPrepaid.pendingAmount ?? 0, 'INR')}
+                    </span>
+                  </div>
+                  <div className="dash-recon-right">
+                    <div className="dash-recon-amt">{formatMoney(manualAmt, 'INR')}</div>
+                    <Link to="/orders" className="dash-link-btn">
+                      {((manualAmt / revDenom) * 100).toFixed(1)}% · View orders →
+                    </Link>
+                  </div>
+                </div>
+              )}
             </div>
 
             {latestSettlement ? (
@@ -1237,6 +1417,7 @@ export function Dashboard() {
                   <th>Customer</th>
                   <th>Destination</th>
                   <th>Channel</th>
+                  <th style={{ textAlign: 'right' }}>Qty</th>
                   <th style={{ textAlign: 'right' }}>Amount</th>
                   <th style={{ textAlign: 'right' }}>Est. freight</th>
                   <th>Status</th>
@@ -1268,8 +1449,11 @@ export function Dashboard() {
                     <td>
                       <span>{order.salesChannel || 'Online Store'}</span>
                       <span className="dash-cell-sub" style={{ textTransform: 'capitalize' }}>
-                        {order.paymentGateway || order.paymentMethod}
+                        {order.isExchange ? 'Exchange (₹0)' : (order.paymentGateway || order.paymentMethod)}
                       </span>
+                    </td>
+                    <td className="dash-num-cell" style={{ textAlign: 'right' }}>
+                      {fmtCount(order.totalQty ?? order.itemsCount)}
                     </td>
                     <td className="dash-num-cell" style={{ textAlign: 'right' }}>{formatMoney(order.totalAmount, order.currency)}</td>
                     <td className="dash-num-cell" style={{ textAlign: 'right' }}>
@@ -1339,7 +1523,19 @@ export function Dashboard() {
                 <div>
                   <h3 id="dash-queue-modal-title" className="dash-modal-title">
                     {queueModalMeta[queueModal].title}
-                    {queueQuery.data ? ` (${queueQuery.data.length})` : ''}
+                    {(() => {
+                      const shown = queueQuery.data?.length ?? 0
+                      const totalForQueue =
+                        queueModal === 'dispatch'
+                          ? readyToDispatch
+                          : queueModal === 'prepaid'
+                          ? prepaidPendingCount
+                          : queueModal === 'ndr'
+                          ? ndrExceptions
+                          : stage1Total
+                      if (!queueQuery.data) return ''
+                      return totalForQueue > shown ? ` (showing ${shown} of ${fmtCount(totalForQueue)})` : ` (${shown})`
+                    })()}
                   </h3>
                   <p className="dash-modal-desc">{queueModalMeta[queueModal].desc}</p>
                 </div>
@@ -1721,21 +1917,35 @@ export function Dashboard() {
                 </div>
               </div>
 
-              {calcResult && (
-                <div className="dash-calc-result">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--ink)' }}>Estimated Freight</span>
-                    <span style={{ fontSize: '18px', fontWeight: 800, color: 'var(--blue)', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatMoney(calcResult?.total_amount ?? calcResult?.rate ?? 85, 'INR')}
-                    </span>
+              {calcResult && (() => {
+                const c = calcResult.charges || {}
+                const totalAmt = Number(calcResult.total_amount ?? calcResult.totalAmount ?? calcResult.rate ?? c.total_amount ?? 0)
+                const baseAmt = c.charge_DL ?? c.baseCharge ?? c.base ?? null
+                const codAmtEst = c.charge_COD ?? c.codCharge ?? (calcMode === 'COD' ? null : 0)
+                const taxData = c.tax_data || {}
+                const gstAmt =
+                  c.gstAmount ??
+                  (taxData.CGST != null || taxData.SGST != null || taxData.IGST != null
+                    ? Number(taxData.CGST || 0) + Number(taxData.SGST || 0) + Number(taxData.IGST || 0)
+                    : null)
+                return (
+                  <div className="dash-calc-result">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--ink)' }}>
+                        Estimated Freight {calcResult.source === 'delhivery_live_api' ? '(Live API)' : '(Rate Matrix)'}
+                      </span>
+                      <span style={{ fontSize: '18px', fontWeight: 800, color: 'var(--blue)', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatMoney(totalAmt, 'INR')}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted)', gap: '8px', flexWrap: 'wrap' }}>
+                      <span>Base: <strong>{baseAmt != null ? formatMoney(Number(baseAmt), 'INR') : 'Included'}</strong></span>
+                      <span>COD Fee: <strong>{codAmtEst != null ? formatMoney(Number(codAmtEst), 'INR') : 'N/A'}</strong></span>
+                      <span>GST: <strong>{gstAmt != null ? formatMoney(Number(gstAmt), 'INR') : '18% incl.'}</strong></span>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted)' }}>
-                    <span>Base: <strong>{formatMoney(calcResult?.charges?.base ?? 60, 'INR')}</strong></span>
-                    <span>COD Fee: <strong>{calcMode === 'COD' ? '₹38.00' : '₹0.00'}</strong></span>
-                    <span>GST: <strong>18% incl.</strong></span>
-                  </div>
-                </div>
-              )}
+                )
+              })()}
             </div>
 
             <div className="dash-modal-footer">

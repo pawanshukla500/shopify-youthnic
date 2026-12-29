@@ -384,8 +384,20 @@ export async function editDelhiveryShipment(
   return response.data
 }
 
-export async function getAnalyticsReport(): Promise<import('./types').AnalyticsData> {
-  const response = await api.get('/api/reports/analytics')
+export interface AnalyticsQueryParams {
+  startDate?: string
+  endDate?: string
+  dateBasis?: 'order' | 'delivery'
+  includeEmptyMonths?: boolean
+  accountsSearch?: string
+  accountsSegment?: string
+  accountsPage?: number
+  accountsLimit?: number
+  accountsAll?: boolean
+}
+
+export async function getAnalyticsReport(params?: AnalyticsQueryParams): Promise<import('./types').AnalyticsData> {
+  const response = await api.get('/api/reports/analytics', { params })
   return response.data
 }
 

@@ -64,6 +64,9 @@ const DECLINE_RE =
 const UNSURE_RE = /\?|\b(?:not\s+sure|maybe|let\s+me\s+think)\b/i;
 const PICK_RE =
   /^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|haan)\b|\b(?:medium|large|small|xs|xl|xxl|xxxl|size\s*[:-]?\s*(?:s|m|l|\d{2})|[sml]\s+size|red|blue|green|black|white|pink|yellow|maroon|navy|beige|purple|orange|gr[ae]y|brown|peach|mustard|teal|wine)\b/i;
+// "Not medium" names a size but refuses it, so a negation needs an explicit yes in front.
+const NEGATION_RE = /\b(?:not|never|nahi+|nhi)\b|n't\b/i;
+const YES_START_RE = /^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|haan)\b/i;
 const ACCEPT_RE =
   /\b(?:yes|yeah|yep|sure|ok(?:ay)?|haan|ha\s+ji|go\s+ahead|exchange|kar\s*d[oa]|medium|large|small|xs|xl|xxl|xxxl|size\s*[:-]?\s*(?:s|m|l|\d{2})|[sml]\s+size|red|blue|green|black|white|pink|yellow|maroon|navy|beige|purple|orange|gr[ae]y|brown|peach|mustard|teal|wine)\b|^\s*(?:s|m|l|\d{2})\b/i;
 
@@ -139,6 +142,7 @@ export function planReturnReply(input: ReturnPlanInput & { reason: ReturnReason 
       };
     }
     if (!ACCEPT_RE.test(text) || (UNSURE_RE.test(text) && !PICK_RE.test(text))) return null;
+    if (NEGATION_RE.test(text) && !YES_START_RE.test(text)) return null;
     return {
       stage: 'CONFIRMED_EXCHANGE',
       category: 'EXCHANGE_REQUEST',

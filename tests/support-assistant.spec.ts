@@ -84,6 +84,8 @@ describe('support assistant', () => {
       expect(plan({ stage: 'OFFERED_EXCHANGE', text })!.stage, text).toBe('ARRANGING_RETURN');
     }
     expect(plan({ stage: 'OFFERED_EXCHANGE', text: 'can you send L size?' })!.stage).toBe('CONFIRMED_EXCHANGE');
+    expect(plan({ stage: 'OFFERED_EXCHANGE', text: 'Yes, L. The M does not fit' })!.stage).toBe('CONFIRMED_EXCHANGE');
+    expect(plan({ stage: 'OFFERED_EXCHANGE', text: 'Not medium' })).toBeNull();
     for (const text of ['how long does it take?', 'What does exchange mean?', 'How long does exchange take?', 'I am not sure']) {
       expect(plan({ stage: 'OFFERED_EXCHANGE', text }), text).toBeNull();
     }

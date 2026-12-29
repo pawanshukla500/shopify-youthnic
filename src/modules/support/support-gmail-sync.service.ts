@@ -372,11 +372,20 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     text: `${input.subject}\n${input.bodyText}`,
   });
   const prevAi = (existingTicket?.aiAnalysis as Record<string, any>) || {};
+  // A reply repeats the old subject, so only a changed subject counts as the customer's own words.
+  const bareSubject = (s: unknown) => String(s || '').replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, '').trim().toLowerCase();
+  const subjectIsNew =
+    !existingTicket || bareSubject(input.subject) !== bareSubject(prevAi.threadSubject || existingTicket.subject);
+  const named = extractCandidateOrderNumbers(
+    `${input.orderNumber ? `#${input.orderNumber.replace(/^#/, '')}` : ''}\n${cleanLatest}\n${subjectIsNew ? input.subject : ''}`
+  );
   // A follow-up stays on the ticket's order unless the customer names another one.
-  const pinnedOrderId =
-    existingTicket?.orderId && extractCandidateOrderNumbers(cleanLatest).length === 0 ? existingTicket.orderId : null;
+  const pinnedOrderId = existingTicket?.orderId && !named.length ? existingTicket.orderId : null;
+  // The hint leads the analyzer's search, so on a follow-up an old reply subject cannot outrank the new number.
   const orderHint =
-    input.orderNumber || (pinnedOrderId && existingTicket?.shopifyOrderName ? existingTicket.shopifyOrderName : undefined);
+    input.orderNumber ||
+    (existingTicket && named[0] ? `#${named[0]}` : undefined) ||
+    (pinnedOrderId && existingTicket?.shopifyOrderName ? existingTicket.shopifyOrderName : undefined);
 
   const analysis = await emailAnalyzerService.analyzeInboundEmail({
     fromEmail: input.fromEmail,
@@ -444,9 +453,6 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const sender = input.fromEmail.trim().toLowerCase();
   const isSenders = (o: any) => String(o?.customerEmail || '').trim().toLowerCase() === sender;
   const ownsOrder = isSenders(fullOrder);
-  const named = extractCandidateOrderNumbers(
-    `${input.orderNumber ? `#${input.orderNumber.replace(/^#/, '')}` : ''}\n${input.subject}\n${cleanLatest}`
-  );
   const fullName = String(fullOrder?.shopifyOrderName || '').replace(/^#/, '').toUpperCase();
   const namesThisOrder = Boolean(fullName) && (named.includes(fullName) || named.includes(fullName.replace(/^26YOU/, '')));
   const meansThisOrder = named.length
@@ -582,8 +588,8 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     emailRecord = await prisma.inboundEmail.update({
       where: { id: existingTicket.id },
       data: {
-        // Link the order, or correct an earlier guess once the customer names it.
-        ...(resolvedOrderId && (!existingTicket.orderId || (namesThisOrder && ownsOrder && prevAi.orderMeant === false))
+        // Link the order, or move to the one of their own that the customer now names.
+        ...(resolvedOrderId && (!existingTicket.orderId || (namesThisOrder && ownsOrder))
           ? {
               orderId: resolvedOrderId,
               shopifyOrderId: String(resolvedOrderId),

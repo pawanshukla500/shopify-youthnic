@@ -675,6 +675,25 @@ describe('SupportGmailSyncService', () => {
       expect(createdTickets[0].aiAnalysis.orderMeant).toBe(true);
     });
 
+    it('moves to the order the customer names and ignores the stale reply subject', async () => {
+      const older = { ...order, id: 7001, shopifyOrderName: '#26YOU7001' };
+      prismaMock.order.findUnique.mockImplementation(async ({ where }: any) => (where.id === 7001 ? older : order));
+      analyzeInboundEmail.mockImplementation(async ({ subject, bodyText }: any) => ({
+        matchedOrderId: `${subject} ${bodyText}`.match(/26YOU(\d+)/)?.[1] === '7001' ? 7001 : 7009,
+        category: 'GENERAL_INQUIRY',
+        sentiment: 'NEUTRAL',
+        urgency: 'NORMAL',
+        confidence: 0.95,
+      }));
+      const subject = 'Return #26YOU7009';
+      await receive({ id: 'm1', threadId: 't1', from: priya, subject, body: 'It is too tight' });
+      expect(createdTickets[0].orderId).toBe(7009);
+      await receive({ id: 'm2', threadId: 't1', from: priya, subject: `Re: ${subject}`, body: 'Sorry, it is order #26YOU7001, size L' });
+      expect(createdTickets[0].orderId).toBe(7001);
+      await receive({ id: 'm3', threadId: 't1', from: priya, subject: `Re: ${subject}`, body: 'Any update?' });
+      expect(createdTickets[0]).toMatchObject({ orderId: 7001, shopifyOrderName: '#26YOU7001' });
+    });
+
     it('does not acknowledge into a thread the team started', async () => {
       gmailThreads.t1 = [{ id: 'staff_wrote_first', labelIds: ['SENT'] }];
       await receive({ id: 'm1', threadId: 't1', from: priya, subject: 'Re: Hello', body: 'Is order #26YOU7009 gift wrapped?' });

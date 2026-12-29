@@ -281,7 +281,7 @@ cmd.exe /c "cd frontend && npm run build"
 - **AI returns assistant (on by default, `src/modules/support/support-assistant.ts`):** return mail is asked why → size/colour gets a free-exchange offer, damage gets a photo request, other reasons and accepted/declined offers go to the team. Code picks the step; Muse only reads the reason and words it (template used if the wording adds anything, or if no model key). It does not create returns, book pickups or refund.
 - **When it stays quiet:** a person replied (desk or Gmail) or is assigned, order not delivered / 7-day window over, open return, frustrated tone, critical exchange, mail older than 24h, backfill scans, bulk/own-domain senders, or 5 automatic mails to that address in a day. Switches: **Support Desk → Rules** (`autoAcknowledge`, `aiReturnAssistant`). Order/delay/refund status replies remain opt-in.
 - **Threading:** all sends use `threadReplyHeaders` (thread id, `In-Reply-To`, `References` chain, same subject); the desk no longer lets a subject edit split a Gmail thread.
-- **Verified locally:** 91 Vitest files / 985 tests; end-to-end on PostgreSQL 17 with a fake Gmail (60 checks) and Support Desk in Chromium. Not tested against live Gmail or a live Muse key.
+- **Verified locally:** 91 Vitest files / 986 tests; end-to-end on PostgreSQL 17 with a fake Gmail (64 checks) and Support Desk in Chromium. Not tested against live Gmail or a live Muse key.
 
 ---
 

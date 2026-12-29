@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-25  
+> **Last Verified**: 2026-12-29 (through PR #147, `eb429cf`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -14,13 +14,15 @@
 Automated Order Management System for **youthnic2024.myshopify.com** (Brand: Youthnic).
 
 - **Backend**: Node.js 20 + Express + TypeScript + Prisma 5.22 + PostgreSQL 17 (in `src/`, port 3000)
-- **Admin Panel**: React 19 + Vite + TypeScript + Tailwind CSS v4 (in `frontend/`, port 5173, production build in `frontend/dist`)
+- **Admin Panel**: React 18.3.1 + Vite 6 + TypeScript + Tailwind CSS v4 + React Query 5 + React Router 7 (in `frontend/`, port 5173, production build in `frontend/dist`)
 - **Integrations**:
   - **Shopify Admin API**: Automated order synchronization, fulfillments, refunds, and webhooks via Dev Dashboard App client credentials.
   - **Delhivery Express B2C**: Channel dispatch (`youthnic2024`), shipment generation, thermal 4R labels, tracking status, NDR workflow, and return pickups.
   - **Firebase Storage & Auth**: Strict token verification on protected endpoints, mirroring of shipping labels, proof-of-delivery (POD) images, QC sorter images, and CDN-hosted email assets.
-  - **Resend**: Transactional emails with modern Youthnic branding and lowercase sender badges.
-  - **Payment Gateways**: Detection of PhonePe and GoKwik transactions via Shopify payment data.
+  - **Resend**: Transactional emails with modern Youthnic branding using unified **`Youthnic <contact@youthnic.com>`** (`syncWhatsApp: false` prevents duplicate WhatsApp sends).
+  - **Support Gmail OAuth (`contact@youthnic.com`)**: Two-way `gmail.readonly` + `gmail.send` thread sync/replies in Support Desk (never via Resend), backed by Meta Muse 3-agent pipeline (`src/modules/ai/support-agent-pipeline.ts`) and 30-day Cloud Firestore / RTDB learning memory (`src/modules/ai/firebase-learning-store.service.ts`).
+  - **KwikEngage WhatsApp**: 13/13 approved `UTILITY` (`GREEN`) templates incl. Click Tracker 1-CTA & 2-CTA buttons (`docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`).
+  - **Payment Gateways**: Detection of PhonePe, GoKwik, and Easebuzz transactions via Shopify payment data + automated Easebuzz Gmail settlement ingestion.
 
 ---
 
@@ -29,7 +31,7 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 - **Database**: Hostinger VPS `1845788` (`200.141.1.119`), PostgreSQL 17 in Docker (`postgresql-6k6a`), port `5433`, database `shopify`, user `pawanshukla`.
 - **Delhivery Warehouse**: `Surat Warehouse` (facility `INGJBABS`), 7004 Hi-tech Textile Centre (HTC Market - 1), Surat, Gujarat 395002.
 - **Production CI/CD**:
-  - `.github/workflows/pull-request.yml`: Runs `npm test` (38 Vitest tests) and `npm run build` on every PR.
+  - `.github/workflows/pull-request.yml`: Runs `npm test` (90 Vitest files / 953 tests), `npm run build`, frontend build, Playwright Order Workspace check, and Docker builder validation on every PR.
   - `.github/workflows/deploy.yml`: Automatically pushes Prisma schema (`prisma db push --accept-data-loss`) before building and deploying to production.
 - **Version Control**: Git repository initialized, tracked on `origin/main` at `pawanshukla500/shopify-youthnic`.
 
@@ -50,7 +52,7 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 
 3. **Youthnic Brand Migration & Email Engine (PR #8, #9, #10)**:
    - Replaced generic notifications with Youthnic branded transactional emails.
-   - Sender badges standardized to lowercase addresses (`delivery@youthnic.com`, `returns@youthnic.com`, `refunds@youthnic.com`, `support@youthnic.com`).
+   - Sender badges standardized to lowercase addresses (`delivery@youthnic.com`, `returns@youthnic.com`, `refunds@youthnic.com`, `support@youthnic.com`; *superseded 2026-12-26 by unified `Youthnic <contact@youthnic.com>`*).
    - Youthnic logo hosted on Firebase Storage (`public/youthnic-logo.png`) preventing base64 inline image blocking in desktop email clients (Outlook/Mac Mail).
    - Monospace font stack (`JetBrains Mono`, `SF Mono`, `Menlo`, `Consolas`) applied to tracking numbers.
 
@@ -114,7 +116,7 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 14. **Refund RRN, Gateway ARN, Refund Source Tracking & Customer Emails (2026-11-23)**:
    - **Schema & Storage**: Added additive nullable columns on `Order` (`paymentInstrument`, `refundRrn`, `refundArn`, `refundSource`, `refundGatewayStatus`, `refundReferenceUpdatedAt`) and `Return` (`refundTransactionId`, `refundRrn`, `refundArn`, `refundSource`, `refundGatewayStatus`, `refundCreditedAt`, `refundEmailSentAt`) with indexes on `refundRrn` and `refundArn`.
    - **Extraction & Async Capture (`src/modules/returns/refund-details.ts`)**: Extracts Bank/UPI `Refund RRN`, Gateway `Refund ARN`, Shopify Refund & Transaction IDs, exact payment instrument + provider (`UPI (@ptaxis) · Easebuzz`, `VISA Card · Easebuzz`, or manual COD mode + account), and gateway credit stage (`INITIATED` → `CREDITED` → `SETTLED` / `MANUAL_RECORDED` / `FAILED`) without ever confusing checkout `Payment_Reference_ID` for Refund RRN. Captured automatically across Shopify `orders/updated` + `refunds/create` webhooks (now wired instead of no-op), `shopifyService.syncOrderToDb`, hourly `syncPendingRefundDetails()` cron, Easebuzz settlement refund imports (`GatewaySettlementRefund`), GoKwik webhooks, and Manual COD refund recording.
-   - **Customer Refund Emails (`refunds@youthnic.com`)**: Unified all refund email dispatch through `notificationEngine.notifyRefundProcessed` and `notifyRefundRrnUpdated` (removing duplicate/shadowed `resendService.sendEmail` calls in `api.ts`). `RETURN_REFUND` now includes real Shopify Refund ID, Refund RRN, Refund ARN, customer-safe Refund Source (never exposing internal Youthnic merchant bank accounts), refunded items, and context-aware copy (`RETURN`, `RTO`, `ORDER`, `MANUAL_COD`). When RRN/ARN arrives asynchronously later, a deduplicated `REFUND_RRN_UPDATE` email + WhatsApp alert notifies the customer once; operators can also resend on demand (`force: true`).
+   - **Customer Refund Emails (now unified under `contact@youthnic.com`, originally `refunds@youthnic.com`)**: Unified all refund email dispatch through `notificationEngine.notifyRefundProcessed` and `notifyRefundRrnUpdated` (removing duplicate/shadowed `resendService.sendEmail` calls in `api.ts`). `RETURN_REFUND` now includes real Shopify Refund ID, Refund RRN, Refund ARN, customer-safe Refund Source (never exposing internal Youthnic merchant bank accounts), refunded items, and context-aware copy (`RETURN`, `RTO`, `ORDER`, `MANUAL_COD`). When RRN/ARN arrives asynchronously later, a deduplicated `REFUND_RRN_UPDATE` email + WhatsApp alert notifies the customer once; operators can also resend on demand (`force: true`).
    - **API & Highlighted UI**: Added `POST /api/orders/:id/refund-details/sync`, `POST /api/orders/:id/refund-email`, and `POST /api/returns/sync-refund-details`. Added `RefundDetailsCard` on Order Overview (both return-linked and standalone RTO/direct refunds), Returns tab, Payments tab (`OrderPaymentEvidence`), and RRN/ARN/Source chips + search + Sync RRN button on `/returns`.
    - Review fixes (PR #109): HTML-escaped refund email preheaders; preserved standalone refund card when only cancelled/unrefunded returns exist; respected explicit `FAILED`/`INITIATED` gateway stages in `RefundDetailsCard` & `/returns`; avoided treating unsynced COD Shopify refunds as manual payouts or showing full order total for partial refunds with unknown amount; prioritized exact ARN / processed returns when matching settlement debits; skipped re-emailing pre-migration `additionalDetails` RRNs and stopped hourly re-polling settled/credited card refunds.
 
@@ -178,8 +180,11 @@ Every agent session uses two core tools. They are wired in so new agents get the
 ## 5. Verification Commands
 
 ```bash
-# Run full Vitest suite (88 tests across 15 test files)
+# Run full Vitest suite (953 tests across 90 test files — verified PR #147 CI run 52486558348)
 cmd.exe /c "npm test"
+# Windows PowerShell 5.1 fallback (if npx.cmd is missing):
+# node node_modules\vitest\vitest.mjs run
+# node node_modules\typescript\bin\tsc --noEmit
 
 # Build backend (TypeScript)
 cmd.exe /c "npm run build"
@@ -251,5 +256,42 @@ cmd.exe /c "cd frontend && npm run build"
   - **Details**: 3-segment visual `RTO Risk Assessment` gauge (`Low` / `Medium` / `High`), elevated fact cells, unified token tag pills.
   - **Packing Video**: 16:9 VMS camera viewfinder empty stage with corner reticle brackets, `VMS Station · Standby` chip, and monospace order ID chip.
 - **Verification**: `npm.cmd --prefix frontend run build` (`tsc -b && vite build`) passed cleanly, and all 5 Playwright suites passed (`order_workspace.py`, `order_detail.py`, `orders_ndr.py` re-run after final tab/column spacing fix, `payments_pickup.py`, `dashboard_workspace.py`). Verified Light, Dark, and mobile (`375px`/`390px`) screenshots.
+
+### 2026-12-26 — Public Tracking Redirects, Unified `contact@youthnic.com` Sender & Rebuilt Email Templates
+- Made `/api/communications/track/:id` public so customer Velocity/Delhivery/NDR tracking links redirect cleanly without auth (`fadd386`).
+- Rebuilt Youthnic transactional email templates and unified all Resend outbound sends under **`Youthnic <contact@youthnic.com>`** (`RESEND_FROM_EMAIL` / `RESEND_REPLY_TO_EMAIL`, commits `13baf58`, `0455d30`).
+
+### 2026-12-28 — Support Desk, Permanent COD Return Portal & Saleor-Style UI (PR #136 – PR #144)
+- **Support Desk & Gmail OAuth (PR #136–#140, #143–#144):** Added Support Gmail sync for `contact@youthnic.com` (`src/modules/support/support-gmail-sync.service.ts`), in-app Connect Gmail OAuth with Gmail logo, Shopify-only mail filter (`support-shopify-filter.ts`), multi-order `EX-FWD` escalation, HTML escaping (`e9354f6`), compact `44px` Frappe Helpdesk 2-panel shell + full-height Gmail-style chat box (`HelpdeskTicketView`), Ticket-as-Master (`support-ticket-master.ts`), Muse 3-agent pipeline (`src/modules/ai/support-agent-pipeline.ts`), and 30-day Cloud Firestore + RTDB learning store (`src/modules/ai/firebase-learning-store.service.ts`: `support_customer_memory`, `support_ticket_memory`, `support_agent_traces`, `support_knowledge_patterns`).
+- **Permanent Order-Wise Return Portal (PR #141, #143):** Preferred deterministic signed URL `/r/o.<orderId>.<hmac>` (`signOrderPortalToken` in `src/modules/returns/portal-link.ts`, legacy expiring return links still accepted), Youthnic-themed payout form (AES-256-GCM encrypted UPI/bank details), and RRN receipt display once paid.
+- **Saleor-Inspired Shell, Charts, GraphQL, Extensions & Remittances (PR #142):** Collapsible sidebar, Overview trend/payment-mix charts, authenticated `POST /graphql` (`src/routes/graphql.ts`), `/extensions/:slug` (`src/routes/api-extensions.ts`, Meta Ads / Google Ads / Search Console), Brandfetch logos, and `/remittance` delivered-unremitted table.
+
+### 2026-12-29 — Two-Way Gmail Replies, Exchange Exclusion, `Finance & reporting` Nav & 13/13 Live WhatsApp Templates (PR #145 – PR #147)
+- **PR #145 (`f38c137`):** Two-way Gmail thread replies (`gmail.send`, `buildRawGmailMime`, zero Resend in Support Desk, `403`/`503` `SupportGmailSendError`), `+ COD link` / `+ Tracking link` / `Send COD form & close` (`closeTicket: true`), `#26YOU6844` refund triage fix (`QC_REJECTED` guard, `URGENT` priority preserved). Redacted plaintext `KWIKENGAGE_API_KEY` from `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`. Verified 10/10 KwikEngage `UTILITY` templates live `HTTP 201` on `+919426279142` (incl. `youthnic_return_received`, `youthnic_cod_refund_form`, `youthnic_refund_rrn_update`).
+- **PR #146 (`e9d0e56`, deploy `52480457531` ✓):**
+  - Excluded exchange replacement orders (`paymentMethod === 'EXCHANGE'`, `/^EX-FWD-/`, `/-EX-FWD$/i`, `EXCHANGE_FORWARD` tag) and `duplicate_draft_of:*` clones from `accountsStatus` (`NOT_A_SALE`, `pending: []`), `deliveredUnremitted`, `unsettledPrepaidOrders`, `api-dashboard.ts` (`saleOrders`/`saleShipments`), `OrderPaymentEvidence.tsx`, and `OrderMoneyCard.tsx`.
+  - Renamed sidebar **`Finance`** → **`Finance & reporting`**, added `rupee` (`₹`) SVG icon (`UI.tsx`), moved `Reports` (`/analytics`) under `Finance & reporting`, and replaced all 11 remaining `dollar` icon usages on INR screens (`Dashboard.tsx`, `Orders.tsx`, `OrderDetail.tsx`, `Returns.tsx`, `ManualRefundModal.tsx`, `OrderNextStep.tsx`).
+  - Added multi-block Easebuzz split CSV parsing (`spreadsheet.ts`), canonical `PT...` batch ID resolution & `GOKWIK` split commission row skipping (`reconciliation.service.ts`, `gmail-settlement.service.ts`), `linkDuplicateDraftOrders()`, `reconcileUnmatchedSettlementOrders()` (with independent `validMt`/`validEt` checks), and duplicate-draft clearing of `gatewayTransactionId` / `paymentAuthorizationKey` in `shopify.service.ts`.
+- **PR #147 (`eb429cf`, CI `52486558348` ✓ — 90 files / 953 tests, deploy `52487366607` ✓):** Created, Meta-approved (`UTILITY` / `GREEN`), live-tested (`HTTP 201` on `+919426279142`), and wired `youthnic_return_created_prepaid` (Meta `4179473279012617`, `6b33763040c25a77a7baba0b`), `youthnic_return_created_cod` (Meta `1718387083333191`, `6b33763040c25a77a7baba5c`), and 2-CTA `youthnic_exchange_created` (Meta `2008153870143877`, `6b33763040c25a77a7baba79`, `Track Return` + `Track Exchange`). `notifyReturnInitiated()` routes prepaid/COD/exchange with shared `resolveWaybillTrackingUrl()` / `resolveReturnAndExchangeUrls()` helpers (no fallback from `exUrl` to `retUrl`); `IMMEDIATE` exchanges append `Already dispatched (AWB <fwdAwb>)` to `exchangeDetails`.
+
+---
+
+## 6. Pending Operator Actions
+
+1. **Reconnect Gmail once** in **Support Desk → Gmail** (`contact@youthnic.com`) so the stored OAuth refresh token carries `gmail.send` scope.
+2. **Top up KwikEngage wallet** (last checked: `₹ 425.85 | Low Balance`) and **rotate `KWIKENGAGE_API_KEY`** (still present in earlier git history before PR #145 redacted the doc).
+3. **Firebase security hardening:** lock down public RTDB rules (`database.rules.json`), deploy `firestore.rules`, and enable Firestore TTL policy on `expiresAtTs` for the 4 `support_*` collections.
+4. **Local WIP on `main` (2026-12-29):** two uncommitted edits were left untouched in `src/modules/accounts/reconciliation.service.ts` and `tests/reconciliation-import.spec.ts` (guarding missing `Transaction Type` on multi-sheet Easebuzz imports); review and ship those in their own PR.
+
+---
+
+## 7. Quick-Start Checklist for Coding Agents
+
+1. Run `python scripts/agent_bootstrap.py` (or `--setup` if hooks are off).
+2. Read `AGENTS.md` (**Ponytail** + **Graphify** + **Current Architecture Quick-Map**).
+3. On Windows PowerShell 5.1: use `;` instead of `&&`/`||`, and `node node_modules\vitest\vitest.mjs run` / `node node_modules\typescript\bin\tsc --noEmit` if `npx.cmd` is absent.
+4. Verify before PR: backend Vitest + `tsc --noEmit`, frontend `tsc -b && vite build` (when touching `frontend/`). Never commit `.env`, API keys, or `firebase-service-account.json`.
+5. Keep `AdditionalShipment` in `prisma/schema.prisma`, `CRON_ENABLED=false` locally, `/api/portal` mounted above `/api` auth, and `syncWhatsApp: false` on lifecycle emails.
+6. After code changes, run `graphify update .` and update this file + affected `docs/*.md` specs in the same PR. Wait for `PR Validation` CI green and resolve all CodeAnt AI threads before squash-merging.
 
 

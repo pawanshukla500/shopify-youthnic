@@ -12,3 +12,5 @@ This repo's `.claude/settings.json` wires the core tooling into every Claude Cod
 If hooks are turned off (for example `"disableAllHooks": true` in `~/.claude/settings.json`), run `python scripts/agent_bootstrap.py --setup` yourself at the start of a session.
 
 Follow **Project upkeep** in `AGENTS.md` after every change: update the graph and the docs in the same change.
+
+See **Current Architecture Quick-Map** in `AGENTS.md` and `docs/HANDOFF.md` (verified 2026-12-29 through PR #147) for active invariants (exchange `-EX-FWD` exclusion, Gmail-thread Support Desk replies, 13/13 approved KwikEngage `UTILITY` templates, INR `₹` icons, Windows PowerShell test commands, and pending operator actions).

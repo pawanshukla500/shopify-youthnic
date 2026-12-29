@@ -1,8 +1,8 @@
 # Shopify OMS — Automated Order Management System
 
-[![Vitest Tests](https://img.shields.io/badge/Vitest-554%20Passed-brightgreen)](tests/)
+[![Vitest Tests](https://img.shields.io/badge/Vitest-953%20Passed%20(90%20files)-brightgreen)](tests/)
 [![TaskFlow Project](https://img.shields.io/badge/TaskFlow-Shopify%20Youthnic%20OMS-6366F1)](https://task.youthnic.shop/my-tasks?task=0bbb9b56-962c-4e9a-ae9a-95c41649ee0f)
-[![Branch](https://img.shields.io/badge/Git-exchange__order-blue)](https://github.com/pawanshukla500/shopify-youthnic)
+[![Branch](https://img.shields.io/badge/Git-main-blue)](https://github.com/pawanshukla500/shopify-youthnic)
 
 Automated order dispatch, tracking, returns, refunds, thermal shipping labels, transactional emails, and WhatsApp customer notifications for **youthnic2024.myshopify.com** (Brand: Youthnic).
 
@@ -62,7 +62,7 @@ Shopify Store (youthnic2024.myshopify.com)
 
 3. **Youthnic Brand Migration & Email Engine (PR #8, #9, #10)**:
    - Full migration of transactional emails to modern Youthnic branding powered by Resend.
-   - Sender badges standardized to lowercase identities (`delivery@youthnic.com`, `returns@youthnic.com`, `refunds@youthnic.com`, `support@youthnic.com`).
+   - Unified sender identity: **`Youthnic <contact@youthnic.com>`** (`RESEND_FROM_EMAIL` / `RESEND_REPLY_TO_EMAIL`). Customer replies in Support Desk send directly inside the Gmail thread (`gmail.send`, never Resend).
    - Youthnic logo hosted on Firebase Storage (`https://storage.googleapis.com/.../public/youthnic-logo.png`) preventing base64 inline image blocking in desktop email clients.
    - Monospace font stack (`JetBrains Mono`, `SF Mono`, `Menlo`, `Consolas`) applied to tracking numbers.
 
@@ -109,7 +109,14 @@ Shopify Store (youthnic2024.myshopify.com)
     - **Three segments** (since 2026-12-01): Return in Transit (pickup-issue badge, Cancel & Re-raise / Reschedule), Return Received (COD refund pending list), Received with Issue (owner decision). See docs/HANDOFF.md item 15.
     - **Hands-Free Warehouse Intake**: Barcode scanner Enter key listener automatically triggers return package arrival and QC intake.
     - **Visual Hierarchy & Badges**: High-contrast pill badges (.badge-cod, .badge-prepaid, .badge-exchange, .badge-refund-due, .badge-settled) and forward AWB tracking chips.
-    - **Full Browser Test Suite**: Covered with Playwright automation in 	ests/browser/returns_workspace.py.
+    - **Full Browser Test Suite**: Covered with Playwright automation in `tests/browser/returns_workspace.py`.
+
+13. **Support Desk, Permanent Return Portal, GraphQL & Finance UI (PR #134 – PR #147)**:
+    - **Dashboard, Orders & Order Detail Redesign (PR #134–#135, #142):** Saleor-inspired collapsible sidebar, Overview charts & payment mix, **`Finance & reporting`** group with `₹` rupee icon (`Reports` moved under it; all `$` icons replaced with `₹` across INR screens), `Remittances` (`/remittance`), `Extensions` (`/extensions/meta-ads`, `google-ads`, `search-console`), and authenticated `POST /graphql`.
+    - **Two-Way Gmail Support Desk (PR #136–#145):** Compact `44px` Frappe Helpdesk 2-panel shell (`/support`) with Shopify-only mail filter, Gmail-style thread chat box, `gmail.readonly` + `gmail.send` replies directly in the customer's Gmail thread, Ticket-as-Master, Muse 3-agent pipeline (`src/modules/ai/support-agent-pipeline.ts`), and 30-day Cloud Firestore / RTDB learning store (`src/modules/ai/firebase-learning-store.service.ts`).
+    - **Permanent Return & COD Refund Portal (PR #141, #143, #145):** Order-wise permanent URL `/r/o.<orderId>.<hmac>` (AES-256-GCM encrypted UPI/bank form, RRN receipt view, `+ COD link`, `+ Tracking link`, `Send COD form & close`).
+    - **13/13 Approved KwikEngage `UTILITY` WhatsApp Templates (PR #145, #147):** All lifecycle templates approved (`GREEN`), including `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, 2-CTA `youthnic_exchange_created` (`Track Return` + `Track Exchange`), `youthnic_return_received`, `youthnic_cod_refund_form`, and `youthnic_refund_rrn_update`. See [`docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`](docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md).
+    - **Exchange & Duplicate-Draft Financial Accuracy (PR #146):** Exchange replacements (`-EX-FWD`, `EXCHANGE`) and `duplicate_draft_of:*` clones are marked `NOT_A_SALE` and excluded from expected payments, `deliveredUnremitted`, `unsettledPrepaidOrders`, revenue, AOV, and COD/prepaid splits. Easebuzz multi-block split CSV parsing skips `GOKWIK` commission rows and resolves canonical `PT...` batch IDs.
 
 ---
 
@@ -169,8 +176,9 @@ cp .env.example .env
 #    holds production credentials and production already runs the crons.
 npm run env:pull
 
-# 5. Run tests (Vitest suite — 279 tests)
+# 5. Run tests (Vitest suite — 953 tests across 90 files)
 cmd.exe /c "npm test"
+# (On Windows PowerShell 5.1 if npx.cmd is absent: node node_modules\vitest\vitest.mjs run)
 
 # 6. Run development server (Port 3000)
 cmd.exe /c "npm run dev"
@@ -197,7 +205,7 @@ Access the panel at <http://localhost:5173>.
 The project maintains comprehensive test coverage across critical business logic and integrations:
 
 ```bash
-# Run unit and integration tests (279 tests across 33 test files)
+# Run unit and integration tests (953 tests across 90 test files)
 cmd.exe /c "npm test"
 
 # Run backend TypeScript compilation
@@ -263,7 +271,13 @@ Test suites include:
 - `POST /api/returns/:id/reschedule-pickup` — Ask Delhivery to attempt the reverse pickup again (pickup issue only)
 - `POST /api/returns/:id/issue-decision` — Owner decision for a return received with an issue
 - `POST /api/returns/:id/refund-details/reveal` — Show the COD customer's full bank/UPI details (audited)
-- `GET|POST /api/portal/returns/:token[/pickup|/refund-details]` — Public customer return portal (signed link + last 4 phone digits), page at `/r/:token`
+- `GET|POST /api/portal/returns/:token[/pickup|/refund-details]` — Public customer return portal (permanent `/r/o.<orderId>.<hmac>` or legacy expiring link + last 4 phone digits), page at `/r/:token`
+
+### GraphQL, Extensions & Support Desk
+- `POST /graphql` — Authenticated GraphQL endpoint (Orders, Dashboard summaries)
+- `GET|PUT|DELETE /api/extensions/:key` — Meta Ads, Google Ads & Search Console extensions
+- `GET /api/communications/track/:id` — Public customer email/SMS tracking link redirect (Velocity / Delhivery / NDR)
+- Support Desk & Gmail OAuth routes live under `/api/support/*` (UI at `/support`, `gmail.readonly` + `gmail.send` against `contact@youthnic.com`)
 
 ---
 

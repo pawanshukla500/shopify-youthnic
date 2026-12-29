@@ -151,3 +151,16 @@ The bulk action toolbar on `/orders` has been streamlined to prevent clutter, re
 - **Export**: Selected orders CSV export.
 - **Verify Payments**: Payment gateway verification for selected orders.
 - *Removed redundant actions*: `Print Labels 4R` (redundant preview), `Print Label+Inv SEQ` (redundant preview), `Invoices GST` (merged into `DL Invoices`), `Picklist SKUs`, `Pack (ZIP)`, and `Get AWBs` (retained in header).
+
+---
+
+## 8. Financial Exclusion & WhatsApp Creation Notification (Updated 2026-12-29)
+
+1. **Not counted as expected payment or revenue (PR #146, `e9d0e56`):**
+   - Exchange replacement orders (`paymentMethod === 'EXCHANGE'`, `/^EX-FWD-/`, `/-EX-FWD$/i`, `EXCHANGE_FORWARD` tag) return `state: 'NOT_A_SALE'` and `pending: []` in `src/modules/orders/order-tabs.ts:accountsStatus()`.
+   - Excluded via `isExchangeReplacement()` from `GET /api/accounts/overview` → `deliveredUnremitted`, `gmail-settlement.service.ts` → `unsettledPrepaidOrders`, and `src/routes/api-dashboard.ts` (`saleOrders` / `saleShipments` for revenue, AOV, COD/prepaid splits, `otherOrders`, geographic revenue, unverified payment alerts, and COD collected/remitted totals) while remaining visible in operational queues (Dispatch, Transit, NDR, Delivered).
+   - `OrderPaymentEvidence.tsx` and `OrderMoneyCard.tsx` render **`Exchange replacement (₹0)`**, **`Not a sale`**, and **`No payout due`** instead of `Pending` / `Awaiting gateway payout`.
+2. **Creation WhatsApp template (PR #147, `eb429cf`):**
+   - `notificationEngine.notifyReturnInitiated()` dispatches `EXCHANGE_CREATED` → approved `UTILITY` / `GREEN` template **`youthnic_exchange_created`** (Meta `2008153870143877`, 5 body vars: first name, parent order #, item SKU, exchange details, reverse AWB).
+   - Includes **2 Click Tracker URL CTAs**: `Track Return` (index 0) and `Track Exchange` (index 1, forward AWB tracking URL if booked, else permanent Youthnic portal URL `/r/o.<orderId>.<hmac>` — never silently falling back to the return URL).
+   - In `IMMEDIATE` mode with a booked forward AWB, `exchangeDetails` appends `Already dispatched (AWB <fwdAwb>)`. See `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.

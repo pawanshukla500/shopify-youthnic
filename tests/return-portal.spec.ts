@@ -34,6 +34,7 @@ import {
   normalizeRefundDetails,
   previewUpiName,
   UPI_LOOKUP_LIMIT,
+  UPI_SAVE_LOOKUP_LIMIT,
   requestCodRefundDetails,
   revealRefundDetails,
   submitPickupResponse,
@@ -332,6 +333,19 @@ describe('UPI name lookup', () => {
     expect(post).toHaveBeenCalledTimes(1);
     await submitRefundDetails(token(), { method: 'UPI', upiId: 'eleventh@okaxis' });
     expect(stored()).toMatchObject({ holder: '' });
+  });
+
+  it('still checks the saved UPI ID after the previews are used up', async () => {
+    configure();
+    open();
+    prismaStub.return.updateMany.mockImplementation(async ({ where }: any) => ({ count: where.portalUpiLookups.lt > UPI_LOOKUP_LIMIT ? 1 : 0 }));
+    vi.spyOn(axios, 'post').mockResolvedValue(answer({ is_valid: false }));
+    expect(await previewUpiName(token(), { upiId: 'spent@okaxis' })).toEqual({ name: null });
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'spent@okaxis' })).rejects.toThrow(/could not find this UPI ID/);
+    expect(prismaStub.return.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 7, portalUpiLookups: { lt: UPI_SAVE_LOOKUP_LIMIT } },
+      data: { portalUpiLookups: { increment: 1 } },
+    });
   });
 
   it('keeps the first of two parallel submissions', async () => {

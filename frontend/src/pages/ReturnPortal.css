@@ -102,7 +102,7 @@
   margin: -8px 0 4px;
   font-size: 15px;
   line-height: 1.5;
-  color: #44403c;
+  color: var(--ink-secondary);
 }
 
 .portal-name-check {
@@ -123,10 +123,10 @@
   margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #f5f0e8;
+  background: var(--surface-elevated);
   font-size: 13px;
   line-height: 1.5;
-  color: #44403c;
+  color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
 

@@ -20,6 +20,8 @@ import { lookupUpiId, upiLookupConfigured, type UpiLookup } from './upi-lookup';
 
 /** UPI name lookups per return: each one costs money and returns a person's name. */
 export const UPI_LOOKUP_LIMIT = 10;
+/** Saving may go this far past the previews, so typing cannot use up the check on what is actually saved. */
+export const UPI_SAVE_LOOKUP_LIMIT = UPI_LOOKUP_LIMIT + 5;
 const UNKNOWN_UPI = 'We could not find this UPI ID. Check it, or choose bank account.';
 const DETAILS_LOCKED = 'Your payout details are already submitted and locked for security. Write to contact@youthnic.com if you need a change.';
 const CUSTOMER = { name: 'Customer (return portal)', role: 'CUSTOMER' };
@@ -270,14 +272,14 @@ function assertAwaitingDetails(r: PortalRecord): void {
 // shortcut: kept in memory so the preview and the save share one paid call; move to the DB if the app runs as more than one process.
 const upiLookups = new Map<string, { result: UpiLookup; at: number }>();
 
-async function checkUpiId(returnId: number, upiId: string): Promise<UpiLookup> {
+async function checkUpiId(returnId: number, upiId: string, limit = UPI_LOOKUP_LIMIT): Promise<UpiLookup> {
   if (!upiLookupConfigured()) return null;
   const cacheKey = `${returnId}|${upiId}`;
   const hit = upiLookups.get(cacheKey);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.result;
   // Count before calling, atomically, so parallel requests cannot pass the limit.
   const reserved = await prisma.return.updateMany({
-    where: { id: returnId, portalUpiLookups: { lt: UPI_LOOKUP_LIMIT } },
+    where: { id: returnId, portalUpiLookups: { lt: limit } },
     data: { portalUpiLookups: { increment: 1 } },
   });
   if (!reserved.count) return null;
@@ -305,7 +307,7 @@ export async function submitRefundDetails(token: string, body: any) {
   assertAwaitingDetails(r);
   let details = normalizeRefundDetails(body);
   if (details.method === 'UPI') {
-    const found = await checkUpiId(r.id, details.upiId!);
+    const found = await checkUpiId(r.id, details.upiId!, UPI_SAVE_LOOKUP_LIMIT);
     if (found && !found.valid) throw new PortalError(UNKNOWN_UPI);
     details = normalizeRefundDetails(body, found?.name);
   }

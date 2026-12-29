@@ -246,6 +246,7 @@ export function ReturnPortal() {
                   <span>
                     {label}
                     {i < done && <span className="sr-only">, done</span>}
+                    {current && rejected && <span className="sr-only">, not accepted</span>}
                   </span>
                 </li>
               )
@@ -394,7 +395,7 @@ function useUpiName(token: string, upiId: string) {
         .then(({ name }) => current && setFound({ upiId, name, error: '' }))
         // Only "no such UPI ID" stops the customer; a lookup that could not run does not.
         .catch((err) => current && setFound({ upiId, name: null, error: err.status === 400 ? err.message : '' }))
-    }, 900)
+    }, 1500)
     return () => {
       current = false
       clearTimeout(timer)
@@ -536,9 +537,10 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
         </fieldset>
         {method === 'UPI' ? (
           <>
-            <FormField label="UPI ID" required htmlFor="portal-upi" hint="Example: name@okaxis or 98xxxxxx@ybl">
+            <FormField label="UPI ID" required htmlFor="portal-upi" hint="Example: name@okaxis or 98xxxxxx@ybl" error={upi.error || undefined}>
               <input
                 id="portal-upi"
+                aria-invalid={Boolean(upi.error)}
                 inputMode="email"
                 maxLength={100}
                 autoCapitalize="none"
@@ -558,7 +560,6 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
                 </>
               ) : null}
             </p>
-            {upi.error && <p className="portal-error" role="alert">{upi.error}</p>}
           </>
         ) : (
           <>
@@ -574,10 +575,10 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
               htmlFor="portal-acct2"
               error={accountNumberConfirm && !accountNumber.startsWith(accountNumberConfirm) ? 'The two account numbers do not match.' : undefined}
             >
-              <input id="portal-acct2" inputMode="numeric" maxLength={18} value={accountNumberConfirm} onChange={(e) => setAccountNumberConfirm(e.target.value.replace(/\D/g, ''))} onPaste={(e) => e.preventDefault()} />
+              <input id="portal-acct2" aria-invalid={Boolean(accountNumberConfirm) && !accountNumber.startsWith(accountNumberConfirm)} inputMode="numeric" maxLength={18} value={accountNumberConfirm} onChange={(e) => setAccountNumberConfirm(e.target.value.replace(/\D/g, ''))} onPaste={(e) => e.preventDefault()} />
             </FormField>
             <FormField label="IFSC code" required htmlFor="portal-ifsc" error={ifsc.length === 11 && !IFSC_PATTERN.test(ifsc) ? 'Check the IFSC code, like HDFC0001234.' : undefined}>
-              <input id="portal-ifsc" maxLength={11} autoCapitalize="characters" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+              <input id="portal-ifsc" aria-invalid={ifsc.length === 11 && !IFSC_PATTERN.test(ifsc)} maxLength={11} autoCapitalize="characters" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
             </FormField>
           </>
         )}

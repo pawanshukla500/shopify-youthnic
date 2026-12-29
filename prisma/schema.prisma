@@ -407,7 +407,7 @@ model Return {
   pickupActionAt         DateTime? // claim for re-raise/reschedule (idempotent double click)
   reverseShipmentHistory Json? // [{ waybill, carrier, status: 'Cancelled (Re-raised)', ... }]
   // Customer return portal (/r/:token): what the customer asked for on a
-  // pickup issue, and wrong phone-digit attempts (locks the portal at 5).
+  // pickup issue, and how many UPI name lookups the link has used.
   pickupCustomerResponse   Json? // { action, phone?, address?, pincode?, preferredDate?, note?, at }
   portalUpiLookups         Int       @default(0) @map("portalFailedAttempts") // UPI name lookups from the portal
   refundDetailsRequestedAt DateTime? // COD "share your bank/UPI" link sent once

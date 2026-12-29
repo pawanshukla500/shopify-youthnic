@@ -212,6 +212,8 @@ export function isSafeRewrite(candidate: string, template: string): boolean {
   );
   if (added?.some((word) => !source.includes(word.toLowerCase()))) return false;
   if (template.includes('?') && !text.includes('?')) return false;
+  // Limits such as "within 7 days" must survive the rewrite.
+  if (template.match(/\d+/g)?.some((n) => !new RegExp(`\\b${n}[\\s-]*(?:days?|din)\\b`, 'i').test(text))) return false;
   // The offer must keep the customer's choice to return instead.
   if (source.includes('rather return') && !/return|send\s+(?:it\s+)?back|wapas/i.test(text)) return false;
   return ['photo', 'exchange', 'order number', 'free'].every((word) => !source.includes(word) || text.toLowerCase().includes(word));

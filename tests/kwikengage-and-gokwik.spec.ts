@@ -456,6 +456,266 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
       expect(ping.message).toContain('Sandbox / Simulated Mode');
     });
   });
+
+  describe('Return & Exchange Creation WhatsApp Templates', () => {
+    it('sends RETURN_CREATED_PREPAID with automatic refund copy and Track Return CTA', async () => {
+      clientPost.mockResolvedValueOnce({ data: { status: 'success', message_id_attr: 'msg_ret_pre_1' } });
+      const res = await kwikengageService.sendCriticalTrigger(
+        'RETURN_CREATED_PREPAID',
+        {
+          id: 1,
+          customerName: 'Naina Tomar',
+          customerPhone: '9426279142',
+          shopifyOrderName: '#26YOU6808',
+          totalAmount: 769,
+          paymentMethod: 'Pre-paid',
+        },
+        {
+          waybillNumber: 'VELR0691758492',
+          courierName: 'Velocity',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR0691758492',
+        }
+      );
+
+      expect(res.success).toBe(true);
+      expect(clientPost).toHaveBeenCalledWith(
+        '',
+        expect.objectContaining({
+          to: '919426279142',
+          type: 'template',
+          content: {
+            type: 'template',
+            template: {
+              template_id: 'youthnic_return_created_prepaid',
+              language: 'en',
+              components: [
+                {
+                  type: 'button',
+                  sub_type: 'url',
+                  index: 0,
+                  link_tracking: true,
+                  parameters: [{ type: 'text', text: 'VELR0691758492' }],
+                },
+                {
+                  type: 'body',
+                  parameters: [
+                    { type: 'text', text: 'Naina' },
+                    { type: 'text', text: '#26YOU6808' },
+                    { type: 'text', text: 'VELR0691758492' },
+                  ],
+                },
+              ],
+            },
+          },
+          meta_data: {
+            destination_urls: ['https://www.velocityshipping.in/track/VELR0691758492'],
+          },
+        }),
+        expect.any(Object)
+      );
+      expect(res.previewText).toContain('automatically to your original payment method');
+    });
+
+    it('sends RETURN_CREATED_COD with post-pickup refund form copy and Track Return CTA', async () => {
+      clientPost.mockResolvedValueOnce({ data: { status: 'success', message_id_attr: 'msg_ret_cod_1' } });
+      const res = await kwikengageService.sendCriticalTrigger(
+        'RETURN_CREATED_COD',
+        {
+          id: 2,
+          customerName: 'Smita Jagtap',
+          customerPhone: '9426279142',
+          shopifyOrderName: '#26YOU6844',
+          totalAmount: 814,
+          paymentMethod: 'COD',
+        },
+        {
+          waybillNumber: 'VELR1127372342',
+          courierName: 'Velocity',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR1127372342',
+        }
+      );
+
+      expect(res.success).toBe(true);
+      expect(clientPost).toHaveBeenCalledWith(
+        '',
+        expect.objectContaining({
+          content: {
+            type: 'template',
+            template: expect.objectContaining({
+              template_id: 'youthnic_return_created_cod',
+              components: [
+                {
+                  type: 'button',
+                  sub_type: 'url',
+                  index: 0,
+                  link_tracking: true,
+                  parameters: [{ type: 'text', text: 'VELR1127372342' }],
+                },
+                {
+                  type: 'body',
+                  parameters: [
+                    { type: 'text', text: 'Smita' },
+                    { type: 'text', text: '#26YOU6844' },
+                    { type: 'text', text: 'VELR1127372342' },
+                  ],
+                },
+              ],
+            }),
+          },
+          meta_data: {
+            destination_urls: ['https://www.velocityshipping.in/track/VELR1127372342'],
+          },
+        }),
+        expect.any(Object)
+      );
+      expect(res.previewText).toContain('secure refund form');
+    });
+
+    it('sends EXCHANGE_CREATED with SKU, exchange order details, dispatch-after-pickup copy, and 2 CTAs', async () => {
+      clientPost.mockResolvedValueOnce({ data: { status: 'success', message_id_attr: 'msg_ex_1' } });
+      const res = await kwikengageService.sendCriticalTrigger(
+        'EXCHANGE_CREATED',
+        {
+          id: 3,
+          customerName: 'Naina Tomar',
+          customerPhone: '9426279142',
+          shopifyOrderName: '#26YOU6924',
+          totalAmount: 1299,
+          paymentMethod: 'COD',
+        },
+        {
+          waybillNumber: 'VELR0691758492',
+          courierName: 'Velocity',
+          itemSku: 'BT218-Cat-Light Blue_M',
+          exchangeDetails: '#26YOU6924-EX-FWD · Size L',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR0691758492',
+          exchangeTrackUrl: 'https://shopify.youthnic.shop/r/o.3.abc123def456',
+        }
+      );
+
+      expect(res.success).toBe(true);
+      expect(clientPost).toHaveBeenCalledWith(
+        '',
+        expect.objectContaining({
+          content: {
+            type: 'template',
+            template: {
+              template_id: 'youthnic_exchange_created',
+              language: 'en',
+              components: [
+                {
+                  type: 'button',
+                  sub_type: 'url',
+                  index: 0,
+                  link_tracking: true,
+                  parameters: [{ type: 'text', text: 'VELR0691758492' }],
+                },
+                {
+                  type: 'button',
+                  sub_type: 'url',
+                  index: 1,
+                  link_tracking: true,
+                  parameters: [{ type: 'text', text: 'o.3.abc123def456' }],
+                },
+                {
+                  type: 'body',
+                  parameters: [
+                    { type: 'text', text: 'Naina' },
+                    { type: 'text', text: '#26YOU6924' },
+                    { type: 'text', text: 'BT218-Cat-Light Blue_M' },
+                    { type: 'text', text: '#26YOU6924-EX-FWD · Size L' },
+                    { type: 'text', text: 'VELR0691758492' },
+                  ],
+                },
+              ],
+            },
+          },
+          meta_data: {
+            destination_urls: [
+              'https://www.velocityshipping.in/track/VELR0691758492',
+              'https://shopify.youthnic.shop/r/o.3.abc123def456',
+            ],
+          },
+        }),
+        expect.any(Object)
+      );
+      expect(res.previewText).toContain('dispatched after the pickup');
+    });
+
+    it('routes notifyReturnInitiated to prepaid, COD, and exchange WhatsApp triggers with tracking URLs', async () => {
+      const sendTriggerSpy = vi.spyOn(kwikengageService, 'sendCriticalTrigger').mockResolvedValue({
+        success: true,
+        provider: 'KWIKENGAGE_WHATSAPP',
+        recipient: '919426279142',
+      });
+      const notificationEngine = (await import('../src/modules/notifications/notification.service')).default;
+      const sendEmailSpy = vi.spyOn(notificationEngine as any, 'sendLifecycleEmail').mockResolvedValue(undefined);
+      const resolveItemsSpy = vi.spyOn(notificationEngine as any, 'resolveReturnEmailItems').mockResolvedValue([]);
+
+      const baseOrder: any = {
+        id: 50,
+        customerName: 'Naina Tomar',
+        customerPhone: '9426279142',
+        shopifyOrderName: '#26YOU6924',
+        totalAmount: 1299,
+        items: [{ sku: 'SKU-ORIG-M' }],
+      };
+
+      await notificationEngine.notifyReturnInitiated(
+        { ...baseOrder, paymentMethod: 'Pre-paid' },
+        { id: 10, isExchange: false, carrier: 'Velocity', returnWaybillNumber: 'VELR111', returnReason: 'Size issue' } as any
+      );
+      expect(sendTriggerSpy).toHaveBeenLastCalledWith(
+        'RETURN_CREATED_PREPAID',
+        expect.anything(),
+        expect.objectContaining({
+          waybillNumber: 'VELR111',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR111',
+        })
+      );
+
+      await notificationEngine.notifyReturnInitiated(
+        { ...baseOrder, paymentMethod: 'COD' },
+        { id: 11, isExchange: false, carrier: 'Velocity', returnWaybillNumber: 'VELR222', returnReason: 'Quality' } as any
+      );
+      expect(sendTriggerSpy).toHaveBeenLastCalledWith(
+        'RETURN_CREATED_COD',
+        expect.anything(),
+        expect.objectContaining({
+          waybillNumber: 'VELR222',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR222',
+        })
+      );
+
+      await notificationEngine.notifyReturnInitiated(
+        { ...baseOrder, paymentMethod: 'COD' },
+        {
+          id: 12,
+          isExchange: true,
+          carrier: 'Velocity',
+          returnWaybillNumber: 'VELR333',
+          returnReason: 'Size exchange',
+          exchangeSku: 'SKU-NEW-L',
+          exchangeTitle: 'Size L',
+        } as any,
+        { exchangeOrderName: '#26YOU6924-EX-FWD', exchangeForwardAwb: 'VELF999' }
+      );
+      expect(sendTriggerSpy).toHaveBeenLastCalledWith(
+        'EXCHANGE_CREATED',
+        expect.anything(),
+        expect.objectContaining({
+          itemSku: 'SKU-NEW-L',
+          exchangeDetails: '#26YOU6924-EX-FWD · Size L',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/VELR333',
+          exchangeTrackUrl: 'https://www.velocityshipping.in/track/VELF999',
+        })
+      );
+
+      sendTriggerSpy.mockRestore();
+      sendEmailSpy.mockRestore();
+      resolveItemsSpy.mockRestore();
+    });
+  });
 });
 
 describe('GoKwik Payment & Integrated Refund API', () => {

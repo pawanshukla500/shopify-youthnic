@@ -424,7 +424,11 @@ class ReturnService {
     }
 
     // Notify customer
-    await notificationEngine.notifyReturnInitiated(order, returnRecord);
+    await notificationEngine.notifyReturnInitiated(order, returnRecord, {
+      exchangeOrderName: exchangeOrder?.shopifyOrderName || exchangeOrderName,
+      exchangeForwardAwb,
+      exchangeOrderId: exchangeOrder?.id || null,
+    });
 
     // Record Sync Log
     await prisma.syncLog.create({

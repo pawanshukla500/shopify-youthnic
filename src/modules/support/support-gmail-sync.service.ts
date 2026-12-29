@@ -439,15 +439,22 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const codPortalLink = codPendingReturn ? (orderPortalLink(fullOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
   const relatedSummary = summarizeRelatedOrders(relatedOrders);
 
-  // The return conversation may only rely on an order this sender owns and clearly means.
-  const ownsOrder =
-    String(fullOrder?.customerEmail || '').trim().toLowerCase() === input.fromEmail.trim().toLowerCase();
-  const meansThisOrder = Boolean(
-    pinnedOrderId ||
-      input.orderNumber ||
-      extractCandidateOrderNumbers(`${input.subject}\n${cleanLatest}`).length ||
-      fullOrder?.status === 'DELIVERED'
+  // The return conversation may only rely on an order this sender owns and clearly means:
+  // the one they named, the one already agreed on this ticket, or their only delivered order.
+  const sender = input.fromEmail.trim().toLowerCase();
+  const isSenders = (o: any) => String(o?.customerEmail || '').trim().toLowerCase() === sender;
+  const ownsOrder = isSenders(fullOrder);
+  const named = extractCandidateOrderNumbers(
+    `${input.orderNumber ? `#${input.orderNumber.replace(/^#/, '')}` : ''}\n${input.subject}\n${cleanLatest}`
   );
+  const fullName = String(fullOrder?.shopifyOrderName || '').replace(/^#/, '').toUpperCase();
+  const namesThisOrder = Boolean(fullName) && (named.includes(fullName) || named.includes(fullName.replace(/^26YOU/, '')));
+  const meansThisOrder = named.length
+    ? namesThisOrder
+    : Boolean(
+        (pinnedOrderId && prevAi.orderMeant) ||
+          (fullOrder?.status === 'DELIVERED' && relatedOrders.filter(isSenders).length <= 1)
+      );
   const assistantOrder = fullOrder && ownsOrder && meansThisOrder ? fullOrder : null;
   const plan = exchangeAlert?.isCritical
     ? null
@@ -541,6 +548,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
           references: `${input.references || ''} ${input.rfcMessageId}`.trim().split(/\s+/).slice(-20).join(' '),
         }
       : {}),
+    orderMeant: meansThisOrder,
     // What the AI would say to this message; sending it is decided by the Gmail sync.
     assistant: plan ? { stage: plan.stage, needsHuman: plan.needsHuman, body: plan.body } : null,
     ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
@@ -574,8 +582,13 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     emailRecord = await prisma.inboundEmail.update({
       where: { id: existingTicket.id },
       data: {
-        ...(resolvedOrderId && !existingTicket.orderId
-          ? { orderId: resolvedOrderId, shopifyOrderId: String(resolvedOrderId), shopifyOrderName: resolvedOrderName }
+        // Link the order, or correct an earlier guess once the customer names it.
+        ...(resolvedOrderId && (!existingTicket.orderId || (namesThisOrder && ownsOrder && prevAi.orderMeant === false))
+          ? {
+              orderId: resolvedOrderId,
+              shopifyOrderId: String(resolvedOrderId),
+              shopifyOrderName: (namesThisOrder && fullOrder?.shopifyOrderName) || resolvedOrderName,
+            }
           : {}),
         bodyText: input.bodyText,
         category: finalCategory,

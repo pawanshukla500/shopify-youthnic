@@ -661,6 +661,20 @@ describe('SupportGmailSyncService', () => {
       expect(createdTickets[0].suggestedReply).toBeTruthy();
     });
 
+    it('does not guess which order when the sender has several', async () => {
+      const older = { ...order, id: 7001, shopifyOrderName: '#26YOU7001' };
+      prismaMock.order.findMany.mockImplementation(async ({ where }: any) => (where?.customerEmail ? [order, older] : []));
+      await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return my kurti, it is too tight' });
+      expect(sent[0].mime).toContain('within 7 days of delivery');
+      expect(sent[0].mime).toContain('send your order number');
+      expect(createdTickets[0].aiAnalysis.orderMeant).toBe(false);
+
+      await receive({ id: 'm2', threadId: 't1', from: priya, body: 'Yes, size L. Order #26YOU7009' });
+      expect(sent[1].mime).toContain('passed your exchange request');
+      expect(sent[1].mime).not.toContain('send your order number');
+      expect(createdTickets[0].aiAnalysis.orderMeant).toBe(true);
+    });
+
     it('stays quiet once a person has answered from Gmail itself', async () => {
       await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return order #26YOU7009' });
       gmailThreads.t1.push({ id: 'typed_in_gmail', labelIds: ['SENT'] });

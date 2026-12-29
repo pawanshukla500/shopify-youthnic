@@ -1,4 +1,4 @@
-import { useState, useEffect, type FormEvent } from 'react'
+import { useState, useEffect, useRef, type FormEvent } from 'react'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -339,15 +339,21 @@ export function SupportDesk() {
       ? tickets[0]
       : tickets.find((t) => t.id === selectedTicketId))
 
+  const autoDraft = useRef({ id: 0, text: '' })
   useEffect(() => {
     if (!activeTicket) return
     if (selectedTicketId !== activeTicket.id) {
       setSelectedTicketId(activeTicket.id)
     }
-    setReplySubject(`Re: ${activeTicket.subject.replace(/^(?:\s*re\s*:\s*)+/i, '')}`)
-    // Only an open ticket still has a draft to send; never offer an already-sent message again.
-    setReplyText(activeTicket.status === 'OPEN' ? activeTicket.suggestedReply || '' : '')
-  }, [activeTicket?.id])
+    const { id, text } = autoDraft.current
+    // Only a ticket still being worked on has a draft; never offer an already-sent message again.
+    const working = activeTicket.status === 'OPEN' || activeTicket.status === 'IN_REVIEW'
+    const draft = working ? activeTicket.suggestedReply || '' : ''
+    if (id !== activeTicket.id) setReplySubject(`Re: ${activeTicket.subject.replace(/^(?:\s*re\s*:\s*)+/i, '')}`)
+    // A refresh of the same ticket may replace an untouched draft, never what the operator typed.
+    setReplyText((current) => (id !== activeTicket.id || current === text ? draft : current))
+    autoDraft.current = { id: activeTicket.id, text: draft }
+  }, [activeTicket?.id, activeTicket?.status, activeTicket?.suggestedReply])
 
   const replyMutation = useMutation({
     mutationFn: (variables: {
@@ -365,7 +371,8 @@ export function SupportDesk() {
         resolved: variables.resolved,
         learnPattern: variables.learnPattern,
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
+      setReplyText((current) => (current === variables.replyText ? '' : current))
       toast.toast('success', `Reply sent in Gmail thread from Youthnic <${data.gmailResult?.fromEmail || senderEmail}> to ${data.ticket.fromEmail}.`)
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })

@@ -60,6 +60,10 @@ const REFUND_STATUS_RE =
   /\b(?:rrn|arn|utr)\b|\brefund\b[^.!?\n]{0,30}\b(?:status|when|pending|not\s+(?:yet\s+)?(?:received|credited))\b|\b(?:when|where)\b[^.!?\n]{0,30}\brefund\b/i;
 const DECLINE_RE =
   /\b(?:no|nahi+|nhi|don'?t|do\s+not|not)\b[^.!?\n]{0,25}\b(?:exchange|chahiye|want|need|interested)\b|\b(?:refund|money\s*back|paise\s+wapas)\b|\b(?:only|just|rather|prefer(?:\s+to)?)\s+(?:a\s+)?return\b|^\s*(?:no|nope|nahi+|nhi)\b/i;
+// A question or a hesitation is only a yes when it also starts with one or names a size or colour.
+const UNSURE_RE = /\?|\b(?:not\s+sure|maybe|let\s+me\s+think)\b/i;
+const PICK_RE =
+  /^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|haan)\b|\b(?:medium|large|small|xs|xl|xxl|xxxl|size\s*[:-]?\s*(?:s|m|l|\d{2})|[sml]\s+size|red|blue|green|black|white|pink|yellow|maroon|navy|beige|purple|orange|gr[ae]y|brown|peach|mustard|teal|wine)\b/i;
 const ACCEPT_RE =
   /\b(?:yes|yeah|yep|sure|ok(?:ay)?|haan|ha\s+ji|go\s+ahead|exchange|kar\s*d[oa]|medium|large|small|xs|xl|xxl|xxxl|size\s*[:-]?\s*(?:s|m|l|\d{2})|[sml]\s+size|red|blue|green|black|white|pink|yellow|maroon|navy|beige|purple|orange|gr[ae]y|brown|peach|mustard|teal|wine)\b|^\s*(?:s|m|l|\d{2})\b/i;
 
@@ -134,7 +138,7 @@ export function planReturnReply(input: ReturnPlanInput & { reason: ReturnReason 
         body: `That's completely fine. I've passed your return request to our team, and they'll write back here about the pickup.${askOrder}`,
       };
     }
-    if (!ACCEPT_RE.test(text)) return null;
+    if (!ACCEPT_RE.test(text) || (UNSURE_RE.test(text) && !PICK_RE.test(text))) return null;
     return {
       stage: 'CONFIRMED_EXCHANGE',
       category: 'EXCHANGE_REQUEST',
@@ -203,11 +207,13 @@ export function isSafeRewrite(candidate: string, template: string): boolean {
   if (text.length < 30 || text.length > 900) return false;
   if (/https?:|www\.|@|^(?:hi|hello|dear|namaste)\b|regards|youthnic support/i.test(text)) return false;
   const added = text.match(
-    /\d+|refund|money\s*back|discount|coupon|cashback|compensat|store\s+credit|₹|\brs\b|rupee|guarantee|approved|free|muft/gi
+    /\d+|refund|money\s*back|discount|coupon|cashback|compensat|store\s+credit|₹|\brs\b|rupee|guarantee|approved|free|muft|\b(?:today|tonight|tomorrow|kal|aaj|hours?|days?|weeks?|pick[\s-]?up|courier|dispatch\w*|ship(?:s|ped|ping)?|deliver\w*)\b/gi
   );
   if (added?.some((word) => !source.includes(word.toLowerCase()))) return false;
   if (template.includes('?') && !text.includes('?')) return false;
-  return ['photo', 'exchange', 'order number'].every((word) => !source.includes(word) || text.toLowerCase().includes(word));
+  // The offer must keep the customer's choice to return instead.
+  if (source.includes('rather return') && !/return|send\s+(?:it\s+)?back|wapas/i.test(text)) return false;
+  return ['photo', 'exchange', 'order number', 'free'].every((word) => !source.includes(word) || text.toLowerCase().includes(word));
 }
 
 async function phraseNaturally(template: string, customerText: string): Promise<string> {

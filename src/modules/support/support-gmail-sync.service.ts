@@ -1,12 +1,12 @@
 /**
- * Read-Only Support Gmail Sync Service
+ * Two-Way Support Gmail Sync & Threaded Send Service
  *
  * Polls the connected support Gmail inbox (default `contact@youthnic.com`)
  * using the existing Google OAuth client (`GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`)
- * and `gmail.readonly` scope only. Credentials can be connected/disconnected live
- * from the Support Desk UI (stored encrypted in `prisma.setting`) or provided via
- * `SUPPORT_GMAIL_REFRESH_TOKEN`. Outbound replies continue sending via Resend
- * from `Youthnic <contact@youthnic.com>`.
+ * with `gmail.readonly` + `gmail.send` scopes. Credentials can be connected/disconnected
+ * live from the Support Desk UI (stored encrypted in `prisma.setting`) or provided via
+ * `SUPPORT_GMAIL_REFRESH_TOKEN`. All Support Desk replies, auto-replies, and portal/tracking
+ * links send directly inside the customer's Gmail thread — never via Resend.
  */
 
 import crypto from 'crypto';
@@ -18,7 +18,6 @@ import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseLearningStore, { computeExpiryIso, sanitizeFirebaseKey } from '../ai/firebase-learning-store.service';
 import { mapCategoryToTicketType } from '../ai/support-agent-pipeline';
 import firebaseService from '../firebase/firebase.service';
-import resendService from '../email/resend.service';
 import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
   buildThreadMessages,
@@ -31,6 +30,7 @@ import {
   extractCandidateOrderNumbers,
   findCodReturnNeedingDetails,
   getAutomationConfig,
+  isRefundQueryText,
   shouldAutoReplyTicket,
   splitEmailQuotes,
   summarizeRelatedOrders,
@@ -41,12 +41,14 @@ import {
 export const SUPPORT_GMAIL_WATERMARK_KEY = 'support_gmail_watermark_epoch';
 export const SUPPORT_GMAIL_TOKEN_KEY = 'support_gmail_refresh_token';
 export const SUPPORT_GMAIL_EMAIL_KEY = 'support_gmail_user_email';
+export const SUPPORT_GMAIL_SCOPES_KEY = 'support_gmail_granted_scopes';
 export const SUPPORT_GMAIL_SUMMARY_KEY = 'support_gmail_last_sync_summary';
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const AUTO_REPLY_DEDUP_PREFIX = 'support_auto_replied_order_';
 const OAUTH_STATE_PREFIX = 'support_gmail_oauth_state_';
 const PROCESSED_PREFIX = 'support_gmail_processed_';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const GMAIL_SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email';
+const GMAIL_SCOPES = `https://www.googleapis.com/auth/gmail.readonly ${GMAIL_SEND_SCOPE} https://www.googleapis.com/auth/userinfo.email`;
 const MAX_PAGES = 10;
 
 export interface IngestSupportEmailInput {
@@ -93,10 +95,141 @@ export interface SupportGmailStatus {
   enabled: boolean;
   oauthConfigured: boolean;
   connectedEmail: string | null;
+  canSend: boolean;
+  scopes: string[];
   source: 'db' | 'env' | 'none';
   lastWatermarkEpoch: number | null;
   lastSyncSummary?: SupportGmailSyncSummary | null;
   redirectUri: string;
+}
+
+export interface SendGmailThreadEmailInput {
+  to: string;
+  subject: string;
+  text: string;
+  threadId?: string | null;
+  inReplyTo?: string | null;
+  references?: string | null;
+  fromName?: string;
+  replyTo?: string;
+}
+
+export interface SendGmailThreadEmailResult {
+  success: true;
+  gmailMessageId: string;
+  gmailThreadId: string | null;
+  fromEmail: string;
+  mode: 'GMAIL';
+}
+
+export class SupportGmailSendError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: 'NOT_CONNECTED' | 'MISSING_SEND_SCOPE' | 'GMAIL_SEND_FAILED'
+  ) {
+    super(message);
+    this.name = 'SupportGmailSendError';
+  }
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function encodeMimeHeader(value: string): string {
+  const clean = sanitizeHeaderValue(value);
+  if (!clean || /^[\x20-\x7E]+$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+}
+
+function escapeHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function linkifyPlainTextToHtml(text: string): string {
+  const parts = String(text || '').split(/(https?:\/\/[^\s<>"']+)/gi);
+  const rendered = parts
+    .map((part) => {
+      if (!/^https?:\/\//i.test(part)) return escapeHtml(part);
+      const trailingMatch = part.match(/[.,;:!?)\]}]+$/);
+      const trailing = trailingMatch ? trailingMatch[0] : '';
+      const rawUrl = trailing ? part.slice(0, -trailing.length) : part;
+      const safeUrl = escapeHtml(rawUrl);
+      return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;word-break:break-all;">${safeUrl}</a>${escapeHtml(trailing)}`;
+    })
+    .join('');
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1f2937;white-space:pre-wrap;">${rendered}</div>`;
+}
+
+/** Build an RFC 2822 multipart/alternative MIME message for Gmail `messages/send`. */
+export function buildRawGmailMime(input: {
+  fromName?: string;
+  fromEmail: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  text: string;
+  inReplyTo?: string | null;
+  references?: string | null;
+}): string {
+  const boundary = `yn_${crypto.randomBytes(12).toString('hex')}`;
+  const fromAddr = sanitizeHeaderValue(input.fromEmail);
+  const fromHeader = input.fromName
+    ? `${encodeMimeHeader(input.fromName)} <${fromAddr}>`
+    : fromAddr;
+  const toHeader = sanitizeHeaderValue(input.to);
+  const replyToHeader = sanitizeHeaderValue(input.replyTo || fromAddr);
+  const headers = [
+    `From: ${fromHeader}`,
+    `To: ${toHeader}`,
+    ...(replyToHeader ? [`Reply-To: ${replyToHeader}`] : []),
+    `Subject: ${encodeMimeHeader(input.subject)}`,
+    'MIME-Version: 1.0',
+    ...(input.inReplyTo ? [`In-Reply-To: ${sanitizeHeaderValue(input.inReplyTo)}`] : []),
+    ...(input.references ? [`References: ${sanitizeHeaderValue(input.references)}`] : []),
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+  const plainText = String(input.text || '');
+  const htmlBody = linkifyPlainTextToHtml(plainText);
+  return [
+    ...headers,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    plainText,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    htmlBody,
+    '',
+    `--${boundary}--`,
+  ].join('\r\n');
+}
+
+function parseScopes(raw: unknown): string[] {
+  return String(raw || '')
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function isMissingSendScopeError(err: any): boolean {
+  const status = err?.response?.status;
+  const payload = JSON.stringify(err?.response?.data || err?.message || '');
+  return (
+    status === 403 &&
+    /ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficientPermissions|insufficient authentication scopes/i.test(payload)
+  );
 }
 
 function getEncryptionKey(): Buffer {
@@ -256,10 +389,17 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const codPortalLink = codPendingReturn ? (orderPortalLink(fullOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
   const relatedSummary = summarizeRelatedOrders(relatedOrders);
 
+  const refundIntentDetected = isRefundQueryText(cleanLatest);
+  const effectiveCategory = exchangeAlert?.isCritical
+    ? 'EXCHANGE_REQUEST'
+    : refundIntentDetected && (codPendingReturn || analysis.category === 'RETURN_REQUEST' || analysis.category === 'GENERAL_INQUIRY')
+      ? 'REFUND_STATUS'
+      : analysis.category;
+
   const groundedDraft = fullOrder || exchangeAlert?.isCritical
     ? buildOrderGroundedReply({
         customerName: fromName,
-        category: analysis.category,
+        category: effectiveCategory,
         order: fullOrder,
         exchangeAlert,
         codPortalLink,
@@ -269,14 +409,20 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     : analysis.suggestedReply;
 
   const finalUrgency = exchangeAlert?.isCritical ? 'URGENT' : analysis.urgency;
-  const finalFlagReason = exchangeAlert?.isCritical ? exchangeAlert.reason : analysis.flagReason;
+  const finalFlagReason = exchangeAlert?.isCritical
+    ? exchangeAlert.reason
+    : codPendingReturn && refundIntentDetected
+      ? `COD refund payout pending for ${fullOrder?.shopifyOrderName || resolvedOrderName || 'order'} — share UPI/bank form`
+      : analysis.flagReason;
   const pipeline = analysis.pipeline;
-  const finalCategory = exchangeAlert?.isCritical ? 'EXCHANGE_REQUEST' : analysis.category;
+  const finalCategory = effectiveCategory;
   const issueSummary = exchangeAlert?.isCritical
     ? exchangeAlert.reason
-    : pipeline?.issueSummary || finalFlagReason;
-  const ticketType = pipeline?.ticketType || mapCategoryToTicketType(finalCategory);
-  const tags = pipeline?.tags || [ticketType];
+    : codPendingReturn && refundIntentDetected
+      ? `COD refund payout pending for ${fullOrder?.shopifyOrderName || resolvedOrderName || 'order'} — send UPI/bank form link so refund issues after QC.`
+      : pipeline?.issueSummary || finalFlagReason;
+  const ticketType = mapCategoryToTicketType(finalCategory);
+  const tags = [...new Set([...(pipeline?.tags || []), ticketType, ...(codPendingReturn ? ['COD Refund'] : [])])];
   const nowIso = new Date().toISOString();
   const memoryExpiresAt = computeExpiryIso();
 
@@ -508,6 +654,8 @@ export class SupportGmailSyncService {
     const creds = await this.getCredentials();
     const watermarkRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
     const summaryRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_SUMMARY_KEY } });
+    const scopeRow = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_SCOPES_KEY } });
+    const scopes = parseScopes(scopeRow?.value);
     const parsedEpoch = watermarkRow?.value ? Number(watermarkRow.value) : NaN;
     let lastSyncSummary: SupportGmailSyncSummary | null = null;
     if (summaryRow?.value) {
@@ -522,6 +670,8 @@ export class SupportGmailSyncService {
       enabled: config.supportGmail.enabled,
       oauthConfigured: this.hasOAuthClient(),
       connectedEmail: creds.refreshToken ? creds.userEmail : null,
+      canSend: Boolean(creds.refreshToken && scopes.includes(GMAIL_SEND_SCOPE)),
+      scopes,
       source: creds.source,
       lastWatermarkEpoch: Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? parsedEpoch : null,
       lastSyncSummary,
@@ -610,6 +760,7 @@ export class SupportGmailSyncService {
       throw new Error('Could not verify connected Gmail address.');
     }
 
+    const grantedScopeStr = String(tokenRes.data?.scope || '').trim();
     const encrypted = encryptToken(refreshToken);
     await prisma.setting.upsert({
       where: { key: SUPPORT_GMAIL_TOKEN_KEY },
@@ -620,6 +771,11 @@ export class SupportGmailSyncService {
       where: { key: SUPPORT_GMAIL_EMAIL_KEY },
       create: { key: SUPPORT_GMAIL_EMAIL_KEY, value: userEmail },
       update: { value: userEmail },
+    });
+    await prisma.setting.upsert({
+      where: { key: SUPPORT_GMAIL_SCOPES_KEY },
+      create: { key: SUPPORT_GMAIL_SCOPES_KEY, value: grantedScopeStr },
+      update: { value: grantedScopeStr },
     });
 
     const existingWatermark = await prisma.setting.findUnique({ where: { key: SUPPORT_GMAIL_WATERMARK_KEY } });
@@ -658,6 +814,7 @@ export class SupportGmailSyncService {
       }
       await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_TOKEN_KEY } }).catch(() => {});
       await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_EMAIL_KEY } }).catch(() => {});
+      await prisma.setting.delete({ where: { key: SUPPORT_GMAIL_SCOPES_KEY } }).catch(() => {});
     }
 
     this.cachedToken = null;
@@ -698,12 +855,84 @@ export class SupportGmailSyncService {
     );
     const token = res.data?.access_token;
     if (!token) throw new Error('Google OAuth token endpoint returned no access_token');
+    const refreshedScopeStr = String(res.data?.scope || '').trim();
+    if (refreshedScopeStr) {
+      await prisma.setting.upsert({
+        where: { key: SUPPORT_GMAIL_SCOPES_KEY },
+        create: { key: SUPPORT_GMAIL_SCOPES_KEY, value: refreshedScopeStr },
+        update: { value: refreshedScopeStr },
+      }).catch(() => {});
+    }
     this.cachedToken = {
       value: token,
       expiresAt: Date.now() + (Number(res.data?.expires_in) || 3600) * 1000,
       sourceKey,
     };
     return token;
+  }
+
+  /** Send a reply or link directly inside the connected Gmail mailbox/thread (never Resend). */
+  async sendThreadEmail(input: SendGmailThreadEmailInput): Promise<SendGmailThreadEmailResult> {
+    const creds = await this.getCredentials();
+    if (!creds.refreshToken) {
+      throw new SupportGmailSendError(
+        'Support Gmail is not connected. Open the Gmail tab and click Connect Gmail to reply in the thread.',
+        503,
+        'NOT_CONNECTED'
+      );
+    }
+
+    const to = sanitizeHeaderValue(input.to);
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      throw new SupportGmailSendError('A valid recipient email address is required.', 400, 'GMAIL_SEND_FAILED');
+    }
+
+    const accessToken = await this.getAccessToken();
+    const rawMime = buildRawGmailMime({
+      fromName: input.fromName || 'Youthnic',
+      fromEmail: creds.userEmail,
+      to,
+      replyTo: input.replyTo || creds.userEmail,
+      subject: input.subject || 'Youthnic Support Update',
+      text: input.text,
+      inReplyTo: input.inReplyTo,
+      references: input.references || input.inReplyTo,
+    });
+    const payload: Record<string, string> = {
+      raw: Buffer.from(rawMime, 'utf8').toString('base64url'),
+    };
+    if (input.threadId) payload.threadId = String(input.threadId).trim();
+
+    try {
+      const res = await axios.post(
+        'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+        payload,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: 20000,
+        }
+      );
+      return {
+        success: true,
+        gmailMessageId: String(res.data?.id || ''),
+        gmailThreadId: res.data?.threadId ? String(res.data.threadId) : input.threadId || null,
+        fromEmail: creds.userEmail,
+        mode: 'GMAIL',
+      };
+    } catch (err: any) {
+      if (isMissingSendScopeError(err)) {
+        throw new SupportGmailSendError(
+          'Gmail send permission (gmail.send) is not granted on this connection yet. Open the Gmail tab and click Reconnect Gmail to send replies and links inside the thread.',
+          403,
+          'MISSING_SEND_SCOPE'
+        );
+      }
+      const apiErr = err?.response?.data?.error?.message || err?.message || 'Gmail API send failed';
+      throw new SupportGmailSendError(`Gmail send failed: ${apiErr}`, 502, 'GMAIL_SEND_FAILED');
+    }
   }
 
   private async findMatchingOrder(
@@ -1011,21 +1240,16 @@ export class SupportGmailSyncService {
             const lastTs = prevAuto?.value ? Number(prevAuto.value) : 0;
             if (!lastTs || Date.now() - lastTs > 24 * 60 * 60 * 1000) {
               try {
-                const sendRes = await resendService.sendEmail({
+                const replySubject = /^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`;
+                const sendRes = await this.sendThreadEmail({
                   to: ticket.fromEmail,
-                  templateType: 'SUPPORT_REPLY',
-                  orderId: ticketOrder.id,
-                  subject: `Re: ${ticket.subject}`,
+                  subject: replySubject,
+                  text: ticket.suggestedReply,
+                  threadId,
                   inReplyTo: rfcMessageId,
                   references: rfcMessageId,
-                  syncWhatsApp: false,
-                  data: {
-                    orderName: ticket.shopifyOrderName || ticketOrder.shopifyOrderName || '',
-                    customerName: ticket.fromName || 'Customer',
-                    customMessage: ticket.suggestedReply,
-                    waybillNumber: ticketOrder.shipment?.waybillNumber || undefined,
-                    courier: ticketOrder.shipment?.courier || undefined,
-                  },
+                  fromName: 'Youthnic',
+                  replyTo: creds.userEmail,
                 });
                 if (sendRes?.success) {
                   await prisma.setting.upsert({
@@ -1033,9 +1257,35 @@ export class SupportGmailSyncService {
                     create: { key: autoKey, value: String(Date.now()) },
                     update: { value: String(Date.now()) },
                   });
+                  const nowIso = new Date().toISOString();
+                  const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+                  const nextMessages: TicketThreadMessage[] = [
+                    ...buildThreadMessages(ticket),
+                    {
+                      id: sendRes.gmailMessageId || `auto-${ticket.id}-${Date.now()}`,
+                      direction: 'OUTBOUND',
+                      authorName: 'Youthnic Care (Auto)',
+                      authorEmail: sendRes.fromEmail,
+                      subject: replySubject,
+                      body: ticket.suggestedReply,
+                      createdAt: nowIso,
+                      gmailMessageId: sendRes.gmailMessageId || undefined,
+                      via: 'AUTO_REPLY',
+                    },
+                  ];
                   const updated = await prisma.inboundEmail.update({
                     where: { id: ticket.id },
-                    data: { status: 'REPLIED', replyText: ticket.suggestedReply, repliedAt: new Date(), resolvedBy: 'Auto-Reply' },
+                    data: {
+                      status: 'REPLIED',
+                      replyText: ticket.suggestedReply,
+                      repliedAt: new Date(nowIso),
+                      resolvedBy: 'Auto-Reply',
+                      aiAnalysis: {
+                        ...prevAi,
+                        ...(sendRes.gmailThreadId ? { gmailThreadId: sendRes.gmailThreadId } : {}),
+                        threadMessages: nextMessages as any,
+                      },
+                    },
                   });
                   try {
                     await firebaseService.syncInboundEmail({ ...updated, createdAt: ticket.createdAt });

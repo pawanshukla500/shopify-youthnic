@@ -161,7 +161,7 @@ export function previewMockPlugin(): Plugin {
       sla: { firstResponseTargetMinutes: 240, resolutionTargetMinutes: 1440, firstResponseDueAt: '2026-12-28T17:00:00Z', resolutionDueAt: '2026-12-29T12:00:00Z', firstResponseMet: false, firstResponseDurationMinutes: null, resolutionMet: false, resolutionDurationMinutes: null, firstResponseState: 'ON_TRACK', resolutionState: 'ON_TRACK' },
       threadMessages: [
         { id: 'm11-1', direction: 'INBOUND', authorName: 'Naina Tomar', authorEmail: 'nainatomar802@gmail.com', subject: 'Re: Refund status #26YOU6808', body: 'Mera refund abhi tak nhi aaya hai order no 26YOU6808.', createdAt: '2026-12-28T10:15:00Z', via: 'GMAIL' },
-        { id: 'm11-2', direction: 'OUTBOUND', authorName: 'Youthnic Care', authorEmail: 'contact@youthnic.com', subject: 'Re: Refund status #26YOU6808', body: 'Hi Naina, your return is currently in transit. To help us initiate your refund quickly, please submit your UPI ID or bank details via the secure link.', createdAt: '2026-12-28T10:42:00Z', via: 'RESEND' },
+        { id: 'm11-2', direction: 'OUTBOUND', authorName: 'Youthnic Care', authorEmail: 'contact@youthnic.com', subject: 'Re: Refund status #26YOU6808', body: 'Hi Naina, your return is currently in transit. To help us initiate your refund quickly, please submit your UPI ID or bank details via the secure link.', createdAt: '2026-12-28T10:42:00Z', via: 'GMAIL' },
         { id: 'm11-3', direction: 'INBOUND', authorName: 'Naina Tomar', authorEmail: 'nainatomar802@gmail.com', subject: 'Re: Refund status #26YOU6808', body: 'I have already sent it.', quoted: 'On Mon, 28 Dec 2026, Youthnic Care wrote:\n> Please submit your UPI ID or bank details.', createdAt: '2026-12-28T11:26:00Z', via: 'GMAIL' },
       ],
       comments: [],
@@ -373,16 +373,35 @@ export function previewMockPlugin(): Plugin {
         if (replyMatch && method === 'POST') {
           return readBody((b) => {
             const t = tickets.find((x) => x.id === Number(replyMatch[1]))
+            const nowIso = new Date().toISOString()
+            const msgId = `gm-${Date.now()}`
             if (t) {
               t.status = b.resolved ? 'RESOLVED' : 'REPLIED'
               t.replyText = b.replyText
-              t.repliedAt = new Date().toISOString()
+              t.repliedAt = nowIso
               t.resolvedBy = 'Pawan Shukla'
               t.needsHuman = false
               t.needsHumanReason = null
+              t.threadMessages = [
+                ...(t.threadMessages || []),
+                { id: msgId, direction: 'OUTBOUND', authorName: 'Pawan Shukla', authorEmail: 'contact@youthnic.com', subject: b.customSubject || `Re: ${t.subject}`, body: String(b.replyText || ''), createdAt: nowIso, gmailMessageId: msgId, via: 'GMAIL' },
+              ]
             }
-            return sendJson({ success: true, ticket: t || tickets[0] })
+            return sendJson({ success: true, ticket: t || tickets[0], gmailResult: { success: true, fromEmail: 'contact@youthnic.com', gmailMessageId: msgId, mode: 'GMAIL' } })
           })
+        }
+        const codMatch = path.match(/^\/api\/support\/emails\/(\d+)\/send-cod-refund-link$/)
+        if (codMatch && method === 'POST') {
+          const t = tickets.find((x) => x.id === Number(codMatch[1])) || tickets[0]
+          const nowIso = new Date().toISOString()
+          const link = t.codPortalLink || 'https://shopify.youthnic.shop/r/o.6808.preview'
+          const body = `Hi ${t.fromName || 'Customer'}, please share your UPI ID or bank account once using this permanent secure link:\n\n${link}`
+          t.status = 'REPLIED'
+          t.threadMessages = [
+            ...(t.threadMessages || []),
+            { id: `cod-${Date.now()}`, direction: 'OUTBOUND', authorName: 'Pawan Shukla', authorEmail: 'contact@youthnic.com', subject: `Re: ${t.subject}`, body, createdAt: nowIso, gmailMessageId: `gm-cod-${Date.now()}`, via: 'GMAIL' },
+          ]
+          return sendJson({ success: true, returnId: t.order?.returns?.[0]?.id || 1, sent: true, link, gmailResult: { success: true, fromEmail: 'contact@youthnic.com', mode: 'GMAIL' } })
         }
         const commentMatch = path.match(/^\/api\/support\/emails\/(\d+)\/comment$/)
         if (commentMatch && method === 'POST') {
@@ -465,7 +484,7 @@ export function previewMockPlugin(): Plugin {
           })
         }
         if (path === '/api/support/diagnostics') return sendJson({ delhivery: { status: 'ok', latencyMs: 48 }, kwikengage: { status: 'ok' }, resend: { status: 'ok' }, metaLlm: { status: 'ok' } })
-        if (path === '/api/support/gmail/status') return sendJson({ configured: true, connectedEmail: 'contact@youthnic.com' })
+        if (path === '/api/support/gmail/status') return sendJson({ configured: true, connectedEmail: 'contact@youthnic.com', canSend: true, scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/userinfo.email'] })
         if (path === '/api/support/automation') return sendJson({ success: true, config: { shopifyOnlyFilter: true, skipNewsletters: true, autoReplyOrderStatus: false, autoReplyTransitDelay: false, autoReplyRefundStatus: false, autoFlagUrgentDamage: true, minConfidence: 0.9 } })
 
         if (path === '/api/accounts/overview') {

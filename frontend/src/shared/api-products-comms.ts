@@ -350,11 +350,13 @@ export async function retriageOpenSupportEmails(): Promise<{
 
 export async function sendCodRefundFormLink(
   ticketId: number | string,
-  returnId?: number
+  returnId?: number,
+  closeTicket = true
 ): Promise<{
   success: boolean
   returnId: number
   sent: boolean
+  closed?: boolean
   alreadyShared?: boolean
   masked?: string | null
   link: string | null
@@ -362,7 +364,7 @@ export async function sendCodRefundFormLink(
 }> {
   const response = await api.post(
     `/api/support/emails/${ticketId}/send-cod-refund-link`,
-    returnId ? { returnId } : undefined
+    { ...(returnId ? { returnId } : {}), closeTicket }
   )
   return response.data
 }
@@ -497,7 +499,8 @@ export async function replySupportEmail(
 ): Promise<{
   success: boolean
   ticket: import('./types').InboundEmail
-  resendResult: any
+  gmailResult?: any
+  resendResult?: any
   learnedPattern?: any
   message: string
 }> {

@@ -55,14 +55,19 @@ const mockConfig = vi.hoisted(() => ({
 vi.mock('../src/config', () => ({ config: mockConfig }));
 
 import {
+  GMAIL_SEND_SCOPE,
   SUPPORT_GMAIL_EMAIL_KEY,
+  SUPPORT_GMAIL_SCOPES_KEY,
   SUPPORT_GMAIL_SUMMARY_KEY,
   SUPPORT_GMAIL_TOKEN_KEY,
   SUPPORT_GMAIL_WATERMARK_KEY,
+  SupportGmailSendError,
   SupportGmailSyncService,
+  buildRawGmailMime,
   decryptToken,
   encryptToken,
   extractEmailBodyText,
+  linkifyPlainTextToHtml,
   parseFromHeader,
 } from '../src/modules/support/support-gmail-sync.service';
 import { SUPPORT_AUTOMATION_KEY } from '../src/modules/support/support-shopify-filter';
@@ -309,7 +314,7 @@ describe('SupportGmailSyncService', () => {
       'https://shopify.youthnic.shop/api/support/gmail/oauth/callback'
     );
     expect(parsed.searchParams.get('scope')).toBe(
-      'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email'
+      `https://www.googleapis.com/auth/gmail.readonly ${GMAIL_SEND_SCOPE} https://www.googleapis.com/auth/userinfo.email`
     );
     expect(parsed.searchParams.get('login_hint')).toBe('contact@youthnic.com');
 
@@ -317,7 +322,11 @@ describe('SupportGmailSyncService', () => {
     await expect(svc.handleOAuthCallback('code123', 'bad-state')).rejects.toThrow(/state/i);
 
     axiosPost.mockResolvedValueOnce({
-      data: { access_token: 'atok', refresh_token: '1//db-refresh-token' },
+      data: {
+        access_token: 'atok',
+        refresh_token: '1//db-refresh-token',
+        scope: `https://www.googleapis.com/auth/gmail.readonly ${GMAIL_SEND_SCOPE} https://www.googleapis.com/auth/userinfo.email`,
+      },
     });
     axiosGet.mockResolvedValueOnce({ data: { emailAddress: 'contact@youthnic.com' } });
 
@@ -326,25 +335,28 @@ describe('SupportGmailSyncService', () => {
     // Single-use state deleted after exchange.
     await expect(svc.handleOAuthCallback('code123', state)).rejects.toThrow(/state/i);
 
-    // Status uses DB token (source: 'db') and never leaks token string.
+    // Status uses DB token (source: 'db'), reports canSend: true, and never leaks token string.
     const status = await svc.getStatus();
     expect(status).toMatchObject({
       configured: true,
       source: 'db',
       connectedEmail: 'contact@youthnic.com',
+      canSend: true,
       oauthConfigured: true,
     });
     expect(JSON.stringify(status)).not.toContain('db-refresh-token');
     expect(settingStore.get(SUPPORT_GMAIL_TOKEN_KEY)).toMatch(/^enc:v1:/);
     expect(settingStore.get(SUPPORT_GMAIL_EMAIL_KEY)).toBe('contact@youthnic.com');
+    expect(settingStore.get(SUPPORT_GMAIL_SCOPES_KEY)).toContain(GMAIL_SEND_SCOPE);
 
-    // Disconnect revokes & removes DB keys, and honestly reports env fallback still active.
+    // Disconnect revokes & removes DB keys including scopes, and honestly reports env fallback still active.
     axiosPost.mockResolvedValueOnce({ status: 200 });
     const discWithEnv = await svc.disconnect();
     expect(discWithEnv.disconnected).toBe(false);
     expect(discWithEnv.source).toBe('env');
     expect(settingStore.has(SUPPORT_GMAIL_TOKEN_KEY)).toBe(false);
     expect(settingStore.has(SUPPORT_GMAIL_EMAIL_KEY)).toBe(false);
+    expect(settingStore.has(SUPPORT_GMAIL_SCOPES_KEY)).toBe(false);
 
     // Without env token and even without OAuth client, disconnect removes DB keys cleanly.
     mockConfig.supportGmail.refreshToken = '';
@@ -439,23 +451,32 @@ describe('SupportGmailSyncService', () => {
     const backfill = await svc.syncSupportEmails({ lookbackDays: 7 });
     expect(backfill).toMatchObject({ success: true, scanned: 2, ingested: 1, filteredNonShopify: 1, autoReplied: 0 });
     expect(resendSendEmail).not.toHaveBeenCalled();
+    expect(axiosPost.mock.calls.some(([url]) => String(url).includes('/messages/send'))).toBe(false);
     expect(settingStore.get(SUPPORT_GMAIL_WATERMARK_KEY)).toBe('1798440000');
     expect(createdTickets[0].suggestedReply).toContain('https://www.velocityshipping.in/track/VEHR9988');
     expect(createdTickets[0].aiAnalysis.rfcMessageId).toBe('<msg-7009@mail.gmail.com>');
 
-    // Live run sends threaded auto-reply via Resend with In-Reply-To / References headers.
+    // Live run sends threaded auto-reply directly via Gmail API (never Resend) with threadId + In-Reply-To / References headers.
+    axiosPost.mockImplementation(async (url: string, body: any) => {
+      if (String(url).includes('/messages/send')) {
+        return { data: { id: 'gm_auto_7009', threadId: body.threadId } };
+      }
+      return { data: { access_token: 'tok', expires_in: 3600, scope: GMAIL_SEND_SCOPE } };
+    });
     settingStore.delete('support_gmail_processed_m_order');
     createdTickets.length = 0;
     const live = await svc.syncSupportEmails();
     expect(live).toMatchObject({ success: true, ingested: 1, autoReplied: 1 });
-    expect(resendSendEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: 'priya@example.com',
-        inReplyTo: '<msg-7009@mail.gmail.com>',
-        references: '<msg-7009@mail.gmail.com>',
-        syncWhatsApp: false,
-      })
-    );
+    expect(resendSendEmail).not.toHaveBeenCalled();
+    const sendCalls = () => axiosPost.mock.calls.filter(([url]) => String(url).includes('/messages/send'));
+    expect(sendCalls()).toHaveLength(1);
+    const sentPayload = sendCalls()[0][1];
+    expect(sentPayload.threadId).toBe('thr_7009');
+    const decodedMime = Buffer.from(sentPayload.raw, 'base64url').toString('utf8');
+    expect(decodedMime).toContain('In-Reply-To: <msg-7009@mail.gmail.com>');
+    expect(decodedMime).toContain('References: <msg-7009@mail.gmail.com>');
+    expect(decodedMime).toContain('href="https://www.velocityshipping.in/track/VEHR9988"');
+    expect(createdTickets[0].aiAnalysis.threadMessages.some((m: any) => m.via === 'AUTO_REPLY' && m.gmailMessageId === 'gm_auto_7009')).toBe(true);
     expect(JSON.parse(settingStore.get(SUPPORT_GMAIL_SUMMARY_KEY) || '{}')).toMatchObject({
       scanned: 2,
       ingested: 1,
@@ -467,7 +488,8 @@ describe('SupportGmailSyncService', () => {
     createdTickets.length = 0;
     const dedup = await svc.syncSupportEmails();
     expect(dedup).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
-    expect(resendSendEmail).toHaveBeenCalledTimes(1);
+    expect(sendCalls()).toHaveLength(1);
+    expect(resendSendEmail).not.toHaveBeenCalled();
 
     // First-ever lookback backfill initializes watermark so subsequent live mail isn't skipped.
     settingStore.delete(SUPPORT_GMAIL_WATERMARK_KEY);
@@ -498,6 +520,49 @@ describe('SupportGmailSyncService', () => {
     prismaMock.order.findUnique.mockResolvedValue({ ...matchedOrder, customerEmail: 'realowner@example.com' });
     const otherSender = await svc.syncSupportEmails();
     expect(otherSender).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
-    expect(resendSendEmail).toHaveBeenCalledTimes(1);
+    expect(sendCalls()).toHaveLength(1);
+    expect(resendSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('builds safe multipart MIME with clickable links and throws actionable Gmail send errors (never Resend)', async () => {
+    const html = linkifyPlainTextToHtml('Open https://shopify.youthnic.shop/r/o.6808.abc, or <script>alert(1)</script>');
+    expect(html).toContain('<a href="https://shopify.youthnic.shop/r/o.6808.abc"');
+    expect(html).toContain('</a>, or &lt;script&gt;alert(1)&lt;/script&gt;');
+
+    const mime = buildRawGmailMime({
+      fromName: 'Youthnic',
+      fromEmail: 'contact@youthnic.com',
+      to: 'buyer@example.com\r\nBcc: evil@example.com',
+      subject: 'Re: ₹769 refund for #26YOU6808',
+      text: 'Link: https://shopify.youthnic.shop/r/o.6808.abc',
+      inReplyTo: '<msg1@gmail.com>',
+    });
+    expect(mime).toContain('To: buyer@example.com Bcc: evil@example.com');
+    expect(mime).not.toContain('\r\nBcc:');
+    expect(mime).toContain('Subject: =?UTF-8?B?');
+    expect(mime).toContain('Content-Type: multipart/alternative;');
+
+    const svc = new SupportGmailSyncService();
+
+    // Missing gmail.send scope on Google 403 maps to SupportGmailSendError(403, 'MISSING_SEND_SCOPE').
+    axiosPost.mockImplementation(async (url: string) => {
+      if (String(url).includes('/messages/send')) {
+        const err: any = new Error('Request had insufficient authentication scopes.');
+        err.response = { status: 403, data: { error: { message: 'Request had insufficient authentication scopes.', status: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' } } };
+        throw err;
+      }
+      return { data: { access_token: 'tok', expires_in: 3600 } };
+    });
+    await expect(
+      svc.sendThreadEmail({ to: 'buyer@example.com', subject: 'Re: Hi', text: 'Test link https://youthnic.com', threadId: 'thr_1' })
+    ).rejects.toMatchObject({ name: 'SupportGmailSendError', status: 403, code: 'MISSING_SEND_SCOPE' });
+    expect(resendSendEmail).not.toHaveBeenCalled();
+
+    // Unconnected mailbox throws 503 NOT_CONNECTED.
+    mockConfig.supportGmail.refreshToken = '';
+    await expect(
+      svc.sendThreadEmail({ to: 'buyer@example.com', subject: 'Re: Hi', text: 'Hello' })
+    ).rejects.toBeInstanceOf(SupportGmailSendError);
+    mockConfig.supportGmail.refreshToken = 'rtok';
   });
 });

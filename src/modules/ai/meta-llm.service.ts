@@ -426,6 +426,29 @@ Please analyze this inbound conversation and return the structured JSON decision
         reason: 'Defective item approved for zero-cost reverse pickup',
       });
       draftReply = `Dear ${customerName},\n\nWe sincerely apologize for the quality issue regarding ${orderName}. At Youthnic Surat FC, our master craftsmen inspect every piece, and we take this report very seriously.\n\nWe have approved a priority reverse pickup with Delhivery. Please keep the kurti set packed with brand tags intact. Once collected, we will immediately initiate your replacement or 100% full refund.\n\nWarm regards,\nYouthnic Returns Team\ncontact@youthnic.com`;
+    } else if (
+      text.includes('refund') ||
+      text.includes('money back') ||
+      text.includes('payment credited') ||
+      text.includes('not received') ||
+      text.includes('paise') ||
+      text.includes('wapas') ||
+      text.includes('nhi aaya') ||
+      text.includes('nahi aaya') ||
+      text.includes('upi') ||
+      text.includes('bank detail') ||
+      text.includes('rrn')
+    ) {
+      intent = 'REFUND_STATUS';
+      urgency = 'HIGH';
+      senderDesk = 'contact@youthnic.com';
+      summary = context.codPortalLink
+        ? 'COD refund payout pending — share secure UPI/bank form'
+        : 'Customer inquiring about refund credit timeline';
+      learnedFacts.push('Customer inquired about refund status');
+      draftReply = context.codPortalLink
+        ? `Dear ${customerName},\n\nThank you for checking on your refund for ${orderName}. Since this order was Cash on Delivery (COD), please fill your UPI ID or bank details in this secure form so we can issue your refund after Quality Check:\n${context.codPortalLink}\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`
+        : `Dear ${customerName},\n\nThank you for checking on your refund status for ${orderName}.\n\nOnce returned parcels pass our quality inspection at our Surat fulfillment center, refunds are settled to your original payment account (PhonePe / Easebuzz / UPI) within 24-48 business hours.\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`;
     } else if (text.includes('return') || text.includes('send back') || text.includes('pickup')) {
       intent = 'RETURN_REQUEST';
       urgency = urgency === 'URGENT' ? 'URGENT' : 'HIGH';
@@ -437,23 +460,6 @@ Please analyze this inbound conversation and return the structured JSON decision
         reason: 'Return request requires Delhivery reverse booking confirmation',
       });
       draftReply = `Dear ${customerName},\n\nThank you for reaching out to Youthnic regarding your return for ${orderName}.\n\nWe are pleased to assist you. A Delhivery reverse pickup will be scheduled at your doorstep within 24-48 business hours. As soon as your parcel is checked in at our Surat center and passes quality inspection, your refund will be completed.\n\nWarm regards,\nYouthnic Returns Team\ncontact@youthnic.com`;
-    } else if (
-      text.includes('refund') ||
-      text.includes('money back') ||
-      text.includes('payment credited') ||
-      text.includes('paise') ||
-      text.includes('wapas') ||
-      text.includes('nhi aaya') ||
-      text.includes('nahi aaya')
-    ) {
-      intent = 'REFUND_STATUS';
-      urgency = 'HIGH';
-      senderDesk = 'contact@youthnic.com';
-      summary = 'Customer inquiring about refund credit timeline';
-      learnedFacts.push('Customer inquired about refund status');
-      draftReply = context.codPortalLink
-        ? `Dear ${customerName},\n\nThank you for checking on your refund for ${orderName}. Since this order was Cash on Delivery (COD), please share your UPI ID or bank details securely here:\n${context.codPortalLink}\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`
-        : `Dear ${customerName},\n\nThank you for checking on your refund status for ${orderName}.\n\nOnce returned parcels pass our quality inspection at our Surat fulfillment center, refunds are settled to your original payment account (PhonePe / Easebuzz / UPI) within 24-48 business hours.\n\nWarm regards,\nYouthnic Refunds Desk\ncontact@youthnic.com`;
     } else if (text.includes('delay') || text.includes('where is') || text.includes('not delivered') || text.includes('late')) {
       intent = 'TRANSIT_DELAY';
       urgency = urgency === 'URGENT' ? 'URGENT' : 'NORMAL';

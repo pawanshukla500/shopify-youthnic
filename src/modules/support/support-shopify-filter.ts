@@ -344,6 +344,54 @@ export function findCodReturnNeedingDetails(order: any): any | null {
   );
 }
 
+export function isRefundQueryText(text: string): boolean {
+  return /\b(refund|money\s+back|payment\s+credited|paise|wapas|nhi\s*aaya|nahi\s*aaya|not\s+received|amount\s+not\s+received|upi|bank\s+details?|rrn|arn)\b/i.test(
+    String(text || '')
+  );
+}
+
+export function describeReturnStage(ret: any): {
+  statusLabel: string;
+  sentence: string;
+  afterQcOnly: boolean;
+} {
+  const status = String(ret?.returnStatus || ret?.status || 'INITIATED').toUpperCase();
+  const rAwb = ret?.returnWaybillNumber ? ` (Reverse AWB: ${ret.returnWaybillNumber})` : '';
+  if (status === 'QC_APPROVED' || status === 'REFUND_PENDING') {
+    return {
+      statusLabel: status.replace(/_/g, ' ').toLowerCase(),
+      sentence: `Your return${rAwb} has passed Quality Check at our Surat hub and is ready for refund payout.`,
+      afterQcOnly: false,
+    };
+  }
+  if (status === 'RECEIVED' || status === 'QC_PENDING') {
+    return {
+      statusLabel: status.replace(/_/g, ' ').toLowerCase(),
+      sentence: `We have received your returned parcel${rAwb} at our Surat hub. Our team is currently completing the Quality Check.`,
+      afterQcOnly: true,
+    };
+  }
+  if (status === 'IN_TRANSIT' || status === 'PICKED_UP') {
+    return {
+      statusLabel: status.replace(/_/g, ' ').toLowerCase(),
+      sentence: `Your returned parcel${rAwb} is currently on its way to our Surat hub.`,
+      afterQcOnly: true,
+    };
+  }
+  if (status === 'QC_REJECTED') {
+    return {
+      statusLabel: 'qc rejected',
+      sentence: `Your return${rAwb} did not pass Quality Check at our Surat hub.`,
+      afterQcOnly: false,
+    };
+  }
+  return {
+    statusLabel: status.replace(/_/g, ' ').toLowerCase(),
+    sentence: `Your return${rAwb} is currently "${status.replace(/_/g, ' ').toLowerCase()}".`,
+    afterQcOnly: true,
+  };
+}
+
 /** Build a factual, hallucination-free reply grounded in live OMS order/shipment/exchange/COD-refund data. */
 export function buildOrderGroundedReply(params: {
   customerName?: string | null;
@@ -394,26 +442,51 @@ export function buildOrderGroundedReply(params: {
   }
 
   const codPendingReturn = findCodReturnNeedingDetails(order);
+  const refundAsked = isRefundQueryText(params.latestCustomerText || '');
   const isRefundOrReturnQuery =
+    refundAsked ||
     params.category === 'REFUND_STATUS' ||
     params.category === 'RETURN_REQUEST' ||
     params.category === 'GENERAL_INQUIRY';
   if (codPendingReturn && isRefundOrReturnQuery) {
-    const retState = String(codPendingReturn.returnStatus || 'INITIATED').replace(/_/g, ' ').toLowerCase();
+    const stage = describeReturnStage(codPendingReturn);
     const customerClaimedSent = /\b(already\s+sent|sent\s+it|shared\s+it|bhej\s+diya|bheja\s+hai|de\s+diya)\b/i.test(String(params.latestCustomerText || ''));
     const intro = customerClaimedSent
-      ? `Thank you for letting us know you already shared your details for order ${orderName}. We don't see them saved in our secure payout portal yet (status: "${retState}").`
-      : `Thank you for checking on order ${orderName}. Your return status is currently "${retState}".`;
+      ? `Thank you for letting us know you already shared your details for order ${orderName}. We don't see them saved in our secure payout portal yet. ${stage.sentence}`
+      : `Thank you for checking on your refund for order ${orderName}. ${stage.sentence}`;
+    const timing = stage.afterQcOnly ? 'after Quality Check is completed for your order' : 'promptly';
     const formBlock = params.codPortalLink
-      ? `\nPlease submit your UPI ID or bank account once using this permanent secure link (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nOnce saved, you can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank numbers over plain email.`
-      : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so our team can initiate your payout right away.`;
-    return `Hi ${name},\n\n${intro}\n\nSince this order was paid via Cash on Delivery (COD), we need your UPI ID or bank details here to initiate your refund after quality check at our Surat hub.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+      ? `\nPlease fill your UPI ID or bank account details once in this secure form so we can issue your refund ${timing} (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nOnce saved, you can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank numbers over plain email.`
+      : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so we can issue your refund ${timing}.`;
+    return `Hi ${name},\n\n${intro}\n\nSince your order was paid via Cash on Delivery (COD), we need your UPI ID or bank details to issue your refund.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+  }
+
+  if (
+    latestReturn &&
+    !latestReturn.isExchange &&
+    latestReturn.refundDetails &&
+    !latestReturn.refundDetails.purgedAt &&
+    (refundAsked || params.category === 'REFUND_STATUS' || params.category === 'RETURN_REQUEST')
+  ) {
+    const stage = describeReturnStage(latestReturn);
+    const masked = latestReturn.refundDetails.masked ? ` (${latestReturn.refundDetails.masked})` : '';
+    const nextStep = stage.afterQcOnly
+      ? 'Once Quality Check is completed at our Surat hub, we will issue your refund to those details and share your bank RRN.'
+      : 'Our accounts team will process your payout to those details and share your bank RRN right away.';
+    return `Hi ${name},\n\nThank you for checking on your refund for order ${orderName}. ${stage.sentence}\n\nWe already have your payout details safely on file${masked}. ${nextStep}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 
   if (params.category === 'RETURN_REQUEST' || params.category === 'EXCHANGE_REQUEST' || params.category === 'DAMAGED_ITEM') {
     if (latestReturn) {
+      const stage = describeReturnStage(latestReturn);
       const rAwb = latestReturn.returnWaybillNumber ? `Reverse AWB: ${latestReturn.returnWaybillNumber}\n` : '';
-      return `Hi ${name},\n\nWe checked your return/exchange for order ${orderName}.\nStatus: ${latestReturn.returnStatus || latestReturn.status || 'INITIATED'}\n${rAwb}\nOnce the parcel arrives at our Surat hub and clears quality check, your refund or replacement is processed promptly.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+      const nextStep =
+        String(latestReturn.returnStatus || '').toUpperCase() === 'QC_REJECTED'
+          ? 'Please reply to this email if you need any further details regarding the inspection.'
+          : stage.afterQcOnly
+            ? 'Once Quality Check is completed at our Surat hub, your refund or replacement will be processed promptly.'
+            : 'Our team is processing the next step promptly and will update you as soon as it is completed.';
+      return `Hi ${name},\n\nWe checked your return/exchange for order ${orderName}.\nStatus: ${latestReturn.returnStatus || latestReturn.status || 'INITIATED'}\n${rAwb}${stage.sentence}\n\n${nextStep}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
     }
     return `Hi ${name},\n\nWe are sorry for the inconvenience with order ${orderName}. Please reply with a quick photo (if damaged/wrong item) or your preferred size (for an exchange), and our team will arrange the reverse pickup right away.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }

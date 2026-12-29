@@ -161,7 +161,7 @@ export function SupportDesk() {
     if (!gmailParam) return
     if (gmailParam === 'connected') {
       const email = searchParams.get('email') || 'Gmail'
-      toast.toast('success', `Connected ${email} for read-only Shopify mail sync.`)
+      toast.toast('success', `Connected ${email} for two-way Gmail sync and threaded replies.`)
       setDeskSection('GMAIL')
       queryClient.invalidateQueries({ queryKey: ['support-gmail-status'] })
       queryClient.invalidateQueries({ queryKey: ['support-diagnostics'] })
@@ -246,16 +246,22 @@ export function SupportDesk() {
   })
 
   const codFormMutation = useMutation({
-    mutationFn: ({ ticketId, returnId }: { ticketId: number; returnId?: number }) =>
-      sendCodRefundFormLink(ticketId, returnId),
+    mutationFn: ({ ticketId, returnId, closeTicket = true }: { ticketId: number; returnId?: number; closeTicket?: boolean }) =>
+      sendCodRefundFormLink(ticketId, returnId, closeTicket),
     onSuccess: (res) => {
       if (res.alreadyShared) {
         toast.toast('success', `Customer already submitted payout details: ${res.masked || 'on file'}.`)
       } else {
-        toast.toast('success', 'Secure UPI / bank refund form sent via WhatsApp and Email.')
+        toast.toast(
+          'success',
+          res.closed
+            ? 'COD refund form sent via Gmail thread & WhatsApp. Ticket marked Resolved.'
+            : 'Secure UPI / bank refund form sent in Gmail thread and WhatsApp.'
+        )
       }
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+      queryClient.invalidateQueries({ queryKey: ['support-needs-attention'] })
     },
     onError: (err) => toast.toast('error', `Could not send COD refund form: ${apiError(err)}`),
   })
@@ -357,7 +363,7 @@ export function SupportDesk() {
         learnPattern: variables.learnPattern,
       }),
     onSuccess: (data) => {
-      toast.toast('success', `Reply sent from Youthnic <${senderEmail}> to ${data.ticket.fromEmail}.`)
+      toast.toast('success', `Reply sent in Gmail thread from Youthnic <${data.gmailResult?.fromEmail || senderEmail}> to ${data.ticket.fromEmail}.`)
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
       queryClient.invalidateQueries({ queryKey: ['support-needs-attention'] })
@@ -791,15 +797,29 @@ export function SupportDesk() {
                     Support Gmail connection
                   </h3>
                   <p style={{ margin: '2px 0 0', fontSize: '12.5px', color: 'var(--muted)' }}>
-                    Read-only sync (<code>gmail.readonly</code>). Outbound replies send threaded via Resend from <code>Youthnic &lt;contact@youthnic.com&gt;</code>.
+                    Two-way Gmail sync &amp; threaded send (<code>gmail.readonly</code>, <code>gmail.send</code>). All replies, auto-replies, and portal/tracking links send directly inside the Gmail thread (never Resend).
                   </p>
                 </div>
               </div>
-              <span className={`tone-chip ${gmailStatus?.configured ? 'tone-chip--success' : 'tone-chip--warning'}`}>
-                <span className="status-dot" />
-                <span>{gmailStatus?.configured ? 'Connected' : 'Not connected'}</span>
-              </span>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className={`tone-chip ${gmailStatus?.configured ? 'tone-chip--success' : 'tone-chip--warning'}`}>
+                  <span className="status-dot" />
+                  <span>{gmailStatus?.configured ? 'Connected' : 'Not connected'}</span>
+                </span>
+                {gmailStatus?.configured && (
+                  <span className={`tone-chip ${gmailStatus.canSend ? 'tone-chip--success' : 'tone-chip--warning'}`}>
+                    <span className="status-dot" />
+                    <span>{gmailStatus.canSend ? 'Send active' : 'Reconnect for send'}</span>
+                  </span>
+                )}
+              </div>
             </div>
+
+            {gmailStatus?.configured && gmailStatus.canSend === false && (
+              <div style={{ fontSize: '12.5px', color: 'var(--tone-warning-fg)', background: 'var(--tone-warning-bg)', border: '1px solid var(--tone-warning-line)', borderRadius: 'var(--radius-md)', padding: '10px 14px', marginBottom: '16px' }}>
+                This Gmail connection was authorized before send access was enabled. Click <strong>Reconnect Gmail</strong> below to grant <code>gmail.send</code> so replies and links go out inside the Gmail thread.
+              </div>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '18px' }}>
               <div className="support-kpi" style={{ padding: '12px 14px' }}>
@@ -1139,13 +1159,17 @@ export function SupportDesk() {
                   await commentMutation.mutateAsync({ id: activeTicket.id, body })
                 }}
                 addingComment={commentMutation.isPending}
-                onSendCodLink={(returnId) => codFormMutation.mutate({ ticketId: activeTicket.id, returnId })}
+                onSendCodLink={(returnId) => codFormMutation.mutate({ ticketId: activeTicket.id, returnId, closeTicket: true })}
                 sendingCodLink={codFormMutation.isPending}
                 onOpenOrder={(orderId) => navigate(`/orders/${orderId}`)}
                 onSelectTicket={(id) => setSelectedTicketId(id)}
                 recentCustomerTickets={selectedEmailQuery.data?.recentCustomerTickets || []}
                 customerMemory30d={selectedEmailQuery.data?.customerMemory30d}
                 ticketMemory30d={selectedEmailQuery.data?.ticketMemory30d}
+                gmailConnected={Boolean(gmailStatus?.configured)}
+                gmailCanSend={gmailStatus?.canSend !== false}
+                connectedEmail={gmailStatus?.connectedEmail || senderEmail}
+                onOpenGmailSettings={() => setDeskSection('GMAIL')}
                 onCopyCodLink={(link) => {
                   navigator.clipboard?.writeText(link)
                     .then(() => toast.toast('success', 'Permanent COD refund link copied.'))

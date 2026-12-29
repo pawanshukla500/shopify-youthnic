@@ -8,7 +8,7 @@ import logger from '../../utils/logger';
 import { Order, Return } from '@prisma/client';
 import { EmailTemplateData } from '../email/email-templates';
 import { isVelocityCourier } from '../../utils/courier';
-import { returnPortalLink } from '../returns/portal-link';
+import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
   extractRefundDetailsFromShopify,
   formatCustomerRefundSource,
@@ -415,7 +415,11 @@ class NotificationEngine {
   }
 
   /** COD return: ask for a bank account or UPI ID on the return portal for the manual refund. */
-  async notifyCodRefundDetailsRequest(order: Order, link: string): Promise<void> {
+  async notifyCodRefundDetailsRequest(
+    order: Order,
+    link: string,
+    options: { skipEmail?: boolean } = {}
+  ): Promise<void> {
     const text = [
       `Hi ${order.customerName || 'Customer'}, your return for Youthnic order ${order.shopifyOrderName} is being processed. ` +
         'Since you paid cash on delivery, we will send your refund to your bank account or UPI.',
@@ -425,10 +429,15 @@ class NotificationEngine {
       'For your safety, do not send bank details in a chat message.',
     ].join('\n');
     try {
-      await kwikengageService.sendCriticalTrigger('CUSTOM', order, { customText: text });
+      await kwikengageService.sendCriticalTrigger('COD_REFUND_DETAILS_REQUEST', order, {
+        portalLink: link,
+        refundAmount: order.totalAmount,
+        customText: text,
+      });
     } catch (err) {
       logger.warn('KwikEngage send failed for COD refund details request', { err });
     }
+    if (options.skipEmail) return;
     await this.sendLifecycleEmail(
       order,
       'CUSTOM',
@@ -477,9 +486,11 @@ class NotificationEngine {
    * Return received at warehouse — sent when returned goods are scanned.
    * Dispatches WhatsApp return received notice + Email return received notice.
    */
-  async notifyReturnReceived(order: Order & { items?: any[] }): Promise<void> {
+  async notifyReturnReceived(order: Order & { items?: any[] }, returnWaybill?: string | null): Promise<void> {
     try {
-      await kwikengageService.sendCriticalTrigger('RETURN_RECEIVED', order);
+      await kwikengageService.sendCriticalTrigger('RETURN_RECEIVED', order, {
+        waybillNumber: returnWaybill || undefined,
+      });
     } catch (err) {
       logger.warn('KwikEngage send failed for RETURN_RECEIVED', { err });
     }
@@ -560,6 +571,10 @@ class NotificationEngine {
     if (!options.skipWhatsApp) {
       try {
         await kwikengageService.sendCriticalTrigger('REFUND_PROCESSED', order, {
+          refundAmount,
+          refundSource: customerSource,
+          refundRrn,
+          refundArn,
           customText: `A refund of ₹${refundAmount.toFixed(2)} for order ${order.shopifyOrderName} has been processed to ${customerSource}${refSuffix}.`,
         });
       } catch (err) {
@@ -768,9 +783,15 @@ class NotificationEngine {
       const refLabel = summary.refundRrn
         ? `Bank RRN: ${summary.refundRrn}`
         : `Refund ARN: ${summary.refundArn}`;
+      const portalLink = orderPortalLink(order.id) || (returnRecord?.id ? returnPortalLink(returnRecord.id) : null) || undefined;
       try {
-        await kwikengageService.sendCriticalTrigger('REFUND_PROCESSED', order, {
-          customText: `Your refund of ₹${amount.toFixed(2)} for order ${order.shopifyOrderName} has been credited to ${customerSource}. ${refLabel}.`,
+        await kwikengageService.sendCriticalTrigger('REFUND_RRN_UPDATE', order, {
+          refundAmount: amount,
+          refundSource: customerSource,
+          refundRrn: summary.refundRrn,
+          refundArn: summary.refundArn,
+          portalLink,
+          customText: `Your refund of ₹${amount.toFixed(2)} for order ${order.shopifyOrderName} has been credited to ${customerSource}. ${refLabel}.${portalLink ? `\n\nView refund receipt: ${portalLink}` : ''}`,
         });
       } catch (err) {
         logger.warn('KwikEngage send failed for REFUND_RRN_UPDATE', { err });

@@ -193,6 +193,42 @@ describe('support-shopify-filter', () => {
     expect(codReply).toContain('Cash on Delivery (COD)');
     expect(codReply).toContain('https://shopify.youthnic.shop/r/88.1999999999.abc');
 
+    // Smita Jagtap scenario: #26YOU6844 COD RETURN_RECEIVED + "Still not received my refund"
+    const smitaOrder = {
+      id: 9,
+      shopifyOrderName: '#26YOU6844',
+      status: 'RETURN_RECEIVED',
+      paymentMethod: 'COD',
+      returns: [{ id: 91, isExchange: false, returnStatus: 'RECEIVED', returnWaybillNumber: 'VELR1127372342', refundDetails: null }],
+    };
+    const smitaReply = buildOrderGroundedReply({
+      customerName: 'Smita Jagtap',
+      category: 'RETURN_REQUEST',
+      order: smitaOrder,
+      codPortalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      latestCustomerText: 'Still not received my refund',
+    });
+    expect(smitaReply).toContain('received your returned parcel');
+    expect(smitaReply).toContain('VELR1127372342');
+    expect(smitaReply).toContain('Cash on Delivery (COD)');
+    expect(smitaReply).toContain('https://shopify.youthnic.shop/r/o.9.xyz');
+    expect(smitaReply).toContain('after Quality Check');
+    expect(smitaReply).not.toContain('Once the parcel arrives');
+
+    // Already submitted COD payout details -> acknowledge masked details instead of re-asking
+    const smitaSavedReply = buildOrderGroundedReply({
+      customerName: 'Smita Jagtap',
+      category: 'REFUND_STATUS',
+      order: {
+        ...smitaOrder,
+        returns: [{ ...smitaOrder.returns[0], refundDetails: { masked: 'Smita · UPI sm••••@okaxis', purgedAt: null } }],
+      },
+      latestCustomerText: 'Still not received my refund',
+    });
+    expect(smitaSavedReply).toContain('already have your payout details safely on file');
+    expect(smitaSavedReply).toContain('Smita · UPI sm••••@okaxis');
+    expect(smitaSavedReply).not.toContain('Once the parcel arrives');
+
     // Non-refund/return inquiry (e.g. TRANSIT_DELAY) still gets courier tracking instead of payout link.
     const transitReply = buildOrderGroundedReply({
       customerName: 'Naina Tomar',

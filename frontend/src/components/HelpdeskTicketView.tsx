@@ -100,6 +100,10 @@ export interface HelpdeskTicketViewProps {
   }>
   customerMemory30d?: any
   ticketMemory30d?: any
+  gmailConnected?: boolean
+  gmailCanSend?: boolean
+  connectedEmail?: string
+  onOpenGmailSettings?: () => void
   onCopyCodLink: (link: string) => void
 }
 
@@ -129,6 +133,10 @@ export function HelpdeskTicketView({
   recentCustomerTickets = [],
   customerMemory30d,
   ticketMemory30d,
+  gmailConnected = true,
+  gmailCanSend = true,
+  connectedEmail = 'contact@youthnic.com',
+  onOpenGmailSettings,
   onCopyCodLink,
 }: HelpdeskTicketViewProps) {
   const [centerTab, setCenterTab] = useState<CenterTab>('ACTIVITY')
@@ -193,6 +201,10 @@ export function HelpdeskTicketView({
   const primaryReturn = order?.returns?.[0] || null
   const exchangeAlert = ticket.aiAnalysis?.exchangeAlert || null
   const isCod = /cod|cash/i.test(String(order?.paymentMethod || ''))
+  const codDetailsSaved =
+    primaryReturn?.refundDetails && !primaryReturn.refundDetails.purgedAt
+      ? primaryReturn.refundDetails
+      : null
   const trace = ticket.agentTrace || null
   const tags = ticket.tags || []
   const isResolved = ticket.status === 'RESOLVED' || ticket.status === 'CLOSED'
@@ -215,10 +227,17 @@ export function HelpdeskTicketView({
     setCommentDraft('')
   }
 
+  const insertLinkIntoReply = (label: string, url: string) => {
+    setComposerMode('REPLY')
+    if (replyText.includes(url)) return
+    const sep = replyText.trim() ? '\n\n' : ''
+    setReplyText(`${replyText.trimEnd()}${sep}${label}: ${url}`)
+  }
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>, mode: 'REPLY' | 'COMMENT') => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault()
-      if (mode === 'REPLY' && replyText.trim() && !sendingReply) {
+      if (mode === 'REPLY' && replyText.trim() && !sendingReply && gmailConnected && gmailCanSend) {
         onSendReply(e as unknown as FormEvent)
       } else if (mode === 'COMMENT' && commentDraft.trim() && !addingComment) {
         handleCommentSubmit(e as unknown as FormEvent)
@@ -325,14 +344,20 @@ export function HelpdeskTicketView({
           </div>
           <div className="hd-summary-strip-actions">
             {isCod && primaryReturn && !primaryReturn.isExchange && (
-              <button
-                type="button"
-                className="hd-icon-btn"
-                disabled={sendingCodLink}
-                onClick={() => onSendCodLink(primaryReturn.id)}
-              >
-                {sendingCodLink ? 'Sending…' : 'Send COD form'}
-              </button>
+              codDetailsSaved ? (
+                <span className="tone-chip tone-chip--success" style={{ fontSize: '11px' }}>
+                  Payout saved · {codDetailsSaved.masked}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="hd-icon-btn"
+                  disabled={sendingCodLink}
+                  onClick={() => onSendCodLink(primaryReturn.id)}
+                >
+                  {sendingCodLink ? 'Sending…' : 'Send COD form & close'}
+                </button>
+              )
             )}
             {order && (
               <button type="button" className="hd-icon-btn" onClick={() => onOpenOrder(order.id)}>
@@ -486,7 +511,15 @@ export function HelpdeskTicketView({
                         )}
                         {isOut && (
                           <div className="hd-bubble-foot">
-                            <span>Via {m.via || 'Resend'}</span>
+                            <span>
+                              {m.via === 'AUTO_REPLY'
+                                ? 'Via Gmail (auto)'
+                                : m.via === 'RESEND'
+                                  ? 'Via Resend (legacy)'
+                                  : m.via === 'WHATSAPP'
+                                    ? 'Via WhatsApp'
+                                    : 'Via Gmail'}
+                            </span>
                             <span aria-hidden="true">✓✓</span>
                           </div>
                         )}
@@ -531,6 +564,26 @@ export function HelpdeskTicketView({
 
             {composerMode === 'REPLY' && (
               <div className="hd-composer-tools">
+                {ticket.codPortalLink && (
+                  <button
+                    type="button"
+                    className="hd-icon-btn"
+                    style={{ height: '24px', fontSize: '11px' }}
+                    onClick={() => insertLinkIntoReply('Secure COD refund link', ticket.codPortalLink!)}
+                  >
+                    + COD link
+                  </button>
+                )}
+                {trackingUrl && (
+                  <button
+                    type="button"
+                    className="hd-icon-btn"
+                    style={{ height: '24px', fontSize: '11px' }}
+                    onClick={() => insertLinkIntoReply('Live tracking', trackingUrl)}
+                  >
+                    + Tracking link
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hd-icon-btn"
@@ -554,6 +607,40 @@ export function HelpdeskTicketView({
 
           {composerMode === 'REPLY' ? (
             <form onSubmit={onSendReply}>
+              {(!gmailConnected || !gmailCanSend) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    fontSize: '11.5px',
+                    color: 'var(--tone-warning-fg)',
+                    background: 'var(--tone-warning-bg)',
+                    border: '1px solid var(--tone-warning-line)',
+                    borderRadius: '6px',
+                    padding: '6px 10px',
+                    marginBottom: '6px',
+                  }}
+                >
+                  <span>
+                    {!gmailConnected
+                      ? 'Connect Gmail to send replies and links inside the customer thread.'
+                      : 'Reconnect Gmail to grant send permission (gmail.send) for in-thread replies.'}
+                  </span>
+                  {onOpenGmailSettings && (
+                    <button
+                      type="button"
+                      className="hd-icon-btn"
+                      style={{ height: '22px', fontSize: '11px' }}
+                      onClick={onOpenGmailSettings}
+                    >
+                      {!gmailConnected ? 'Connect Gmail' : 'Reconnect Gmail'}
+                    </button>
+                  )}
+                </div>
+              )}
               {showSubject && (
                 <input
                   aria-label="Reply email subject"
@@ -570,7 +657,7 @@ export function HelpdeskTicketView({
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={(e) => handleKeyDown(e, 'REPLY')}
-                  placeholder={`Reply to ${ticket.fromName || ticket.fromEmail} from contact@youthnic.com… (Ctrl+Enter to send)`}
+                  placeholder={`Reply in Gmail thread as ${connectedEmail}… (Ctrl+Enter to send)`}
                 />
                 <div className="hd-composer-foot">
                   <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -594,9 +681,9 @@ export function HelpdeskTicketView({
                   <button
                     type="submit"
                     className="hd-send-btn"
-                    disabled={sendingReply || !replyText.trim()}
+                    disabled={sendingReply || !replyText.trim() || !gmailConnected || !gmailCanSend}
                   >
-                    {sendingReply ? 'Sending…' : 'Send reply'}
+                    {sendingReply ? 'Sending…' : 'Send in Gmail'}
                   </button>
                 </div>
               </div>
@@ -744,27 +831,33 @@ export function HelpdeskTicketView({
               )}
 
               {isCod && primaryReturn && !primaryReturn.isExchange && (
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
-                  {ticket.codPortalLink && (
+                codDetailsSaved ? (
+                  <div className="tone-chip tone-chip--success" style={{ fontSize: '11px', marginTop: '4px', width: 'fit-content' }}>
+                    Payout saved · {codDetailsSaved.masked}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    {ticket.codPortalLink && (
+                      <button
+                        type="button"
+                        className="hd-icon-btn"
+                        style={{ height: '26px', fontSize: '11px' }}
+                        onClick={() => onCopyCodLink(ticket.codPortalLink!)}
+                      >
+                        Copy COD link
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="hd-icon-btn"
-                      style={{ height: '26px', fontSize: '11px' }}
-                      onClick={() => onCopyCodLink(ticket.codPortalLink!)}
+                      className="hd-send-btn"
+                      style={{ height: '26px', fontSize: '11px', padding: '0 10px' }}
+                      disabled={sendingCodLink}
+                      onClick={() => onSendCodLink(primaryReturn.id)}
                     >
-                      Copy COD link
+                      {sendingCodLink ? 'Sending…' : 'Send COD form & close'}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="hd-send-btn"
-                    style={{ height: '26px', fontSize: '11px', padding: '0 10px' }}
-                    disabled={sendingCodLink}
-                    onClick={() => onSendCodLink(primaryReturn.id)}
-                  >
-                    {sendingCodLink ? 'Sending…' : 'Send COD form'}
-                  </button>
-                </div>
+                  </div>
+                )
               )}
             </div>
           ) : (

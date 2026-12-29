@@ -26,14 +26,14 @@ function safeEqual(expected: string, given: string): boolean {
 }
 
 /** Permanent deterministic token per order (same URL every time it is sent/resent). */
-export function signOrderPortalToken(orderId: number, secret = config.returnPortal.secret): string | null {
+export function signOrderPortalToken(orderId: number, secret = config.returnPortal?.secret): string | null {
   if (!secret || !Number.isInteger(orderId) || orderId <= 0) return null;
   const payload = `o.${orderId}`;
   return `${payload}.${sign(payload, secret)}`;
 }
 
 /** Legacy expiring return token kept for backward compatibility. */
-export function signPortalToken(returnId: number, now = Date.now(), secret = config.returnPortal.secret): string | null {
+export function signPortalToken(returnId: number, now = Date.now(), secret = config.returnPortal?.secret): string | null {
   if (!secret || !Number.isInteger(returnId) || returnId <= 0) return null;
   const expiry = Math.floor(now / 1000) + config.returnPortal.linkDays * 86400;
   const payload = `${returnId}.${expiry}`;

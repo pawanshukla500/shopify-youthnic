@@ -17,7 +17,7 @@ This service connects Youthnic's Order Management System (OMS) to Meta's WhatsAp
 
 | Variable | Value | Description |
 | :--- | :--- | :--- |
-| `KWIKENGAGE_API_KEY` | `03c3feeab704cf72859251c3961cb8bddb51b7ad6944d7df56955444f9a0` | Production API authorization key |
+| `KWIKENGAGE_API_KEY` | `<set in .env / GitHub Secrets>` | Production API authorization key |
 | `KWIKENGAGE_MERCHANT_ID` | `68b58602a7da924255508380` (`youthnic`) | Merchant Identifier |
 | `KWIKENGAGE_SENDER_PHONE` | `+91 79849 84563` (`917984984563`) | Registered WhatsApp sender mobile number |
 | `KWIKENGAGE_WABA_ID` | `1173075567986214` | Meta WhatsApp Business Account ID |
@@ -291,7 +291,42 @@ Hi {{1}}, your refund for Youthnic order {{2}} of ₹{{3}} has been processed su
   - `{{1}}`: `Pawan Shukla` (customer_name)
   - `{{2}}`: `#26YOU5752` (order_id)
   - `{{3}}`: `1499` (refund_amount)
-  - `{{4}}`: `Original Payment Method (GoKwik / Easebuzz)` (payment_source)
+  - `{{4}}`: `UPI (RRN: 612345678901)` (payment_source + RRN/ARN)
+
+---
+
+### Template 8: `youthnic_return_received` (`APPROVED` · Meta `1151878771186612`)
+- **Category:** Utility · **Format:** `TEXT` · **Footer:** `Youthnic Order Support`
+- **Body Text:**
+```text
+Hi {{1}}, your returned parcel for Youthnic order {{2}} (Reverse AWB: {{3}}) has been received at our Surat fulfillment hub. Our Quality Check team is inspecting the item, and we will update you once your refund or exchange is processed.
+```
+
+---
+
+### Template 9: `youthnic_cod_refund_form` (`APPROVED` · Meta `1198887202836312` · `UTILITY`)
+- **Category:** Utility · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON) · **Footer:** `Youthnic Order Support`
+- **Button:** `Add Refund Details` → `https://tlpn.io/{{1}}` (verified live HTTP 201 with `link_tracking: true` + `meta_data.destination_urls`)
+- **Body Text:**
+```text
+Hi {{1}}, your return for Cash on Delivery order {{2}} (Rs. {{3}}) is being processed. Please submit your UPI ID or bank account details using the secure button below so we can issue your refund after Quality Check.
+```
+
+---
+
+### Template 10: `youthnic_refund_rrn_update` (`APPROVED` · Meta `2078178042869542` · `UTILITY`)
+- **Category:** Utility (`GREEN`) · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON) · **Footer:** `Youthnic Accounts Team`
+- **Button:** `View Refund Status` → `https://tlpn.io/{{1}}` (verified live with `link_tracking: true` + `meta_data.destination_urls`)
+- **Body Text:**
+```text
+Hi {{1}}, your refund of Rs. {{2}} for Youthnic order {{3}} has been processed to {{4}}. Reference (RRN/ARN): {{5}}. Tap below to view your refund receipt.
+```
+
+---
+
+### Active Default Mapping Summary
+- `TRANSIT_DELAY` / `DISPATCH_DELAY` → `apologies` (existing approved `UTILITY` template, 2 vars: `[name, orderNo]`).
+- `REFUND_RRN_UPDATE` (`youthnic_refund_rrn_update`, approved `UTILITY`) falls back automatically to approved `youthnic_refund_processed` if unavailable.
 
 ---
 

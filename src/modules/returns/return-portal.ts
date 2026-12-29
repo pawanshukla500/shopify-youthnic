@@ -344,8 +344,13 @@ export async function requestCodRefundDetails(returnId: number): Promise<boolean
   return true;
 }
 
-/** Manual Support Desk trigger: send (or resend) the /r/:token COD refund form via WhatsApp + Email. */
-export async function sendCodRefundDetailsLink(returnId: number): Promise<{
+/** Manual Support Desk trigger: send (or resend) the /r/:token COD refund form via Gmail thread + WhatsApp. */
+export async function sendCodRefundDetailsLink(
+  returnId: number,
+  options: {
+    sendEmail?: (ctx: { order: PortalRecord['order']; link: string; text: string }) => Promise<void>;
+  } = {}
+): Promise<{
   sent: boolean;
   link: string | null;
   alreadyShared?: boolean;
@@ -377,11 +382,33 @@ export async function sendCodRefundDetailsLink(returnId: number): Promise<{
   const link = orderPortalLink(record.orderId) || returnPortalLink(returnId);
   if (!link) return { sent: false, link: null, reason: 'Could not sign return portal link.' };
 
-  await prisma.return.update({
-    where: { id: returnId },
-    data: { refundDetailsRequestedAt: new Date() },
-  });
-  await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+  if (options.sendEmail) {
+    const text = [
+      `Hi ${record.order.customerName || 'Customer'},`,
+      '',
+      `Your return for Youthnic order ${record.order.shopifyOrderName} is being processed. Since you paid cash on delivery, please submit your UPI ID or bank account once using this permanent secure link (verified with the last 4 digits of your phone number):`,
+      '',
+      link,
+      '',
+      'You can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank details in plain email or chat.',
+      '',
+      'Warm regards,',
+      'Youthnic Support',
+    ].join('\n');
+    // Send on the Gmail thread first so a Gmail permission/connection failure aborts cleanly.
+    await options.sendEmail({ order: record.order, link, text });
+    await prisma.return.update({
+      where: { id: returnId },
+      data: { refundDetailsRequestedAt: new Date() },
+    });
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { skipEmail: true });
+  } else {
+    await prisma.return.update({
+      where: { id: returnId },
+      data: { refundDetailsRequestedAt: new Date() },
+    });
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+  }
   await recordAccountTrailEvent({
     orderId: record.orderId,
     returnId,
@@ -389,7 +416,9 @@ export async function sendCodRefundDetailsLink(returnId: number): Promise<{
     actorType: 'USER',
     source: 'SUPPORT_DESK',
     status: 'COMPLETED',
-    note: 'Sent COD refund details form link via WhatsApp and Email',
+    note: options.sendEmail
+      ? 'Sent COD refund details form link via Gmail thread and WhatsApp'
+      : 'Sent COD refund details form link via WhatsApp and Email',
   }).catch(() => {});
 
   return { sent: true, link };

@@ -357,6 +357,7 @@ export async function sendCodRefundFormLink(
   returnId: number
   sent: boolean
   closed?: boolean
+  sentToOrderContact?: boolean
   alreadyShared?: boolean
   masked?: string | null
   link: string | null

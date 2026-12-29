@@ -1,9 +1,10 @@
 /**
- * Customer return portal: signed links, phone-digit check with lockout,
- * pickup responses, encrypted COD refund details, audited staff reveal.
+ * Customer return portal: signed links, pickup responses, encrypted COD refund
+ * details with the UPI name lookup, audited staff reveal.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import axios from 'axios';
 
 vi.mock('../src/utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -13,7 +14,7 @@ const { prismaStub, notifyStub, delhiveryStub } = vi.hoisted(() => ({
   prismaStub: {
     order: { updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    customerRefundDetails: { upsert: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
+    customerRefundDetails: { create: vi.fn(), update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
     syncLog: { create: vi.fn() },
   },
@@ -25,12 +26,15 @@ vi.mock('../src/modules/notifications/notification.service', () => ({ default: n
 vi.mock('../src/modules/delhivery/delhivery.service', () => ({ default: delhiveryStub }));
 
 import { config } from '../src/config';
-import { orderPortalLink, redactLoggedUrl, returnPortalLink, signOrderPortalToken, signPortalToken, verifyPortalTarget, verifyPortalToken } from '../src/modules/returns/portal-link';
+import { codPortalLinkFor, orderPortalLink, redactLoggedUrl, returnPortalLink, signOrderPortalToken, signPortalToken, verifyPortalTarget, verifyPortalToken } from '../src/modules/returns/portal-link';
 import {
   buildPortalView,
   decryptRefundDetails,
   encryptRefundDetails,
   normalizeRefundDetails,
+  previewUpiName,
+  UPI_LOOKUP_LIMIT,
+  UPI_SAVE_LOOKUP_LIMIT,
   requestCodRefundDetails,
   revealRefundDetails,
   submitPickupResponse,
@@ -52,7 +56,6 @@ function record(over: Record<string, unknown> = {}) {
     issueDecision: null,
     pickupIssue: 'Courier: Pickup Failed',
     pickupCustomerResponse: null,
-    portalFailedAttempts: 0,
     returnWaybillNumber: '3010',
     carrier: 'Delhivery',
     refundDetails: null,
@@ -75,10 +78,13 @@ beforeEach(() => {
   }
   config.returnPortal.secret = 'test-portal-secret';
   config.returnPortal.refundDetailsKey = KEY.toString('base64');
+  config.easebuzz.verifyKey = '';
+  config.easebuzz.verifySalt = '';
+  vi.restoreAllMocks();
   prismaStub.return.update.mockResolvedValue({});
   prismaStub.return.updateMany.mockResolvedValue({ count: 1 });
   prismaStub.accountTrailEvent.create.mockResolvedValue({ id: 1 });
-  prismaStub.customerRefundDetails.upsert.mockImplementation(async ({ create }: any) => ({ ...create, updatedAt: new Date() }));
+  prismaStub.customerRefundDetails.create.mockImplementation(async ({ data }: any) => ({ ...data, updatedAt: new Date() }));
 });
 
 const token = () => signPortalToken(7)!;
@@ -110,13 +116,15 @@ describe('signed portal links', () => {
 
 describe('refund details validation and encryption', () => {
   it('masks UPI and bank details and rejects bad input', () => {
-    expect(normalizeRefundDetails({ method: 'UPI', accountHolder: 'Riya Shah', upiId: 'Riya.Shah@OkAxis' }).masked).toBe('Riya Shah · UPI ri••••@okaxis');
+    expect(normalizeRefundDetails({ method: 'UPI', upiId: 'Riya.Shah@OkAxis' }, 'Riya Shah').masked).toBe('Riya Shah · UPI ri••••@okaxis');
     const bank = normalizeRefundDetails({ method: 'BANK', accountHolder: 'Riya Shah', accountNumber: '123456789012', accountNumberConfirm: '123456789012', ifsc: 'hdfc0001234' });
     expect(bank).toMatchObject({ ifsc: 'HDFC0001234', masked: 'Riya Shah · HDFC0001234 ••••9012' });
     expect(() => normalizeRefundDetails({ method: 'UPI', accountHolder: 'Riya', upiId: 'not-a-upi' })).toThrow(/valid UPI ID/);
     expect(() => normalizeRefundDetails({ method: 'BANK', accountHolder: 'Riya', accountNumber: '123456789', accountNumberConfirm: '123456780', ifsc: 'HDFC0001234' })).toThrow(/do not match/);
     expect(() => normalizeRefundDetails({ method: 'BANK', accountHolder: 'Riya', accountNumber: '123456789', ifsc: 'HDFC1001234' })).toThrow(/IFSC/);
-    expect(() => normalizeRefundDetails({ method: 'UPI', accountHolder: '<script>', upiId: 'a@b' })).toThrow(/holder name/);
+    expect(() => normalizeRefundDetails({ method: 'BANK', accountHolder: '<script>', accountNumber: '123456789', ifsc: 'HDFC0001234' })).toThrow(/holder name/);
+    // For UPI, typed names are ignored: only the looked-up one is stored.
+    expect(normalizeRefundDetails({ method: 'UPI', accountHolder: 'Someone Else', upiId: 'riya@okaxis' })).toMatchObject({ holder: '', masked: 'UPI ri••••@okaxis' });
   });
 
   it('round-trips through AES-GCM, and a tampered blob does not decrypt', () => {
@@ -137,35 +145,21 @@ describe('refund details validation and encryption', () => {
 });
 
 describe('pickup response', () => {
-  it('a wrong phone digit counts an attempt and changes nothing', async () => {
+  it('needs nothing but the signed link', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record());
-    await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE', phoneLast4: '1111' })).rejects.toMatchObject({ status: 403 });
-    // The attempt is reserved atomically before comparing, so parallel guesses cannot exceed the limit.
-    expect(prismaStub.return.updateMany).toHaveBeenCalledWith({
-      where: { id: 7, portalFailedAttempts: { lt: 5 } },
-      data: { portalFailedAttempts: { increment: 1 } },
-    });
-    expect(prismaStub.return.update).not.toHaveBeenCalled();
-  });
-
-  it('locks after 5 wrong attempts', async () => {
-    prismaStub.return.findUnique.mockResolvedValue(record({ portalFailedAttempts: 5 }));
-    prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
-    await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE', phoneLast4: '3210' })).rejects.toMatchObject({ status: 429 });
-    expect(prismaStub.return.update).not.toHaveBeenCalled();
+    const view = await submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE' });
+    expect(view.pickup.response?.action).toBe('CONFIRM_AVAILABLE');
   });
 
   it('stores a new address and audits it without the address text', async () => {
-    prismaStub.return.findUnique.mockResolvedValue(record({ portalFailedAttempts: 2 }));
+    prismaStub.return.findUnique.mockResolvedValue(record());
     const view = await submitPickupResponse(token(), {
       action: 'UPDATE_CONTACT',
-      phoneLast4: '3210',
       address: '12 Ring Road, Near City Light, Surat',
       pincode: '395007',
     });
     const saved = prismaStub.return.update.mock.calls.find((c: any) => c[0].data.pickupCustomerResponse)![0].data.pickupCustomerResponse;
     expect(saved).toMatchObject({ action: 'UPDATE_CONTACT', address: '12 Ring Road, Near City Light, Surat', pincode: '395007' });
-    expect(prismaStub.return.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { portalFailedAttempts: 0 } });
     const audit = prismaStub.accountTrailEvent.create.mock.calls[0][0].data;
     expect(audit).toMatchObject({ eventType: 'PICKUP_CUSTOMER_RESPONSE', actorType: 'EXTERNAL' });
     expect(JSON.stringify(audit)).not.toContain('Ring Road');
@@ -174,7 +168,7 @@ describe('pickup response', () => {
 
   it('refuses once the parcel is picked up', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record({ returnStatus: 'IN_TRANSIT' }));
-    await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE', phoneLast4: '3210' })).rejects.toMatchObject({ status: 409 });
+    await expect(submitPickupResponse(token(), { action: 'CONFIRM_AVAILABLE' })).rejects.toMatchObject({ status: 409 });
   });
 
   it('an invalid link reveals nothing', async () => {
@@ -184,12 +178,12 @@ describe('pickup response', () => {
 });
 
 describe('COD refund details', () => {
-  const bank = { method: 'BANK', accountHolder: 'Riya Shah', accountNumber: '123456789012', accountNumberConfirm: '123456789012', ifsc: 'HDFC0001234', phoneLast4: '3210' };
+  const bank = { method: 'BANK', accountHolder: 'Riya Shah', accountNumber: '123456789012', accountNumberConfirm: '123456789012', ifsc: 'HDFC0001234' };
 
   it('stores them encrypted and audits only the masked label', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record({ returnStatus: 'REFUND_PENDING' }));
     const view = await submitRefundDetails(token(), bank);
-    const { create } = prismaStub.customerRefundDetails.upsert.mock.calls[0][0];
+    const { data: create } = prismaStub.customerRefundDetails.create.mock.calls[0][0];
     expect(create.encrypted).not.toContain('123456789012');
     expect(decryptRefundDetails(create.encrypted, KEY)).toMatchObject({ accountNumber: '123456789012', ifsc: 'HDFC0001234' });
     expect(JSON.stringify(prismaStub.accountTrailEvent.create.mock.calls[0][0])).not.toContain('123456789012');
@@ -203,7 +197,7 @@ describe('COD refund details', () => {
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 409 });
     prismaStub.return.findUnique.mockResolvedValue(record({ refundStatus: 'PROCESSED' }));
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 409 });
-    expect(prismaStub.customerRefundDetails.upsert).not.toHaveBeenCalled();
+    expect(prismaStub.customerRefundDetails.create).not.toHaveBeenCalled();
     config.returnPortal.refundDetailsKey = '';
     await expect(submitRefundDetails(token(), bank)).rejects.toMatchObject({ status: 503 });
   });
@@ -264,7 +258,7 @@ describe('COD refund details', () => {
     });
     prismaStub.return.findFirst.mockResolvedValue(openLocked);
     await expect(
-      submitRefundDetails(signOrderPortalToken(1)!, { method: 'UPI', accountHolder: 'Naina', upiId: 'new@okaxis', phoneLast4: '3210' })
+      submitRefundDetails(signOrderPortalToken(1)!, { method: 'UPI', upiId: 'new@okaxis' })
     ).rejects.toMatchObject({ status: 409 });
   });
 
@@ -280,6 +274,105 @@ describe('COD refund details', () => {
     prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
     expect(await requestCodRefundDetails(7)).toBe(false);
     expect(notifyStub.notifyCodRefundDetailsRequest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('UPI name lookup', () => {
+  const answer = (data: Record<string, unknown>) => ({ data: { success: true, data: { status: 'success', ...data } } });
+  const open = () => prismaStub.return.findUnique.mockResolvedValue(record({ returnStatus: 'REFUND_PENDING' }));
+  const stored = () => decryptRefundDetails(prismaStub.customerRefundDetails.create.mock.calls[0][0].data.encrypted, KEY);
+  const configure = () => {
+    config.easebuzz.verifyKey = 'vk';
+    config.easebuzz.verifySalt = 'vs';
+  };
+
+  it('takes the UPI ID without a name when the lookup is not set up', async () => {
+    open();
+    const post = vi.spyOn(axios, 'post');
+    expect(await previewUpiName(token(), { upiId: 'plain@okaxis' })).toEqual({ name: null });
+    const view = await submitRefundDetails(token(), { method: 'UPI', upiId: 'plain@okaxis' });
+    expect(view.refund.shared?.masked).toBe('UPI pl••••@okaxis');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('shows the registered name and saves it, paying for one call', async () => {
+    configure();
+    open();
+    const post = vi.spyOn(axios, 'post').mockResolvedValue(answer({ is_valid: true, vpa_holder_name: 'RIYA  SHAH' }));
+    expect(await previewUpiName(token(), { upiId: 'Riya@okaxis' })).toEqual({ name: 'RIYA SHAH' });
+    await submitRefundDetails(token(), { method: 'UPI', upiId: 'riya@okaxis', accountHolder: 'Someone Else' });
+    expect(stored()).toMatchObject({ upiId: 'riya@okaxis', holder: 'RIYA SHAH' });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(
+      'https://api.easebuzz.in/verify/v1/vpa/',
+      { key: 'vk', vpa: 'riya@okaxis' },
+      expect.objectContaining({ headers: { Authorization: createHash('sha512').update('vk|riya@okaxis|vs').digest('hex') } })
+    );
+  });
+
+  it('refuses a UPI ID that does not exist, and saves nothing', async () => {
+    configure();
+    open();
+    vi.spyOn(axios, 'post').mockResolvedValue(answer({ is_valid: false }));
+    await expect(previewUpiName(token(), { upiId: 'nobody@okaxis' })).rejects.toThrow(/could not find this UPI ID/);
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'nobody@okaxis' })).rejects.toThrow(/could not find this UPI ID/);
+    expect(prismaStub.customerRefundDetails.create).not.toHaveBeenCalled();
+  });
+
+  it('never blocks a refund because the lookup failed or ran out', async () => {
+    configure();
+    open();
+    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('timeout'));
+    expect(await previewUpiName(token(), { upiId: 'down@okaxis' })).toEqual({ name: null });
+    prismaStub.return.updateMany.mockResolvedValue({ count: 0 }); // limit reached
+    expect(await previewUpiName(token(), { upiId: 'eleventh@okaxis' })).toEqual({ name: null });
+    expect(prismaStub.return.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 7, portalUpiLookups: { lt: UPI_LOOKUP_LIMIT } },
+      data: { portalUpiLookups: { increment: 1 } },
+    });
+    expect(post).toHaveBeenCalledTimes(1);
+    await submitRefundDetails(token(), { method: 'UPI', upiId: 'eleventh@okaxis' });
+    expect(stored()).toMatchObject({ holder: '' });
+  });
+
+  it('still checks the saved UPI ID after the previews are used up', async () => {
+    configure();
+    open();
+    prismaStub.return.updateMany.mockImplementation(async ({ where }: any) => ({ count: where.portalUpiLookups.lt > UPI_LOOKUP_LIMIT ? 1 : 0 }));
+    vi.spyOn(axios, 'post').mockResolvedValue(answer({ is_valid: false }));
+    expect(await previewUpiName(token(), { upiId: 'spent@okaxis' })).toEqual({ name: null });
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'spent@okaxis' })).rejects.toThrow(/could not find this UPI ID/);
+    expect(prismaStub.return.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 7, portalUpiLookups: { lt: UPI_SAVE_LOOKUP_LIMIT } },
+      data: { portalUpiLookups: { increment: 1 } },
+    });
+  });
+
+  it('keeps the first of two parallel submissions', async () => {
+    open();
+    prismaStub.customerRefundDetails.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'second@okaxis' })).rejects.toMatchObject({ status: 409 });
+
+    // Same for a row whose details were emptied: replaced only if nobody got there first.
+    const updatedAt = new Date(NOW);
+    prismaStub.return.findUnique.mockResolvedValue(
+      record({ returnStatus: 'REFUND_PENDING', refundDetails: { method: 'UPI', masked: 'x', encrypted: null, purgedAt: updatedAt, updatedAt } })
+    );
+    prismaStub.customerRefundDetails.updateMany.mockResolvedValue({ count: 0 });
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'second@okaxis' })).rejects.toMatchObject({ status: 409 });
+    expect(prismaStub.customerRefundDetails.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { returnId: 7, updatedAt } }));
+  });
+});
+
+describe('who gets the refund form link', () => {
+  const order = { id: 1, customerEmail: 'Riya@Example.com', customerPhone: '+91 98765 43210' };
+
+  it('gives it only to the email or phone on the order', () => {
+    expect(codPortalLinkFor(order, 7, 'riya@example.com')).toContain('/r/o.1.');
+    expect(codPortalLinkFor(order, 7, '919876543210')).toContain('/r/o.1.');
+    for (const other of ['someone@example.com', '9999999999', '', undefined]) expect(codPortalLinkFor(order, 7, other)).toBeNull();
+    expect(codPortalLinkFor({ id: 1 }, 7, 'riya@example.com')).toBeNull();
+    expect(codPortalLinkFor(order, undefined, 'riya@example.com')).toBeNull();
   });
 });
 

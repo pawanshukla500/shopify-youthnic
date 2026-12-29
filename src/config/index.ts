@@ -272,6 +272,10 @@ export const config = {
     key: optional('EASEBUZZ_KEY', ''),
     salt: optional('EASEBUZZ_SALT', ''),
     apiUrl: optional('EASEBUZZ_DASHBOARD_URL', 'https://dashboard.easebuzz.in'),
+    // Verification Suite (UPI ID name lookup on the COD refund page); its own key and salt.
+    verifyKey: optional('EASEBUZZ_VERIFY_KEY', ''),
+    verifySalt: optional('EASEBUZZ_VERIFY_SALT', ''),
+    verifyUrl: optional('EASEBUZZ_VERIFY_URL', 'https://api.easebuzz.in'),
   },
 
   // Monthly accounts closing report (Excel), emailed on the 8th of each month

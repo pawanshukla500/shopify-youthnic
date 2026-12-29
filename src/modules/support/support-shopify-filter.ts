@@ -9,6 +9,7 @@
 
 import prisma from '../../database/prisma';
 import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
+import { orderPortalLink } from '../returns/portal-link';
 
 export const SUPPORT_AUTOMATION_KEY = 'support_automation_config';
 
@@ -463,8 +464,10 @@ export function buildOrderGroundedReply(params: {
       : `Thank you for checking on your refund for order ${orderName}. ${stage.sentence}`;
     const timing = stage.afterQcOnly ? 'after Quality Check is completed for your order' : 'promptly';
     const formBlock = params.codPortalLink
-      ? `\nPlease fill your UPI ID or bank account details once in this secure form so we can issue your refund ${timing} (verified with the last 4 digits of your phone number):\n${params.codPortalLink}\n\nOnce saved, you can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank numbers over plain email.`
-      : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so we can issue your refund ${timing}.`;
+      ? `\nPlease fill your UPI ID or bank account details once in this secure form so we can issue your refund ${timing}:\n${params.codPortalLink}\n\nOnce saved, you can bookmark the same link anytime to track your refund and bank RRN. For your safety, please do not send bank numbers over plain email.`
+      : orderPortalLink(order.id)
+        ? `\nFor your safety, we take refund details only through the secure form sent to the phone number and email on your order. Please write to us from that email address, or reply to our WhatsApp message, and we will send you the form.`
+        : `\nPlease reply with your preferred refund method (UPI ID or Bank Account Number + IFSC + Account Holder Name) so we can issue your refund ${timing}.`;
     return `Hi ${name},\n\n${intro}\n\nSince your order was paid via Cash on Delivery (COD), we need your UPI ID or bank details to issue your refund.${formBlock}\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 

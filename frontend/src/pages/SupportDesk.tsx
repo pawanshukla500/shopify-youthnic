@@ -253,6 +253,8 @@ export function SupportDesk() {
     onSuccess: (res) => {
       if (res.alreadyShared) {
         toast.toast('success', `Customer already submitted payout details: ${res.masked || 'on file'}.`)
+      } else if (res.sentToOrderContact) {
+        toast.toast('success', 'This sender is not the email on the order, so the form went to the order’s phone and email. Ticket stays open.')
       } else {
         toast.toast(
           'success',
@@ -1215,7 +1217,7 @@ export function SupportDesk() {
                 onOpenGmailSettings={() => setDeskSection('GMAIL')}
                 onCopyCodLink={(link) => {
                   navigator.clipboard?.writeText(link)
-                    .then(() => toast.toast('success', 'Permanent COD refund link copied.'))
+                    .then(() => toast.toast('success', 'Refund link copied. Send it only to the phone or email on the order.'))
                     .catch(() => toast.toast('error', 'Could not copy link.'))
                 }}
               />

@@ -20,6 +20,7 @@ VIEW = {
     "orderName": "#26YOU6301",
     "customerFirstName": "Riya",
     "status": "Pickup scheduled",
+    "returnStatusCode": "PICKUP_SCHEDULED",
     "returnAwb": "30100810012345",
     "carrier": "Delhivery",
     "isExchange": False,
@@ -32,7 +33,6 @@ VIEW = {
             "imageUrl": None,
         }
     ],
-    "locked": False,
     "pickup": {"canRespond": True, "issue": "The courier could not complete your pickup.", "response": None},
     "refund": {"cod": True, "refunded": False, "canShareDetails": True, "shared": None},
 }
@@ -91,10 +91,12 @@ def run():
                     calls.append((req.method, req.url, body, req.headers.get("authorization")))
                     if req.method == "GET":
                         route.fulfill(status=200, content_type="application/json", body=json.dumps(view))
+                    elif req.url.endswith("/upi-name"):
+                        if body["upiId"].startswith("nobody@"):
+                            route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": "We could not find this UPI ID. Check it, or choose bank account."}))
+                        else:
+                            route.fulfill(status=200, content_type="application/json", body=json.dumps({"name": "RIYA SHAH"}))
                     elif req.url.endswith("/pickup"):
-                        if body.get("phoneLast4") != "3210":
-                            route.fulfill(status=403, content_type="application/json", body=json.dumps({"error": "The last 4 digits do not match the phone number on this order."}))
-                            return
                         view["pickup"]["response"] = {"action": body["action"], "preferredDate": body.get("preferredDate"), "at": "2026-12-01T10:00:00Z"}
                         route.fulfill(status=200, content_type="application/json", body=json.dumps(view))
                     elif req.url.endswith("/refund-details"):
@@ -133,36 +135,70 @@ def run():
                 dot_box = page.locator(".portal-radio-dot").first.bounding_box()
                 assert dot_box and abs(dot_box["width"] - 18) <= 2 and abs(dot_box["height"] - 18) <= 2, dot_box
 
-                # Wrong digits -> server error shown; right digits -> saved
+                # No phone digits anywhere: the signed link is enough
+                assert page.get_by_text("Last 4 digits").count() == 0
+                page.screenshot(path=str(artifacts / "return_portal_pickup_mobile.png"), full_page=True)
                 future_date = (datetime.now(timezone.utc) + timedelta(hours=5.5, days=2)).strftime("%Y-%m-%d")
                 page.get_by_label("Pick up on another date").check()
                 page.get_by_label("Pickup date").fill(future_date)
-                digits = page.locator("#portal-digits-pickup")
-                digits.fill("1111")
-                page.get_by_role("button", name="Save pickup request").click()
-                expect(page.get_by_text("The last 4 digits do not match")).to_be_visible()
-                digits.fill("3210")
                 page.get_by_role("button", name="Save pickup request").click()
                 expect(page.get_by_text("Our team will update the courier pickup shortly.")).to_be_visible()
                 pickup_calls = [c for c in calls if c[1].endswith("/pickup")]
-                assert pickup_calls[-1][2] == {"action": "RESCHEDULE", "phoneLast4": "3210", "preferredDate": future_date}, pickup_calls[-1][2]
-                checks.append("reschedule request needs phone digits and posts action + date")
+                assert pickup_calls[-1][2] == {"action": "RESCHEDULE", "preferredDate": future_date}, pickup_calls[-1][2]
+                checks.append("reschedule posts action + date, no phone digits")
 
-                # COD refund details (UPI)
-                page.get_by_label("Account holder name").fill("Riya Shah")
+                # COD refund by UPI: no name field, the registered name appears by itself
+                save = page.get_by_role("button", name="Save UPI ID")
+                assert page.get_by_label("Account holder name").count() == 0
+                expect(save).to_be_disabled()
+                page.locator("#portal-upi").fill("riya")
+                page.locator("#portal-upi").blur()
+                expect(page.get_by_text("Enter the UPI ID like name@okaxis.")).to_be_visible()
+                page.locator("#portal-upi").fill("nobody@okaxis")
+                expect(page.get_by_text("We could not find this UPI ID")).to_be_visible()
+                expect(save).to_be_disabled()
                 page.locator("#portal-upi").fill("riya@okaxis")
-                page.locator("#portal-digits-refund").fill("3210")
-                page.get_by_role("button", name="Submit once & lock securely").click()
+                expect(page.get_by_text("Registered to RIYA SHAH")).to_be_visible()
+                expect(page.get_by_text("cannot be changed after you save")).to_be_visible()
+                page.screenshot(path=str(artifacts / "return_portal_upi_mobile.png"), full_page=True)
+
+                # Bank account still asks for the holder and flags a mistyped confirmation
+                page.get_by_label("Bank account", exact=False).first.check()
+                page.get_by_label("Account holder name").fill("Riya Shah")
+                page.locator("#portal-acct").fill("123456789012")
+                page.locator("#portal-acct2").fill("1299")
+                expect(page.get_by_text("The two account numbers do not match.")).to_be_visible()
+                expect(page.get_by_role("button", name="Save bank account")).to_be_disabled()
+                page.locator("#portal-acct2").fill("123456789012")
+                page.locator("#portal-ifsc").fill("hdfc0001234")
+                expect(page.get_by_role("button", name="Save bank account")).to_be_enabled()
+                page.locator('input[name="refund-method"][value="UPI"]').check()
+
+                expect(save).to_be_enabled()
+                save.click()
                 expect(page.get_by_text("Riya Shah · UPI ri••••@okaxis")).to_be_visible()
                 refund_calls = [c for c in calls if c[1].endswith("/refund-details")]
-                assert refund_calls[0][2] == {"method": "UPI", "accountHolder": "Riya Shah", "phoneLast4": "3210", "upiId": "riya@okaxis"}, refund_calls[0][2]
+                assert refund_calls[0][2] == {"method": "UPI", "upiId": "riya@okaxis"}, refund_calls[0][2]
                 assert all(c[3] is None for c in calls), "portal must not send a staff Authorization header"
-                checks.append("UPI refund details submitted and shown masked; no staff token sent")
+                checks.append("UPI name lookup, bank validation and masked save; no staff token sent")
 
-                page.screenshot(path=str(artifacts / "return_portal_mobile.png"), full_page=True)
-                page.set_viewport_size({"width": 1280, "height": 900})
-                page.wait_for_timeout(150)
+                # Wide screen: overview and action side by side, on a fresh load without a failed pickup
+                view["refund"].update({"shared": None, "canShareDetails": True, "detailsLocked": False, "amount": 769})
+                view.update({"returnStatusCode": "RECEIVED", "status": "Received at our warehouse", "pickup": {"canRespond": False, "issue": None, "response": None}})
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.reload()
+                page.locator("#portal-upi").fill("riya@okaxis")
+                expect(page.get_by_text("Registered to RIYA SHAH")).to_be_visible()
+                cards = page.locator(".portal-columns > *")
+                left, right = cards.nth(0).bounding_box(), cards.nth(1).bounding_box()
+                assert right["x"] >= left["x"] + left["width"], (left, right)
+                assert save.bounding_box()["y"] + save.bounding_box()["height"] <= 900, "save button is below the fold"
+                expect(page.locator(".portal-step.is-current")).to_have_text("Quality check")
+                checks.append("two columns on desktop with the form above the fold")
                 page.screenshot(path=str(artifacts / "return_portal_desktop.png"), full_page=True)
+                page.set_viewport_size({"width": 375, "height": 812})
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "horizontal scroll at 375px"
+                page.screenshot(path=str(artifacts / "return_portal_mobile.png"), full_page=True)
                 browser.close()
 
             print(json.dumps({"result": "PASS", "checks": checks, "artifacts": str(artifacts)}, indent=2))

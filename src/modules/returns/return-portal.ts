@@ -6,6 +6,7 @@ import notificationEngine from '../notifications/notification.service';
 import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
 import { PRE_PICKUP_STATUSES } from './return-tracking';
 import { orderPortalLink, returnPortalLink, verifyPortalTarget } from './portal-link';
+import { lookupUpiId, upiLookupConfigured, type UpiLookup } from './upi-lookup';
 
 /**
  * Customer return portal (/r/:token, no login):
@@ -13,10 +14,16 @@ import { orderPortalLink, returnPortalLink, verifyPortalTarget } from './portal-
  *     address, or asks for a new date; staff act on it from the Returns page
  *   - COD refund: the customer gives a bank account or UPI ID for the manual
  *     payout, stored encrypted and shown masked until a staff member reveals it
- * Every change needs the last 4 digits of the order phone; 5 wrong tries lock it.
+ * The signed link is the only credential, so it is sent to the order's own
+ * phone and email only (codPortalLinkFor in portal-link.ts).
  */
 
-export const PORTAL_MAX_FAILED_ATTEMPTS = 5;
+/** UPI name lookups per return: each one costs money and returns a person's name. */
+export const UPI_LOOKUP_LIMIT = 10;
+/** Saving may go this far past the previews, so typing cannot use up the check on what is actually saved. */
+export const UPI_SAVE_LOOKUP_LIMIT = UPI_LOOKUP_LIMIT + 5;
+const UNKNOWN_UPI = 'We could not find this UPI ID. Check it, or choose bank account.';
+const DETAILS_LOCKED = 'Your payout details are already submitted and locked for security. Write to contact@youthnic.com if you need a change.';
 const CUSTOMER = { name: 'Customer (return portal)', role: 'CUSTOMER' };
 const PICKUP_ACTIONS = ['CONFIRM_AVAILABLE', 'UPDATE_CONTACT', 'RESCHEDULE'] as const;
 export type PickupAction = (typeof PICKUP_ACTIONS)[number];
@@ -63,18 +70,27 @@ export interface RefundDetails {
   ifsc?: string;
 }
 
-/** Validate typed payout details and build the masked label staff see. */
-export function normalizeRefundDetails(input: any): RefundDetails & { masked: string } {
+export function normalizeUpiId(value: unknown): string {
+  const upiId = clean(value, 100).toLowerCase();
+  if (!/^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,63}$/.test(upiId)) throw new PortalError('Enter a valid UPI ID, like name@okaxis.');
+  return upiId;
+}
+
+/**
+ * Validate typed payout details and build the masked label staff see.
+ * For UPI the holder is only ever the looked-up name, never typed text.
+ */
+export function normalizeRefundDetails(input: any, upiName?: string | null): RefundDetails & { masked: string } {
   const method = String(input?.method || '').toUpperCase();
-  const holder = clean(input?.accountHolder, 100);
-  if (!/^[\p{L} .'-]{2,100}$/u.test(holder)) throw new PortalError('Enter the account holder name as it appears in the bank.');
   if (method === 'UPI') {
-    const upiId = clean(input?.upiId, 100).toLowerCase();
-    if (!/^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,63}$/.test(upiId)) throw new PortalError('Enter a valid UPI ID, like name@okaxis.');
+    const upiId = normalizeUpiId(input?.upiId);
     const [local, handle] = upiId.split('@');
-    return { method, holder, upiId, masked: `${holder} · UPI ${local.slice(0, 2)}••••@${handle}` };
+    const holder = upiName || '';
+    return { method, holder, upiId, masked: [holder, `UPI ${local.slice(0, 2)}••••@${handle}`].filter(Boolean).join(' · ') };
   }
   if (method === 'BANK') {
+    const holder = clean(input?.accountHolder, 100);
+    if (!/^[\p{L} .'-]{2,100}$/u.test(holder)) throw new PortalError('Enter the account holder name as it appears in the bank.');
     const accountNumber = String(input?.accountNumber ?? '').replace(/\s+/g, '');
     const confirm = String(input?.accountNumberConfirm ?? accountNumber).replace(/\s+/g, '');
     const ifsc = clean(input?.ifsc, 11).toUpperCase();
@@ -153,7 +169,6 @@ export function buildPortalView(r: PortalRecord) {
           imageUrl: item.imageUrl || null,
         }))
       : [],
-    locked: r.portalFailedAttempts >= PORTAL_MAX_FAILED_ATTEMPTS,
     pickup: {
       canRespond: prePickup,
       issue: prePickup && r.pickupIssue ? 'The courier could not complete your pickup.' : null,
@@ -208,25 +223,6 @@ async function loadByToken(token: string): Promise<PortalRecord> {
   return record;
 }
 
-/** Last 4 digits of the order phone. Wrong tries count towards a lock. */
-async function checkPhoneDigits(r: PortalRecord, digits: unknown): Promise<void> {
-  // Count the attempt before comparing, atomically, so parallel requests
-  // cannot all read "under the limit" and guess more than 5 times.
-  const reserved = await prisma.return.updateMany({
-    where: { id: r.id, portalFailedAttempts: { lt: PORTAL_MAX_FAILED_ATTEMPTS } },
-    data: { portalFailedAttempts: { increment: 1 } },
-  });
-  if (!reserved.count) {
-    throw new PortalError('Too many wrong attempts. Please reply to our WhatsApp message and we will help you.', 429);
-  }
-  const want = (r.order.customerPhone || '').replace(/\D/g, '').slice(-4);
-  const given = String(digits ?? '').replace(/\D/g, '');
-  if (want.length !== 4 || given.length !== 4 || !timingSafeEqual(Buffer.from(given), Buffer.from(want))) {
-    throw new PortalError('The last 4 digits do not match the phone number on this order.', 403);
-  }
-  await prisma.return.update({ where: { id: r.id }, data: { portalFailedAttempts: 0 } });
-}
-
 export async function getPortalView(token: string) {
   return buildPortalView(await loadByToken(token));
 }
@@ -236,7 +232,6 @@ export async function submitPickupResponse(token: string, body: any) {
   if (!PRE_PICKUP_STATUSES.includes(r.returnStatus)) throw new PortalError('Your parcel has already been picked up, so the pickup cannot be changed.', 409);
   const action = String(body?.action || '').toUpperCase() as PickupAction;
   if (!PICKUP_ACTIONS.includes(action)) throw new PortalError('Choose what you would like us to do.');
-  await checkPhoneDigits(r, body?.phoneLast4);
 
   const response: Record<string, string> = { action, at: new Date().toISOString() };
   const note = clean(body?.note, 300);
@@ -266,26 +261,74 @@ export async function submitPickupResponse(token: string, body: any) {
     note: `${action.replace('_', ' ').toLowerCase()}${response.preferredDate ? ` on ${response.preferredDate}` : ''}${note ? `: ${note}` : ''}`,
     metadata: { action, preferredDate: response.preferredDate || null, newPhone: Boolean(response.phone), newAddress: Boolean(response.address) },
   }).catch((err: any) => logger.warn('Pickup response audit event not written', { returnId: r.id, error: err.message }));
-  return buildPortalView({ ...r, pickupCustomerResponse: response, portalFailedAttempts: 0 });
+  return buildPortalView({ ...r, pickupCustomerResponse: response });
+}
+
+function assertAwaitingDetails(r: PortalRecord): void {
+  if (!canShareRefundDetails(r)) throw new PortalError('This return does not need bank or UPI details.', 409);
+  if (r.refundDetails && !r.refundDetails.purgedAt && r.refundDetails.encrypted) throw new PortalError(DETAILS_LOCKED, 409);
+}
+
+// shortcut: kept in memory so the preview and the save share one paid call; move to the DB if the app runs as more than one process.
+const upiLookups = new Map<string, { result: UpiLookup; at: number }>();
+
+async function checkUpiId(returnId: number, upiId: string, limit = UPI_LOOKUP_LIMIT): Promise<UpiLookup> {
+  if (!upiLookupConfigured()) return null;
+  const cacheKey = `${returnId}|${upiId}`;
+  const hit = upiLookups.get(cacheKey);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.result;
+  // Count before calling, atomically, so parallel requests cannot pass the limit.
+  const reserved = await prisma.return.updateMany({
+    where: { id: returnId, portalUpiLookups: { lt: limit } },
+    data: { portalUpiLookups: { increment: 1 } },
+  });
+  if (!reserved.count) return null;
+  const result = await lookupUpiId(upiId);
+  if (result) {
+    if (upiLookups.size > 500) upiLookups.clear();
+    upiLookups.set(cacheKey, { result, at: Date.now() });
+  }
+  return result;
+}
+
+/** The name a typed UPI ID is registered to, so the customer can check it before saving. */
+export async function previewUpiName(token: string, body: any): Promise<{ name: string | null }> {
+  const r = await loadByToken(token);
+  assertAwaitingDetails(r);
+  const result = await checkUpiId(r.id, normalizeUpiId(body?.upiId));
+  if (result && !result.valid) throw new PortalError(UNKNOWN_UPI);
+  return { name: result?.name ?? null };
 }
 
 export async function submitRefundDetails(token: string, body: any) {
   const key = refundDetailsKey();
   if (!key) throw new PortalError('We cannot collect bank details online right now. Please reply to our WhatsApp message.', 503);
   const r = await loadByToken(token);
-  if (!canShareRefundDetails(r)) throw new PortalError('This return does not need bank or UPI details.', 409);
-  if (r.refundDetails && !r.refundDetails.purgedAt && r.refundDetails.encrypted) {
-    throw new PortalError('Your payout details are already submitted and locked for security. Write to contact@youthnic.com if you need a change.', 409);
+  assertAwaitingDetails(r);
+  let details = normalizeRefundDetails(body);
+  if (details.method === 'UPI') {
+    const found = await checkUpiId(r.id, details.upiId!, UPI_SAVE_LOOKUP_LIMIT);
+    if (found && !found.valid) throw new PortalError(UNKNOWN_UPI);
+    details = normalizeRefundDetails(body, found?.name);
   }
-  await checkPhoneDigits(r, body?.phoneLast4);
-  const details = normalizeRefundDetails(body);
   const { masked, ...secret } = details;
-  const encrypted = encryptRefundDetails(secret, key);
-  const saved = await prisma.customerRefundDetails.upsert({
-    where: { returnId: r.id },
-    create: { returnId: r.id, method: details.method, masked, encrypted },
-    update: { method: details.method, masked, encrypted, purgedAt: null },
-  });
+  const data = { method: details.method, masked, encrypted: encryptRefundDetails(secret, key) };
+  // Of two parallel submissions only one can win: a new row is a plain create,
+  // an emptied one is replaced only if it is still the row read above.
+  let saved;
+  if (r.refundDetails) {
+    const replaced = await prisma.customerRefundDetails.updateMany({
+      where: { returnId: r.id, updatedAt: r.refundDetails.updatedAt },
+      data: { ...data, purgedAt: null },
+    });
+    if (!replaced.count) throw new PortalError(DETAILS_LOCKED, 409);
+    saved = { ...r.refundDetails, ...data, purgedAt: null, updatedAt: new Date() };
+  } else {
+    saved = await prisma.customerRefundDetails.create({ data: { returnId: r.id, ...data } }).catch((err: any) => {
+      if (err?.code === 'P2002') throw new PortalError(DETAILS_LOCKED, 409);
+      throw err;
+    });
+  }
   await recordAccountTrailEvent({
     orderId: r.orderId,
     returnId: r.id,
@@ -297,7 +340,7 @@ export async function submitRefundDetails(token: string, body: any) {
     note: `Customer shared ${details.method === 'UPI' ? 'a UPI ID' : 'a bank account'} for the COD refund: ${masked}`,
     metadata: { method: details.method, masked, replaced: Boolean(r.refundDetails) },
   }).catch((err: any) => logger.warn('Refund details audit event not written', { returnId: r.id, error: err.message }));
-  return buildPortalView({ ...r, refundDetails: saved, portalFailedAttempts: 0 });
+  return buildPortalView({ ...r, refundDetails: saved });
 }
 
 /** Staff: full payout details for the manual COD refund. Every view is audited. */
@@ -386,7 +429,7 @@ export async function sendCodRefundDetailsLink(
     const text = [
       `Hi ${record.order.customerName || 'Customer'},`,
       '',
-      `Your return for Youthnic order ${record.order.shopifyOrderName} is being processed. Since you paid cash on delivery, please submit your UPI ID or bank account once using this permanent secure link (verified with the last 4 digits of your phone number):`,
+      `Your return for Youthnic order ${record.order.shopifyOrderName} is being processed. Since you paid cash on delivery, please submit your UPI ID or bank account once using this permanent secure link:`,
       '',
       link,
       '',

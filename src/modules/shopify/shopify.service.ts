@@ -2917,6 +2917,8 @@ class ShopifyService {
       paymentVerified = true;
       gokwikPaymentId = null;
       paymentProviderPaymentId = null;
+      gatewayTransactionId = null;
+      paymentAuthorizationKey = null;
       paymentReference = null;
     } else if ((order as any).source_name === 'shopify_draft_order' && (gokwikPaymentId || paymentProviderPaymentId)) {
       const refOr = [
@@ -2940,6 +2942,8 @@ class ShopifyService {
         paymentVerified = true;
         gokwikPaymentId = null;
         paymentProviderPaymentId = null;
+        gatewayTransactionId = null;
+        paymentAuthorizationKey = null;
         paymentReference = null;
       }
     }
@@ -3113,8 +3117,12 @@ class ShopifyService {
             ? null
             : paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
-          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          gatewayTransactionId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
           paymentReference: paymentVerificationSource?.startsWith('duplicate_draft_of:')
             ? null
             : paymentReference || (existingDispatch as any)?.paymentReference || null,
@@ -3181,8 +3189,12 @@ class ShopifyService {
             ? null
             : paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
-          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          gatewayTransactionId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
           paymentReference: paymentVerificationSource?.startsWith('duplicate_draft_of:')
             ? null
             : paymentReference || (existingDispatch as any)?.paymentReference || null,

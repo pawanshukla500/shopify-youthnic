@@ -1001,20 +1001,31 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       },
     });
 
-    // Rematch sweep ignores corrupt metadata rows and matches a delayed real order
+    // Rematch sweep ignores corrupt metadata rows without easebuzzTrxnId, falls back to easebuzzTrxnId when valid, and matches delayed orders
     prismaStub.gatewaySettlementOrder.findMany.mockResolvedValueOnce([
       { id: 1, batchId: 'PT1SYC2UZB', merchantTrxnId: 'TRANSACTION DETAILS', easebuzzTrxnId: '', netAmount: 0, serviceCharge: 0, gst: 0, bankUtr: 'X' },
       { id: 2, batchId: 'PT6ZWGBNB6', merchantTrxnId: 'KWIK4LV9AX775073755MP', easebuzzTrxnId: 'E261011183YO7P', netAmount: 972.97, serviceCharge: 25.06, gst: 4.51, bankUtr: 'YESF262857105016', transactionDate: new Date('2026-10-11') },
+      { id: 3, batchId: 'PT6ZWGBNB6', merchantTrxnId: 'Total Transactions', easebuzzTrxnId: 'E261011183YO8Q', netAmount: 500, serviceCharge: 10, gst: 1.8, bankUtr: 'YESF262857105017', transactionDate: new Date('2026-10-11') },
     ]);
-    prismaStub.order.findMany.mockResolvedValueOnce([
-      { id: 501, shopifyOrderName: '#26YOU5970', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 1002.54 },
-    ]);
-    prismaStub.gatewaySettlementBatch.findUnique.mockResolvedValueOnce({ batchId: 'PT6ZWGBNB6', details: { matchedOrderIds: [] } });
+    prismaStub.order.findMany
+      .mockResolvedValueOnce([
+        { id: 501, shopifyOrderName: '#26YOU5970', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 1002.54 },
+      ])
+      .mockResolvedValueOnce([
+        { id: 503, shopifyOrderName: '#26YOU5971', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 511.8 },
+      ]);
+    prismaStub.gatewaySettlementBatch.findUnique
+      .mockResolvedValueOnce({ batchId: 'PT6ZWGBNB6', details: { matchedOrderIds: [] } })
+      .mockResolvedValueOnce({ batchId: 'PT6ZWGBNB6', details: { matchedOrderIds: [501] } });
     const rematched = await reconcileUnmatchedSettlementOrders();
-    expect(rematched).toEqual({ checked: 2, matched: 1, errors: 0 });
+    expect(rematched).toEqual({ checked: 3, matched: 2, errors: 0 });
     expect(prismaStub.gatewaySettlementOrder.update).toHaveBeenCalledWith({
       where: { id: 2 },
       data: { orderId: 501, shopifyOrderName: '#26YOU5970', status: 'MATCHED' },
+    });
+    expect(prismaStub.gatewaySettlementOrder.update).toHaveBeenCalledWith({
+      where: { id: 3 },
+      data: { orderId: 503, shopifyOrderName: '#26YOU5971', status: 'MATCHED' },
     });
   });
 });

@@ -2063,8 +2063,10 @@ export async function reconcileUnmatchedSettlementOrders(): Promise<{ checked: n
   for (const row of rows) {
     const mt = (row.merchantTrxnId || '').trim();
     const et = (row.easebuzzTrxnId || '').trim();
-    if ((!mt && !et) || (mt && CORRUPT_METADATA_TRXN_RE.test(mt))) continue;
-    const order = (mt && (await findOrderByReference(mt))) || (et && (await findOrderByReference(et))) || null;
+    const validMt = Boolean(mt && !CORRUPT_METADATA_TRXN_RE.test(mt));
+    const validEt = Boolean(et && !CORRUPT_METADATA_TRXN_RE.test(et));
+    if (!validMt && !validEt) continue;
+    const order = (validMt && (await findOrderByReference(mt))) || (validEt && (await findOrderByReference(et))) || null;
     if (!order || isCloneOrDraftPaymentOrder(order as any)) continue;
     const isC2P = Boolean((order as any).gokwikPaymentId) || /c2p|prepaid|converted/i.test((order as any).tags || '');
     if (order.paymentMethod === 'COD' && !isC2P) continue;

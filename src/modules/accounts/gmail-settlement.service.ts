@@ -1163,9 +1163,13 @@ export class GmailSettlementService {
           select: { merchantTrxnId: true, easebuzzTrxnId: true },
           take: 250,
         });
-        report.oms.unmatchedSettlementRowsCount = unmatchedRows.filter(
-          (r: any) => (r.merchantTrxnId || r.easebuzzTrxnId) && !CORRUPT_METADATA_TRXN_RE.test(String(r.merchantTrxnId || ''))
-        ).length;
+        report.oms.unmatchedSettlementRowsCount = unmatchedRows.filter((r: any) => {
+          const mt = String(r.merchantTrxnId || '').trim();
+          const et = String(r.easebuzzTrxnId || '').trim();
+          const validMt = Boolean(mt && !CORRUPT_METADATA_TRXN_RE.test(mt));
+          const validEt = Boolean(et && !CORRUPT_METADATA_TRXN_RE.test(et));
+          return validMt || validEt;
+        }).length;
       }
     } catch (omsErr: any) {
       report.gmail.errors.push(`OMS settlement gap check warning: ${omsErr.message}`);

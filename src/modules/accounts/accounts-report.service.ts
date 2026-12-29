@@ -38,7 +38,9 @@ import {
   money,
   sum,
   resolvePaymentRailName,
+  isDuplicateDraft,
   isExchangeReplacement,
+  isRealSaleOrder,
   GST_STATE_CODES,
   getGstStateCode,
   RECIPIENTS_KEY,
@@ -59,7 +61,9 @@ export {
   money,
   sum,
   resolvePaymentRailName,
+  isDuplicateDraft,
   isExchangeReplacement,
+  isRealSaleOrder,
   GST_STATE_CODES,
   getGstStateCode,
   parseRecipients,
@@ -358,7 +362,7 @@ export function buildStateAccountingSummary(
   periodRtoOrders?: any[]
 ): { states: StateAccountingRow[]; totals: StateAccountingTotals } {
   const safeReturns = Array.isArray(periodReturns) ? periodReturns : [];
-  orders = orders.filter((o) => !isExchangeReplacement(o));
+  orders = orders.filter((o) => isRealSaleOrder(o));
   const stateMap = new Map<string, StateAccountingRow>();
 
   function getRow(stateName?: string | null): StateAccountingRow {
@@ -670,7 +674,8 @@ export function buildReportData(
   maybePriorSettledOrders?: any[],
   periodCancelledOrders?: any[],
   periodRtoOrders?: any[],
-  exchangesData?: any[]
+  exchangesData?: any[],
+  explicitRange?: { start: Date; end: Date }
 ): ReportData {
   let periodReturns: any[] = [];
   let now: Date = new Date();
@@ -692,19 +697,27 @@ export function buildReportData(
   }
 
   let label = monthOrLabel;
-  let periodStart = new Date(0);
-  let periodEnd = new Date(8640000000000000);
+  let periodStart = explicitRange?.start ?? new Date(0);
+  let periodEnd = explicitRange?.end ?? new Date(8640000000000000);
 
-  try {
-    const range = monthRange(monthOrLabel);
-    label = range.label;
-    periodStart = range.start;
-    periodEnd = range.end;
-  } catch {
-    label = monthOrLabel;
+  if (!explicitRange) {
+    try {
+      const range = monthRange(monthOrLabel);
+      label = range.label;
+      periodStart = range.start;
+      periodEnd = range.end;
+    } catch {
+      const customMatch = /^(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})$/.exec(monthOrLabel.trim());
+      if (customMatch) {
+        const customRange = istDateRange(customMatch[1], customMatch[2]);
+        periodStart = customRange.start;
+        periodEnd = customRange.end;
+      }
+      label = monthOrLabel;
+    }
   }
 
-  orders = orders.filter((o) => !isExchangeReplacement(o));
+  orders = orders.filter((o) => isRealSaleOrder(o));
   const { states: stateSummary, totals: stateTotals } = buildStateAccountingSummary(
     orders,
     periodReturns,
@@ -2013,7 +2026,9 @@ export async function generateDateRangeReport(
     openingBalances,
     priorSettledOrders,
     periodCancelledOrders,
-    periodRtoOrders
+    periodRtoOrders,
+    undefined,
+    { start, end }
   );
   data.label = label;
   const buffer = await renderWorkbook(data);

@@ -1,3 +1,6 @@
+import { isPrepaidOrder } from '../orders/order-tabs';
+import { monthOf } from '../accounts/accounts-helpers';
+
 export interface DailyTrendPoint {
   date: string;
   label: string;
@@ -12,6 +15,8 @@ export interface TrendOrderInput {
   totalAmount?: number | null;
   paymentMethod?: string | null;
   paymentGateway?: string | null;
+  financialStatus?: string | null;
+  tags?: string | null;
 }
 
 const IST_OFFSET_MS = 5.5 * 3600 * 1000;
@@ -27,8 +32,19 @@ function formatDayLabel(dateKey: string): string {
   return `${Number(dd)} ${MONTH_NAMES[Math.max(0, Number(mm) - 1)]}`;
 }
 
+function formatShortMonthLabel(monthKey: string): string {
+  const [yyyy, mm] = monthKey.split('-');
+  return `${MONTH_NAMES[Math.max(0, Number(mm) - 1)]} ${yyyy}`;
+}
+
+function nextMonthKey(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 function isCod(order: TrendOrderInput): boolean {
-  return order.paymentMethod === 'COD' || Boolean(order.paymentGateway?.toLowerCase().includes('cash'));
+  return !isPrepaidOrder(order);
 }
 
 /**
@@ -75,29 +91,63 @@ export function buildDailyTrend(
     return Array.from(buckets.values());
   }
 
-  const todayKey = toIstDateKey(now);
-  let endKey = todayKey;
-  let startKey: string;
-
-  if (key === '7days') {
-    startKey = toIstDateKey(new Date(now.getTime() - 6 * DAY_MS));
-  } else if (key === 'month') {
-    startKey = `${todayKey.slice(0, 7)}-01`;
-  } else {
-    // Anchor `all` to the latest real order date so historical windows remain dense.
-    let latestMs = now.getTime();
-    let sawOrder = false;
+  if (key !== '7days' && key !== 'month') {
+    // All-time view aggregates by IST month across the full order history so chart totals match all-time KPIs.
+    let earliestKey: string | null = null;
+    let latestKey: string | null = null;
     for (const o of orders) {
-      const ms = new Date(o.shopifyCreatedAt).getTime();
-      if (Number.isFinite(ms) && (!sawOrder || ms > latestMs)) {
-        latestMs = ms;
-        sawOrder = true;
-      }
+      const mk = monthOf(o.shopifyCreatedAt);
+      if (!mk) continue;
+      if (!earliestKey || mk < earliestKey) earliestKey = mk;
+      if (!latestKey || mk > latestKey) latestKey = mk;
     }
-    const anchor = sawOrder ? new Date(latestMs) : now;
-    endKey = toIstDateKey(anchor);
-    startKey = toIstDateKey(new Date(anchor.getTime() - 29 * DAY_MS));
+    if (!earliestKey || !latestKey) {
+      const fallback = monthOf(now) || toIstDateKey(now).slice(0, 7);
+      return [
+        {
+          date: fallback,
+          label: formatShortMonthLabel(fallback),
+          orders: 0,
+          revenue: 0,
+          codOrders: 0,
+          prepaidOrders: 0,
+        },
+      ];
+    }
+
+    let cursorKey = earliestKey;
+    while (cursorKey <= latestKey) {
+      buckets.set(cursorKey, {
+        date: cursorKey,
+        label: formatShortMonthLabel(cursorKey),
+        orders: 0,
+        revenue: 0,
+        codOrders: 0,
+        prepaidOrders: 0,
+      });
+      cursorKey = nextMonthKey(cursorKey);
+    }
+
+    for (const order of orders) {
+      const mk = monthOf(order.shopifyCreatedAt);
+      if (!mk) continue;
+      const bucket = buckets.get(mk);
+      if (!bucket) continue;
+      bucket.orders += 1;
+      bucket.revenue = Math.round((bucket.revenue + (order.totalAmount || 0)) * 100) / 100;
+      if (isCod(order)) bucket.codOrders += 1;
+      else bucket.prepaidOrders += 1;
+    }
+
+    return Array.from(buckets.values());
   }
+
+  const todayKey = toIstDateKey(now);
+  const endKey = todayKey;
+  const startKey =
+    key === '7days'
+      ? toIstDateKey(new Date(now.getTime() - 6 * DAY_MS))
+      : `${todayKey.slice(0, 7)}-01`;
 
   const cursor = new Date(`${startKey}T00:00:00Z`);
   const endUtc = new Date(`${endKey}T00:00:00Z`);

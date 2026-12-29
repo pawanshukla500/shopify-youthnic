@@ -71,7 +71,7 @@ export function SalesTrendChart({
 }: {
   data: TrendPoint[]
   periodLabel: string
-  bucketUnit?: 'day' | '2h'
+  bucketUnit?: 'day' | '2h' | 'month'
 }) {
   const [mode, setMode] = useState<'revenue' | 'orders'>('revenue')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)

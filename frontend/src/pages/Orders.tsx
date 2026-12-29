@@ -120,6 +120,14 @@ export function ShopifyTagList({ tags, hideDispatchThis = false }: { tags?: stri
   )
 }
 
+function resolveGatewayFilter(param: string | null): PaymentChannelFilter | null {
+  const key = (param || '').trim().toLowerCase()
+  if (key === 'cod') return 'COD'
+  if (key === 'gokwik' || key === 'easebuzz') return 'GOKWIK'
+  if (key === 'phonepe' || key === 'phone_pe') return 'PHONEPE'
+  return null
+}
+
 export function Orders() {
   useDocumentTitle('Orders')
   const navigate = useNavigate()
@@ -135,7 +143,7 @@ export function Orders() {
       ? 'DELAYED_DISPATCH'
       : searchParams.get('filter') === 'NDR'
       ? 'NDR'
-      : 'ALL'
+      : resolveGatewayFilter(searchParams.get('gateway')) ?? 'ALL'
   const initialTab: OrderTabKey = (searchParams.get('tab') as OrderTabKey) ||
     tabForStatus(searchParams.get('status') as OrderStatus | null)
   const [channelFilter, setChannelFilter] = useState<PaymentChannelFilter>(initialFilter)
@@ -208,12 +216,15 @@ export function Orders() {
 
   useEffect(() => {
     const f = searchParams.get('filter')
+    const gw = resolveGatewayFilter(searchParams.get('gateway'))
     if (f === 'PREPAID_DISPATCH' || f === 'NEEDS_DISPATCH') {
       setChannelFilter('NEEDS_DISPATCH')
     } else if (f === 'DELAYED_DISPATCH') {
       setChannelFilter('DELAYED_DISPATCH')
     } else if (f === 'NDR') {
       setChannelFilter('NDR')
+    } else if (gw) {
+      setChannelFilter(gw)
     }
     const tabParam = searchParams.get('tab') as OrderTabKey | null
     if (tabParam && ORDER_TABS.some((t) => t.key === tabParam)) {
@@ -529,23 +540,26 @@ export function Orders() {
     } else if (channelFilter === 'NDR') {
       list = list.filter((o) => isActiveNdrOrder(o))
     } else if (channelFilter === 'COD') {
-      list = list.filter((o) => o.paymentMethod === 'COD' || o.shipment?.paymentMode === 'COD')
+      list = list.filter((o) => !isPrepaidOrder(o))
     } else if (channelFilter === 'GOKWIK') {
       list = list.filter((o) => {
+        if (!isPrepaidOrder(o)) return false
         const gw = (o.paymentGateway || '').toLowerCase()
         const sc = (o.salesChannel || '').toLowerCase()
         const tags = (o.tags || '').toLowerCase()
         const prov = (o.paymentProvider || '').toLowerCase()
         const agg = (o.paymentAggregator || '').toLowerCase()
-        return (gw.includes('gokwik') || gw.includes('kwik') || gw.includes('easebuzz') || sc.includes('gokwik') || tags.includes('gokwik') || prov.includes('gokwik') || prov.includes('easebuzz') || agg.includes('gokwik')) && o.paymentMethod !== 'COD' && o.shipment?.paymentMode !== 'COD'
+        if (gw.includes('phonepe') || gw.includes('phone_pe') || prov.includes('phonepe')) return false
+        return gw.includes('gokwik') || gw.includes('kwik') || gw.includes('easebuzz') || sc.includes('gokwik') || tags.includes('gokwik') || prov.includes('gokwik') || prov.includes('easebuzz') || agg.includes('gokwik')
       })
     } else if (channelFilter === 'PHONEPE') {
       list = list.filter((o) => {
+        if (!isPrepaidOrder(o)) return false
         const gw = (o.paymentGateway || '').toLowerCase()
         const tags = (o.tags || '').toLowerCase()
         const agg = (o.paymentAggregator || '').toLowerCase()
         const prov = (o.paymentProvider || '').toLowerCase()
-        return (gw.includes('phonepe') || gw.includes('phone_pe') || tags.includes('phonepe') || agg.includes('phonepe') || prov.includes('phonepe')) && o.paymentMethod !== 'COD' && o.shipment?.paymentMode !== 'COD'
+        return gw.includes('phonepe') || gw.includes('phone_pe') || tags.includes('phonepe') || agg.includes('phonepe') || prov.includes('phonepe')
       })
     }
 

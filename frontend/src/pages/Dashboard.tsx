@@ -334,14 +334,16 @@ export function Dashboard() {
     (funnel?.logistics.inTransit ?? 0) +
     (funnel?.logistics.outForDelivery ?? 0)
   const failedDeliveryCount = funnel?.finalMile.failedDelivery ?? 0
-  // Backend transitOrders includes FAILED_DELIVERY; exclude it from the bar partition so it is not counted twice with stage 5.
-  const stage3ExclFailed = Math.max(0, stage3Total - failedDeliveryCount)
   const stage4Total = funnel?.finalMile.delivered ?? 0
-  const stage5Total =
-    failedDeliveryCount +
-    (funnel?.finalMile.rtoInitiated ?? 0) +
-    (funnel?.returns.requested ?? 0)
-  const pipelineTotal = stage1Total + stage2Total + stage3ExclFailed + stage4Total + stage5Total
+  const totalRtoFunnel = (funnel?.finalMile.rtoInitiated ?? 0) + (funnel?.finalMile.rtoDelivered ?? 0)
+  const totalReturnFunnel =
+    (funnel?.returns.requested ?? 0) +
+    (funnel?.returns.dispatched ?? 0) +
+    (funnel?.returns.received ?? 0) +
+    (funnel?.returns.refunded ?? 0)
+  const stage5Total = failedDeliveryCount + totalRtoFunnel + totalReturnFunnel
+  const stage6Cancelled = funnel?.finalMile.cancelled ?? 0
+  const pipelineTotal = stage1Total + stage2Total + stage3Total + stage4Total + stage5Total + stage6Cancelled
   const pipelineShare = (count: number) => (pipelineTotal > 0 ? `${((count / pipelineTotal) * 100).toFixed(1)}%` : '0.0%')
 
   const delhiveryTotal = stats?.carriers?.delhivery.totalShipments ?? stats?.carriers?.delhivery.total ?? 0
@@ -676,7 +678,7 @@ export function Dashboard() {
         <SalesTrendChart
           data={dailyTrend}
           periodLabel={periodMeta.summaryText}
-          bucketUnit={period === 'today' || period === 'yesterday' ? '2h' : 'day'}
+          bucketUnit={period === 'today' || period === 'yesterday' ? '2h' : period === 'all' ? 'month' : 'day'}
         />
 
         <DonutChartCard
@@ -733,8 +735,9 @@ export function Dashboard() {
             { key: 'delivered', label: 'Delivered', value: stage4Total, displayValue: fmtCount(stage4Total), color: 'var(--chart-emerald)', to: '/orders?tab=delivered' },
             { key: 'intake', label: 'Intake', value: stage1Total, displayValue: fmtCount(stage1Total), color: 'var(--chart-slate)', to: '/orders?tab=new' },
             { key: 'manifest', label: 'Manifest', value: stage2Total, displayValue: fmtCount(stage2Total), color: 'var(--chart-amber)', to: '/orders?tab=dispatch' },
-            { key: 'transit', label: 'In transit', value: stage3ExclFailed, displayValue: fmtCount(stage3ExclFailed), color: 'var(--chart-indigo)', to: '/orders?tab=transit' },
-            { key: 'exceptions', label: 'NDR & Returns', value: stage5Total, displayValue: fmtCount(stage5Total), color: 'var(--chart-crimson)', to: '/orders?filter=NDR' },
+            { key: 'transit', label: 'In transit', value: stage3Total, displayValue: fmtCount(stage3Total), color: 'var(--chart-indigo)', to: '/orders?tab=transit' },
+            { key: 'exceptions', label: 'NDR, RTO & Returns', value: stage5Total, displayValue: fmtCount(stage5Total), color: 'var(--chart-crimson)', to: '/orders?tab=return' },
+            { key: 'cancelled', label: 'Cancelled', value: stage6Cancelled, displayValue: fmtCount(stage6Cancelled), color: 'var(--muted)', to: '/orders?tab=cancel' },
           ]}
         />
 
@@ -793,13 +796,14 @@ export function Dashboard() {
         <div
           className="dash-pipe-distribution"
           role="img"
-          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3ExclFailed)}, Delivered ${pipelineShare(stage4Total)}, NDR and returns ${pipelineShare(stage5Total)}`}
+          aria-label={`Pipeline share: Intake ${pipelineShare(stage1Total)}, Manifest ${pipelineShare(stage2Total)}, In transit ${pipelineShare(stage3Total)}, Delivered ${pipelineShare(stage4Total)}, NDR, RTO and returns ${pipelineShare(stage5Total)}, Cancelled ${pipelineShare(stage6Cancelled)}`}
         >
           {stage1Total > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: stage1Total }} title={`Intake: ${fmtCount(stage1Total)} (${pipelineShare(stage1Total)})`} />}
           {stage2Total > 0 && <span className="dash-pipe-seg amber" style={{ flexGrow: stage2Total }} title={`Manifest: ${fmtCount(stage2Total)} (${pipelineShare(stage2Total)})`} />}
-          {stage3ExclFailed > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3ExclFailed }} title={`In transit (excl. NDR): ${fmtCount(stage3ExclFailed)} (${pipelineShare(stage3ExclFailed)})`} />}
+          {stage3Total > 0 && <span className="dash-pipe-seg blue" style={{ flexGrow: stage3Total }} title={`In transit: ${fmtCount(stage3Total)} (${pipelineShare(stage3Total)})`} />}
           {stage4Total > 0 && <span className="dash-pipe-seg green" style={{ flexGrow: stage4Total }} title={`Delivered: ${fmtCount(stage4Total)} (${pipelineShare(stage4Total)})`} />}
-          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR & Returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
+          {stage5Total > 0 && <span className="dash-pipe-seg red" style={{ flexGrow: stage5Total }} title={`NDR, RTO & Returns: ${fmtCount(stage5Total)} (${pipelineShare(stage5Total)})`} />}
+          {stage6Cancelled > 0 && <span className="dash-pipe-seg slate" style={{ flexGrow: stage6Cancelled, opacity: 0.45 }} title={`Cancelled: ${fmtCount(stage6Cancelled)} (${pipelineShare(stage6Cancelled)})`} />}
         </div>
 
         <div className="dash-pipeline-rail">
@@ -926,7 +930,7 @@ export function Dashboard() {
               </span>
               <span className="dash-stage-line">
                 <span>RTO · Returns</span>
-                <strong>{fmtCount(funnel?.finalMile.rtoInitiated ?? 0)} · {fmtCount(funnel?.returns.requested ?? 0)}</strong>
+                <strong>{fmtCount(totalRtoFunnel)} · {fmtCount(totalReturnFunnel)}</strong>
               </span>
             </div>
           </button>

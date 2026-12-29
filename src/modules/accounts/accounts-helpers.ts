@@ -6,6 +6,26 @@ export const IST_OFFSET_MS = 5.5 * 3600 * 1000;
 
 export type PaymentRailName = 'Delhivery' | 'EaseBuzz' | 'PhonePe' | 'Velocity';
 
+/** 'YYYY-MM' of an instant in IST (+05:30). */
+export function monthOf(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  const ist = new Date(d.getTime() + IST_OFFSET_MS);
+  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Human-readable month label (e.g. 'October 2026') for a 'YYYY-MM' key, independent of server TZ. */
+export function monthLabel(monthKey: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!m) return monthKey;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, 15)).toLocaleString('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 /** 'YYYY-MM' → the month's start and end instants in IST, plus a label. */
 export function monthRange(month: string): { start: Date; end: Date; label: string } {
   const m = /^(\d{4})-(\d{2})$/.exec(month);
@@ -93,6 +113,24 @@ export function isExchangeReplacement(order: {
   const bareName = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
   if (/-EX-FWD$/i.test(bareName)) return true;
   return (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD');
+}
+
+/** Duplicate Shopify draft order linked to a parent order (`paymentVerificationSource: 'duplicate_draft_of:#...'`). */
+export function isDuplicateDraft(order: {
+  paymentVerificationSource?: string | null;
+}): boolean {
+  return String(order?.paymentVerificationSource || '').startsWith('duplicate_draft_of:');
+}
+
+/** Real customer sale order: excludes ₹0 exchange replacements and duplicate draft orders. */
+export function isRealSaleOrder(order: {
+  paymentMethod?: string | null;
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
+  tags?: string | null;
+  paymentVerificationSource?: string | null;
+}): boolean {
+  return !isExchangeReplacement(order) && !isDuplicateDraft(order);
 }
 
 /** Extract parent order identifiers (legacy EX-FWD-<id> and Shopify #<Order>-EX-FWD name / Parent tag). */

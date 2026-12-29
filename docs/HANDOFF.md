@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-29 (COD refund page: no phone digits, UPI name lookup, link only to the order's own contacts, new layout)  
+> **Last Verified**: 2026-12-29 (Phase 1 P0 Reports & Overview data-accuracy fixes: canonical real-sale filtering, IST month bucketing, mutually exclusive status/gateway buckets, bank-reconciled receipts, Remittances >200 totals)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -285,6 +285,12 @@ cmd.exe /c "cd frontend && npm run build"
 - **When it stays quiet:** a person replied (desk or Gmail) or is assigned, order not delivered / 7-day window over, open return, frustrated tone, critical exchange, mail older than 24h, backfill scans, bulk/own-domain senders, or 5 automatic mails to that address in a day. Switches: **Support Desk → Rules** (`autoAcknowledge`, `aiReturnAssistant`). Order/delay/refund status replies remain opt-in.
 - **Threading:** all sends use `threadReplyHeaders` (thread id, `In-Reply-To`, `References` chain, same subject); the desk no longer lets a subject edit split a Gmail thread.
 - **Verified locally:** 91 Vitest files / 986 tests; end-to-end on PostgreSQL 17 with a fake Gmail (64 checks) and Support Desk in Chromium. Not tested against live Gmail or a live Muse key.
+
+### 2026-12-29 — Reports & Overview Phase 1 P0 Data Accuracy Fixes
+- **Canonical helpers (`src/modules/accounts/accounts-helpers.ts`):** Added `isDuplicateDraft()`, `isRealSaleOrder()` (`!isExchangeReplacement && !isDuplicateDraft`), and centralized IST (+05:30) `monthOf()` / `monthLabel()` (re-exported from `monthly-pack.service.ts`).
+- **Analytics P&L, Courier, State & Account Strategist (`src/modules/analytics/analytics.service.ts`):** Excluded exchanges and duplicate drafts across all tabs; switched monthly bucketing to IST `monthOf()`; replaced loose `/rto|cancelled|cancel/i` tag regex and double seller-cancel deduction with mutually exclusive `classifyAnalyticsOutcome()` (so GoKwik `Low RTO` / `High RTO` risk tags and NDRs never trigger RTO/Cancel); replaced fabricated `receivedPayment` with bank-reconciled `paymentReceivedAmount` (UTR/remittance required) net of refunds; used actual `forwardCharge`/`rtoCharge`/`return.shippingCharge` (no ₹106.44 on unshipped orders, no `reversalAmount` weight credit as RTO freight, no ₹38 COD fee on cancelled/RTO); restricted `courierReport` to manifested shipments; removed hardcoded `98.7%` score, static `"184 prepaid orders"` rec, and phantom `ACTIVE` cron schedules; switched COD/Prepaid checks to `isPrepaidOrder()`.
+- **Overview, All-Time Trend, Orders Drilldowns & Tab Counts (`src/routes/api-dashboard.ts`, `src/modules/analytics/daily-trend.ts`, `frontend/src/pages/Dashboard.tsx`, `frontend/src/pages/Orders.tsx`, `src/modules/orders/order.service.ts`):** Excluded duplicate drafts & exchanges from `saleOrders`, `totalOrders`, `dailyTrend`, and `funnel`; excluded exchanges/cancelled returns from `totalReturnsCount`; made GoKwik/PhonePe/Direct and lifecycle funnel buckets mutually exclusive (`sum === totalOrders`, no NDR double-count, `cancelled`/`rtoDelivered`/returns included); changed `period === 'all'` trend to monthly IST aggregation across full history; wired `/orders?gateway=` into `Orders.tsx`; added missing `returns.isExchange`, `shipment.codRemitted`, `shopifyOrderId`, `shopifyOrderName`, `paymentVerificationSource` fields in `getOrderTabCounts()`.
+- **Monthly Pack & Remittances (`src/modules/accounts/monthly-pack.service.ts`, `src/modules/accounts/accounts-report.service.ts`, `src/routes/accounts.ts`, `frontend/src/pages/Remittances.tsx`):** Excluded `duplicate_draft_of:` in Monthly Pack; computed full uncapped per-provider `deliveredUnremittedSummary` before slicing to 200 rows, excluded `RTO_INITIATED`, required bank UTR, and passed explicit IST `{ start, end }` bounds into `buildReportData()`.
 
 ---
 

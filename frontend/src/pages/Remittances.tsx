@@ -131,13 +131,21 @@ export function Remittances() {
     return (provider === 'All history' || provider === source) && (!search || text.includes(search.toLowerCase())) && (filter === 'All statuses' || filter === state)
   }), [query.data, provider, search, filter])
   const deliveredUnremittedAll = query.data?.deliveredUnremitted || []
+  const serverUnremittedSummary = query.data?.deliveredUnremittedSummary
   const pendingByProvider = useMemo(() => {
+    if (serverUnremittedSummary?.byProvider) {
+      const counts: Record<string, number> = { 'All history': serverUnremittedSummary.count }
+      for (const [key, stats] of Object.entries(serverUnremittedSummary.byProvider)) {
+        counts[key] = stats.count
+      }
+      return counts
+    }
     const counts: Record<string, number> = { 'All history': deliveredUnremittedAll.length }
     for (const row of deliveredUnremittedAll) {
       counts[row.provider] = (counts[row.provider] || 0) + 1
     }
     return counts
-  }, [deliveredUnremittedAll])
+  }, [deliveredUnremittedAll, serverUnremittedSummary])
   const deliveredUnremitted = useMemo(
     () =>
       deliveredUnremittedAll.filter((r) => {
@@ -150,8 +158,18 @@ export function Remittances() {
       }),
     [deliveredUnremittedAll, provider, search]
   )
-  const unremittedTotal = deliveredUnremitted.reduce((sum, r) => sum + (r.amount || 0), 0)
-  const unremittedOverdue = deliveredUnremitted.filter((r) => r.daysPending >= 7).length
+  const useServerTotals = !search.trim() && Boolean(serverUnremittedSummary)
+  const providerServerStats =
+    provider === 'All history'
+      ? serverUnremittedSummary
+      : serverUnremittedSummary?.byProvider?.[provider] ?? (serverUnremittedSummary?.byProvider ? { count: 0, totalAmount: 0, overdueCount: 0 } : undefined)
+  const unremittedCount = useServerTotals && providerServerStats ? providerServerStats.count : deliveredUnremitted.length
+  const unremittedTotal = useServerTotals && providerServerStats
+    ? providerServerStats.totalAmount
+    : deliveredUnremitted.reduce((sum, r) => sum + (r.amount || 0), 0)
+  const unremittedOverdue = useServerTotals && providerServerStats
+    ? providerServerStats.overdueCount
+    : deliveredUnremitted.filter((r) => r.daysPending >= 7).length
 
   const metric = (name: string) => query.data?.summary?.find((r) => r.label === name)?.value ?? '—'
   return <div className="remittance-workspace">
@@ -357,7 +375,7 @@ export function Remittances() {
     )}
     <Panel>
       <PanelHeading
-        title={`Delivered · Payment not remitted (${deliveredUnremitted.length})`}
+        title={`Delivered · Payment not remitted (${unremittedCount}${unremittedCount > deliveredUnremitted.length ? ` · showing ${deliveredUnremitted.length}` : ''})`}
         action={
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {unremittedOverdue > 0 && (

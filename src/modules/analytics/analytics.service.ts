@@ -2,6 +2,122 @@ import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
 import { resendService } from '../email/resend.service';
+import { isRealSaleOrder, monthLabel, monthOf } from '../accounts/accounts-helpers';
+import {
+  isHighRtoCancel,
+  isPrepaidOrder,
+  orderTagTokens,
+  resolveCourierStage,
+} from '../orders/order-tabs';
+
+export type AnalyticsOrderOutcome =
+  | 'CANCELLED'
+  | 'RTO'
+  | 'CUSTOMER_RETURN'
+  | 'DELIVERED'
+  | 'IN_TRANSIT';
+
+const SELLER_CANCEL_TOKENS = new Set(['cancel_by_seller', 'seller_cancelled', 'out_of_stock']);
+
+/**
+ * Mutually exclusive canonical order outcome for analytics & P&L reporting.
+ * Never uses loose substring regexes on tags (so GoKwik `Low RTO` / `High RTO`
+ * risk tags never falsely classify an order as RTO or Cancelled).
+ */
+export function classifyAnalyticsOutcome(order: {
+  status?: string | null;
+  tags?: string | null;
+  deliveredAt?: Date | string | null;
+  shipment?: {
+    status?: string | null;
+    waybillNumber?: string | null;
+    trackingStatus?: string | null;
+    trackingUpdatedAt?: Date | string | null;
+    courier?: string | null;
+  } | null;
+  returns?: Array<{ returnStatus?: string | null; isExchange?: boolean | null }> | null;
+}): { outcome: AnalyticsOrderOutcome; isSellerCancel: boolean; isExchange: boolean } {
+  const status = order.status || '';
+  const stage = resolveCourierStage(order);
+  const returns = order.returns || [];
+  const hasCustomerReturn = returns.some((r) => !r.isExchange && r.returnStatus !== 'CANCELLED');
+  const isExchange =
+    status === 'EXCHANGE_REQUESTED' ||
+    returns.some((r) => Boolean(r.isExchange) && r.returnStatus !== 'CANCELLED');
+
+  if (status === 'RTO_INITIATED' || status === 'RTO_DELIVERED' || stage === 'rto') {
+    return { outcome: 'RTO', isSellerCancel: false, isExchange };
+  }
+
+  const awaitingPickup = stage === 'none' || stage === 'label';
+  const isPreShipRefundCancel =
+    status === 'REFUNDED' && !hasCustomerReturn && !order.deliveredAt && awaitingPickup;
+  if (
+    status === 'CANCELLED' ||
+    stage === 'cancel' ||
+    (isHighRtoCancel(order) && awaitingPickup) ||
+    isPreShipRefundCancel
+  ) {
+    const isSellerCancel = orderTagTokens(order.tags).some((t) => SELLER_CANCEL_TOKENS.has(t));
+    return { outcome: 'CANCELLED', isSellerCancel, isExchange };
+  }
+
+  if (
+    hasCustomerReturn ||
+    status === 'RETURN_REQUESTED' ||
+    status === 'RETURN_DISPATCHED' ||
+    status === 'RETURN_RECEIVED' ||
+    status === 'REFUNDED'
+  ) {
+    return { outcome: 'CUSTOMER_RETURN', isSellerCancel: false, isExchange };
+  }
+
+  if (status === 'DELIVERED' || stage === 'delivered' || Boolean(order.deliveredAt)) {
+    return { outcome: 'DELIVERED', isSellerCancel: false, isExchange };
+  }
+
+  return { outcome: 'IN_TRANSIT', isSellerCancel: false, isExchange };
+}
+
+function orderUnitQty(order: { items?: Array<{ quantity?: number | null }> | null }): number {
+  if (!order.items || order.items.length === 0) return 0;
+  return order.items.reduce((sum, item) => sum + (item.quantity || 0), 0);
+}
+
+function hasBankReceiptEvidence(order: {
+  paymentReceivedAt?: Date | string | null;
+  paymentReceivedUtr?: string | null;
+  shipment?: { codRemitted?: boolean | null; codRemittanceRef?: string | null } | null;
+}): boolean {
+  if (!order.paymentReceivedAt) return false;
+  if (String(order.paymentReceivedUtr || '').trim()) return true;
+  return Boolean(order.shipment?.codRemitted && String(order.shipment?.codRemittanceRef || '').trim());
+}
+
+function actualForwardShippingCost(order: {
+  actualShippingCost?: number | null;
+  shipment?: {
+    waybillNumber?: string | null;
+    status?: string | null;
+    forwardCharge?: number | null;
+    netBilledCost?: number | null;
+  } | null;
+}): number {
+  if (!order.shipment?.waybillNumber || order.shipment.status === 'CANCELLED') return 0;
+  const cost = order.shipment.forwardCharge ?? order.shipment.netBilledCost ?? order.actualShippingCost ?? 0;
+  return Number.isFinite(cost) && cost > 0 ? cost : 0;
+}
+
+function actualReverseShippingCost(order: {
+  shipment?: { rtoCharge?: number | null } | null;
+  returns?: Array<{ returnStatus?: string | null; shippingCharge?: number | null }> | null;
+}): number {
+  const rtoCost = Number(order.shipment?.rtoCharge || 0);
+  const returnCost = (order.returns || [])
+    .filter((r) => r.returnStatus !== 'CANCELLED')
+    .reduce((sum, r) => sum + Number(r.shippingCharge || 0), 0);
+  return Math.max(0, rtoCost) + Math.max(0, returnCost);
+}
 
 export interface DistributeReportOptions {
   recipientEmail: string;
@@ -20,15 +136,23 @@ export class AnalyticsService {
    * - Distribution Schedule & Audit Status (/agency-report-distribution-agent)
    */
   async computeComprehensiveAnalyticsReport() {
-    const allOrders = await prisma.order.findMany({
+    const allOrdersRaw = await prisma.order.findMany({
       include: { items: true, shipment: true, returns: true },
       orderBy: { shopifyCreatedAt: 'asc' },
     });
 
-    const processedRefunds = await prisma.return.findMany({
+    // Exclude ₹0 exchange replacements and duplicate draft orders across all analytics views.
+    const allOrders = allOrdersRaw.filter((o) => isRealSaleOrder(o));
+    const realOrderIds = new Set(allOrders.map((o) => o.id));
+    const outcomeByOrderId = new Map(allOrders.map((o) => [o.id, classifyAnalyticsOutcome(o)]));
+
+    const processedRefundsRaw = await prisma.return.findMany({
       where: { refundStatus: 'PROCESSED' },
-      select: { refundAmount: true },
+      select: { orderId: true, refundAmount: true },
     });
+    const processedRefunds = processedRefundsRaw.filter(
+      (r) => r.orderId == null || realOrderIds.has(r.orderId)
+    );
     const totalProcessedRefunds = Math.round(
       processedRefunds.reduce((sum, r) => sum + (r.refundAmount || 0), 0) * 100
     ) / 100;
@@ -36,35 +160,32 @@ export class AnalyticsService {
     const totalAllOrders = allOrders.length;
 
     // ─────────────────────────────────────────────────────────────
-    // 1. Monthly Financial P&L Breakdown
+    // 1. Monthly Financial P&L Breakdown (IST +05:30)
     // ─────────────────────────────────────────────────────────────
     const monthMap: Record<
       string,
       {
         monthKey: string;
         label: string;
-        dateObj: Date;
         orders: typeof allOrders;
       }
     > = {};
 
     for (const order of allOrders) {
-      const d = new Date(order.shopifyCreatedAt || order.createdAt);
-      const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const monthLabel = d.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+      const monthKey = monthOf(order.shopifyCreatedAt || order.createdAt);
+      if (!monthKey) continue;
 
       if (!monthMap[monthKey]) {
         monthMap[monthKey] = {
           monthKey,
-          label: monthLabel,
-          dateObj: new Date(d.getFullYear(), d.getMonth(), 1),
+          label: monthLabel(monthKey),
           orders: [],
         };
       }
       monthMap[monthKey].orders.push(order);
     }
 
-    const sortedMonths = Object.values(monthMap).sort((a, b) => a.dateObj.getTime() - b.dateObj.getTime());
+    const sortedMonths = Object.values(monthMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 
     let prevMonthGross = 0;
     let latestMonthGrowthRate = 0;
@@ -72,15 +193,12 @@ export class AnalyticsService {
     const monthlyReport = sortedMonths.map((m, idx) => {
       const mOrders = m.orders;
       const noOfOrders = mOrders.length;
-      const prepaidOrders = mOrders.filter((o) => o.paymentMethod !== 'COD');
+      const prepaidOrders = mOrders.filter((o) => isPrepaidOrder(o));
       const prepaidCount = prepaidOrders.length;
       const prepaidPercent = noOfOrders > 0 ? Math.round((prepaidCount / noOfOrders) * 1000) / 10 : 0;
 
       const grossAmount = Math.round(mOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100) / 100;
-      const grossQty = mOrders.reduce(
-        (sum, o) => sum + (o.items && o.items.length > 0 ? o.items.reduce((s, i) => s + (i.quantity || 1), 0) : 1),
-        0
-      );
+      const grossQty = mOrders.reduce((sum, o) => sum + orderUnitQty(o), 0);
 
       // Month-over-month growth calculation
       if (idx > 0 && prevMonthGross > 0) {
@@ -88,68 +206,76 @@ export class AnalyticsService {
       }
       prevMonthGross = grossAmount;
 
-      // RTO, Cancel, RVP
-      const rtoOrCancelledOrders = mOrders.filter(
-        (o) =>
-          ['CANCELLED', 'RTO_INITIATED', 'RTO_DELIVERED', 'FAILED_DELIVERY'].includes(o.status) ||
-          (o.tags && /rto|cancelled|cancel/i.test(o.tags))
-      );
+      // Mutually exclusive outcome buckets (zero overlap between seller cancels and RTO/Cancel/RVP)
+      const sellerCancelOrders = mOrders.filter((o) => {
+        const c = outcomeByOrderId.get(o.id)!;
+        return c.outcome === 'CANCELLED' && c.isSellerCancel;
+      });
+      const rtoOrCancelledOrders = mOrders.filter((o) => {
+        const c = outcomeByOrderId.get(o.id)!;
+        return (
+          c.outcome === 'RTO' ||
+          c.outcome === 'CUSTOMER_RETURN' ||
+          (c.outcome === 'CANCELLED' && !c.isSellerCancel)
+        );
+      });
+
       const rtoCancelAmount =
         Math.round(rtoOrCancelledOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100) / 100;
-      const rtoCancelQty = rtoOrCancelledOrders.reduce(
-        (sum, o) => sum + (o.items && o.items.length > 0 ? o.items.reduce((s, i) => s + (i.quantity || 1), 0) : 1),
-        0
-      );
+      const rtoCancelQty = rtoOrCancelledOrders.reduce((sum, o) => sum + orderUnitQty(o), 0);
 
-      // Cancel by Seller
-      const sellerCancelOrders = mOrders.filter(
-        (o) => o.tags && /cancel_by_seller|seller_cancelled|out_of_stock/i.test(o.tags)
-      );
       const sellerCancelAmount =
         Math.round(sellerCancelOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100) / 100;
-      const sellerCancelQty = sellerCancelOrders.reduce(
-        (sum, o) => sum + (o.items && o.items.length > 0 ? o.items.reduce((s, i) => s + (i.quantity || 1), 0) : 1),
-        0
-      );
+      const sellerCancelQty = sellerCancelOrders.reduce((sum, o) => sum + orderUnitQty(o), 0);
 
       // Forward Sales [A]
       const forwardSalesAmount = Math.max(0, Math.round((grossAmount - rtoCancelAmount - sellerCancelAmount) * 100) / 100);
       const forwardSalesQty = Math.max(0, grossQty - rtoCancelQty - sellerCancelQty);
 
-      // Forward Shipping Cost [B]
+      // Forward Shipping Cost [B]: actual/billed forward freight for manifested shipments only (never unshipped/cancelled)
       const shippingCostF =
-        Math.round(
-          mOrders.reduce((sum, o) => {
-            const cost = o.shipment?.initialCost || o.shipment?.netBilledCost || o.actualShippingCost || 106.44;
-            return sum + cost;
-          }, 0) * 100
-        ) / 100;
+        Math.round(mOrders.reduce((sum, o) => sum + actualForwardShippingCost(o), 0) * 100) / 100;
 
-      // Reverse Shipping Cost [C]
+      // Reverse / RTO Shipping Cost [C]: actual rtoCharge + return shippingCharge (never reversalAmount credit)
       const shippingCostR =
-        Math.round(
-          rtoOrCancelledOrders.reduce((sum, o) => {
-            const revCost = o.shipment?.reversalAmount || 95.0;
-            return sum + revCost;
-          }, 0) * 100
-        ) / 100;
+        Math.round(mOrders.reduce((sum, o) => sum + actualReverseShippingCost(o), 0) * 100) / 100;
 
-      // COD Collection Fees [D] (₹38 standard COD collection fee)
-      const codOrders = mOrders.filter((o) => o.paymentMethod === 'COD');
-      const codCollectionFee = Math.round(codOrders.length * 38.0 * 100) / 100;
+      // COD Collection Fees [D]: only for delivered COD orders (never cancelled/RTO/unshipped)
+      const collectedCodOrders = mOrders.filter((o) => {
+        if (isPrepaidOrder(o)) return false;
+        const c = outcomeByOrderId.get(o.id)!;
+        return c.outcome === 'DELIVERED' || c.outcome === 'CUSTOMER_RETURN';
+      });
+      const codCollectionFee = Math.round(collectedCodOrders.length * 38.0 * 100) / 100;
 
-      // Payment Gateway Fee [E] (Prefer real gatewayFee if available, else 2% estimated)
+      // Payment Gateway Fee [E]: real gatewayFee when recorded; else 2% estimate only on paid/verified non-cancelled prepaid
       const paymentGatewayFee =
         Math.round(
           mOrders.reduce((sum, o) => {
-            if (o.paymentMethod === 'COD') return sum;
+            if (!isPrepaidOrder(o)) return sum;
             if (o.gatewayFee != null) return sum + o.gatewayFee;
-            return sum + (o.totalAmount || 0) * 0.02;
+            const c = outcomeByOrderId.get(o.id)!;
+            if (c.outcome === 'CANCELLED') return sum;
+            const paid = o.paymentVerified || (o.financialStatus || '').toLowerCase() === 'paid';
+            return paid ? sum + (o.totalAmount || 0) * 0.02 : sum;
           }, 0) * 100
         ) / 100;
 
-      // Received Payment [F = A - E]
-      const receivedPayment = Math.max(0, Math.round((forwardSalesAmount - paymentGatewayFee) * 100) / 100);
+      // Received Payment: actual bank-reconciled receipts (requiring UTR/remittance evidence) net of processed refunds
+      const bankCredits = mOrders.reduce((sum, o) => {
+        if (!hasBankReceiptEvidence(o)) return sum;
+        const amt = Number(o.paymentReceivedAmount ?? o.shipment?.codRemittedAmount ?? 0);
+        return sum + (Number.isFinite(amt) && amt > 0 ? amt : 0);
+      }, 0);
+      const monthRefunds = mOrders.reduce(
+        (sum, o) =>
+          sum +
+          (o.returns || [])
+            .filter((r) => r.refundStatus === 'PROCESSED')
+            .reduce((rs, r) => rs + Number(r.refundAmount || 0), 0),
+        0
+      );
+      const receivedPayment = Math.max(0, Math.round((bankCredits - monthRefunds) * 100) / 100);
 
       return {
         month: m.label,
@@ -174,7 +300,7 @@ export class AnalyticsService {
     });
 
     // ─────────────────────────────────────────────────────────────
-    // 2. Courier Performance Breakdown
+    // 2. Courier Performance Breakdown (manifested shipments only)
     // ─────────────────────────────────────────────────────────────
     const courierMap: Record<
       string,
@@ -187,8 +313,10 @@ export class AnalyticsService {
     > = {};
 
     for (const order of allOrders) {
-      const isVel = isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber);
-      let courierName = isVel ? 'Velocity' : order.shipment?.courier?.trim() || 'Delhivery';
+      if (!order.shipment?.waybillNumber || order.shipment.status === 'CANCELLED') continue;
+
+      const isVel = isVelocityCourier(order.shipment.courier, order.shipment.labelUrl, order.shipment.waybillNumber);
+      let courierName = isVel ? 'Velocity' : order.shipment.courier?.trim() || 'Delhivery';
       if (!isVel) {
         if (courierName.toLowerCase().includes('delhivery')) courierName = 'Delhivery';
         else if (courierName.toLowerCase().includes('ekart')) courierName = 'Ekart Logistics';
@@ -204,17 +332,12 @@ export class AnalyticsService {
         };
       }
 
-      const cost = order.shipment?.netBilledCost || order.shipment?.initialCost || order.actualShippingCost || 106.44;
+      const cost = actualForwardShippingCost(order) + Math.max(0, Number(order.shipment.rtoCharge || 0));
       courierMap[courierName].orders.push(order);
       courierMap[courierName].totalCost += cost;
 
-      const isRto =
-        order.status === 'RTO_INITIATED' ||
-        order.status === 'RTO_DELIVERED' ||
-        order.shipment?.status === 'RTO' ||
-        (order.shipment?.trackingStatus && /rto|return/i.test(order.shipment.trackingStatus));
-
-      if (isRto) {
+      const c = outcomeByOrderId.get(order.id)!;
+      if (c.outcome === 'RTO') {
         courierMap[courierName].rtoOrders += 1;
       }
     }
@@ -263,14 +386,12 @@ export class AnalyticsService {
       .map((s) => {
         const orderCount = s.orders.length;
         const grossRevenue = Math.round(s.orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100) / 100;
-        const prepaidCount = s.orders.filter((o) => o.paymentMethod !== 'COD').length;
+        const prepaidCount = s.orders.filter((o) => isPrepaidOrder(o)).length;
         const codCount = orderCount - prepaidCount;
         const percentage = totalAllOrders > 0 ? Math.round((orderCount / totalAllOrders) * 1000) / 10 : 0;
 
-        const deliveredCount = s.orders.filter((o) => o.status === 'DELIVERED').length;
-        const rtoCount = s.orders.filter((o) =>
-          ['RTO_INITIATED', 'RTO_DELIVERED', 'FAILED_DELIVERY'].includes(o.status)
-        ).length;
+        const deliveredCount = s.orders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'DELIVERED').length;
+        const rtoCount = s.orders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'RTO').length;
         const rtoRate = orderCount > 0 ? Math.round((rtoCount / orderCount) * 1000) / 10 : 0;
 
         const topCities = Array.from(s.cities).slice(0, 4);
@@ -293,27 +414,34 @@ export class AnalyticsService {
       .sort((a, b) => b.orderCount - a.orderCount);
 
     // ─────────────────────────────────────────────────────────────
-    // 4. Executive Totals & Insights (/agency-analytics-reporter)
+    // 4. Executive Totals & Insights
     // ─────────────────────────────────────────────────────────────
     const totalGrossRevenue = Math.round(allOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100) / 100;
-    const totalPrepaidOrders = allOrders.filter((o) => o.paymentMethod !== 'COD').length;
+    const totalPrepaidOrders = allOrders.filter((o) => isPrepaidOrder(o)).length;
     const totalCodOrders = totalAllOrders - totalPrepaidOrders;
-    const totalShippingSpend = Math.round(courierReport.reduce((sum, c) => sum + c.totalCost, 0) * 100) / 100;
+    const totalShippingSpend =
+      Math.round(monthlyReport.reduce((sum, m) => sum + m.shippingCostF + m.shippingCostR, 0) * 100) / 100;
     const totalGatewayFee =
+      Math.round(monthlyReport.reduce((sum, m) => sum + m.paymentGatewayFee, 0) * 100) / 100;
+
+    const totalDeliveredOrders = allOrders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'DELIVERED').length;
+    const totalRtoOrders = allOrders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'RTO').length;
+
+    // Realized net margin starts from delivered/customer-returned orders (never uncollected cancelled/RTO orders)
+    const recognizedSalesRevenue =
       Math.round(
-        allOrders.reduce((sum, o) => {
-          if (o.paymentMethod === 'COD') return sum;
-          return sum + (o.gatewayFee ?? (o.totalAmount || 0) * 0.02);
-        }, 0) * 100
+        allOrders
+          .filter((o) => {
+            const out = outcomeByOrderId.get(o.id)!.outcome;
+            return out === 'DELIVERED' || out === 'CUSTOMER_RETURN';
+          })
+          .reduce((sum, o) => sum + (o.totalAmount || 0), 0) * 100
       ) / 100;
 
-    const totalDeliveredOrders = allOrders.filter((o) => o.status === 'DELIVERED').length;
-    const totalRtoOrders = courierReport.reduce((sum, c) => sum + c.totalRtoOrders, 0);
-
     const realizedNetMargin =
-      Math.round((totalGrossRevenue - totalShippingSpend - totalGatewayFee - totalProcessedRefunds) * 100) / 100;
+      Math.round((recognizedSalesRevenue - totalShippingSpend - totalGatewayFee - totalProcessedRefunds) * 100) / 100;
     const netMarginPercent =
-      totalGrossRevenue > 0 ? Math.round((realizedNetMargin / totalGrossRevenue) * 1000) / 10 : 0;
+      recognizedSalesRevenue > 0 ? Math.round((realizedNetMargin / recognizedSalesRevenue) * 1000) / 10 : 0;
     const averageOrderValue =
       totalAllOrders > 0 ? Math.round((totalGrossRevenue / totalAllOrders) * 100) / 100 : 0;
     const deliverySuccessRate =
@@ -322,6 +450,41 @@ export class AnalyticsService {
         : 0;
     const rtoLossRate = totalAllOrders > 0 ? Math.round((totalRtoOrders / totalAllOrders) * 1000) / 10 : 0;
 
+    // Compute real data quality score from actual audit completeness across orders
+    const qualityRatios: number[] = [];
+    if (totalAllOrders > 0) {
+      const geoComplete = allOrders.filter(
+        (o) => Boolean((o.customerState || '').trim()) && Boolean((o.customerPincode || '').trim())
+      ).length;
+      qualityRatios.push(geoComplete / totalAllOrders);
+    }
+    const manifestedOrders = allOrders.filter(
+      (o) => Boolean(o.shipment?.waybillNumber) && o.shipment?.status !== 'CANCELLED'
+    );
+    if (manifestedOrders.length > 0) {
+      const freightAudited = manifestedOrders.filter(
+        (o) => o.shipment?.shippingCostSource === 'ACTUAL' || o.shippingAudited
+      ).length;
+      qualityRatios.push(freightAudited / manifestedOrders.length);
+    }
+    const deliveredRealOrders = allOrders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'DELIVERED');
+    if (deliveredRealOrders.length > 0) {
+      const receiptBacked = deliveredRealOrders.filter((o) => hasBankReceiptEvidence(o)).length;
+      qualityRatios.push(receiptBacked / deliveredRealOrders.length);
+    }
+    const dataQualityScore =
+      qualityRatios.length > 0
+        ? Math.round((qualityRatios.reduce((s, r) => s + r, 0) / qualityRatios.length) * 1000) / 10
+        : 100;
+
+    const settledPrepaidCount = allOrders.filter((o) => isPrepaidOrder(o) && hasBankReceiptEvidence(o)).length;
+    const pendingPrepaidCount = allOrders.filter((o) => {
+      if (!isPrepaidOrder(o)) return false;
+      const out = outcomeByOrderId.get(o.id)!.outcome;
+      return out === 'DELIVERED' && !hasBankReceiptEvidence(o);
+    }).length;
+    const codOrderRatio = totalAllOrders > 0 ? Math.round((totalCodOrders / totalAllOrders) * 1000) / 10 : 0;
+
     const executiveInsights = {
       realizedNetMargin,
       netMarginPercent,
@@ -329,27 +492,33 @@ export class AnalyticsService {
       deliverySuccessRate,
       rtoLossRate,
       momGrowthRate: latestMonthGrowthRate,
-      dataQualityScore: 98.7,
+      dataQualityScore,
       totalRefundsDebited: totalProcessedRefunds,
       totalGatewayFeeDeducted: totalGatewayFee,
       strategicRecommendations: [
         {
-          priority: 'HIGH' as const,
-          title: 'COD RTO Friction Elimination',
-          action: 'Enforce Automated WhatsApp Delivery Confirmation for COD orders above ₹1,200',
-          impact: 'Mitigates up to 35% of reverse freight spend across high-RTO districts.',
+          priority: (rtoLossRate >= 15 ? 'HIGH' : 'MEDIUM') as 'HIGH' | 'MEDIUM',
+          title: 'COD RTO Friction Control',
+          action:
+            totalRtoOrders > 0
+              ? `${totalRtoOrders} RTO order(s) recorded (${rtoLossRate}% RTO rate, ${codOrderRatio}% COD share); confirm high-value COD orders via WhatsApp before manifest`
+              : `0 RTO orders recorded across ${totalAllOrders} real order(s); maintain pre-dispatch COD confirmation`,
+          impact: 'Reduces reverse freight leakage and protects realized margin.',
         },
         {
-          priority: 'MEDIUM' as const,
-          title: 'Gateway Fee & Settlement Automation',
-          action: '184 prepaid orders reconciled against GoKwik daily net bank credits with 18% GST audit trail',
-          impact: 'Preserves 100% accounting transparency between bank deposits and gross order GMV.',
+          priority: (pendingPrepaidCount > 0 ? 'HIGH' : 'MEDIUM') as 'HIGH' | 'MEDIUM',
+          title: 'Prepaid Bank Settlement Reconciliation',
+          action:
+            pendingPrepaidCount > 0
+              ? `${settledPrepaidCount} prepaid order(s) have bank UTR evidence; ${pendingPrepaidCount} delivered prepaid order(s) still await gateway settlement matching`
+              : `${settledPrepaidCount} prepaid order(s) reconciled with bank UTR evidence and 0 delivered prepaid orders pending settlement`,
+          impact: 'Keeps bank receipts aligned with delivered sales.',
         },
         {
           priority: 'GROWTH' as const,
-          title: 'High-Value Customer Retention (NRR)',
-          action: 'Activate VIP Early Access and cross-sell nudges for repeat buyer cohorts',
-          impact: 'Accelerates customer lifetime value (LTV) and boosts Net Revenue Retention over 120%.',
+          title: 'High-Value Customer Retention',
+          action: 'Focus repeat-purchase incentives on delivered single-order buyers and VIP cohorts',
+          impact: 'Grows customer lifetime value (LTV) without additional acquisition spend.',
         },
       ],
     };
@@ -395,11 +564,13 @@ export class AnalyticsService {
       }
 
       const acc = customerAccountMap.get(phoneKey)!;
+      const c = outcomeByOrderId.get(o.id)!;
       acc.orderCount += 1;
-      if (o.status === 'DELIVERED') acc.deliveredCount += 1;
-      if (['RTO_INITIATED', 'RTO_DELIVERED', 'FAILED_DELIVERY'].includes(o.status)) acc.rtoCount += 1;
+      if (c.outcome === 'DELIVERED') acc.deliveredCount += 1;
+      if (c.outcome === 'RTO') acc.rtoCount += 1;
       acc.lifetimeGross += o.totalAmount || 0;
-      if (o.paymentMethod) acc.paymentMethods.add(o.paymentMethod);
+      if (isPrepaidOrder(o)) acc.paymentMethods.add('Pre-paid');
+      else acc.paymentMethods.add('COD');
 
       const d = new Date(o.shopifyCreatedAt || o.createdAt);
       if (d > acc.lastOrderAt) {
@@ -564,17 +735,17 @@ export class AnalyticsService {
     const distributionSchedule = {
       dailyReport: {
         name: 'Daily Operations & Territory Digest',
-        cron: '0 8 * * 1-5',
-        humanSchedule: 'Monday to Friday at 8:00 AM IST',
+        cron: 'MANUAL',
+        humanSchedule: 'On-demand manual trigger (not auto-scheduled)',
         targetAudience: 'Operations, Logistics & Territory Leads',
-        status: 'ACTIVE',
+        status: 'NOT_SCHEDULED',
       },
       weeklyReport: {
         name: 'Weekly Executive Strategic Summary',
-        cron: '0 7 * * 1',
-        humanSchedule: 'Every Monday at 7:00 AM IST',
+        cron: 'MANUAL',
+        humanSchedule: 'On-demand manual trigger (not auto-scheduled)',
         targetAudience: 'Executive Leadership & Finance',
-        status: 'ACTIVE',
+        status: 'NOT_SCHEDULED',
       },
       lastDistribution: lastDistribution
         ? {

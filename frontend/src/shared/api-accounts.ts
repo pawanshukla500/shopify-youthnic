@@ -82,7 +82,13 @@ export interface AccountsOverview {
   label: string
   summary: Array<{ label: string; value: number | string; note?: string }>
   deliveredUnremitted?: DeliveredUnremittedItem[]
-  deliveredUnremittedSummary?: { count: number; totalAmount: number; overdueCount: number }
+  deliveredUnremittedSummary?: {
+    count: number
+    totalAmount: number
+    overdueCount: number
+    truncated?: boolean
+    byProvider?: Record<string, { count: number; totalAmount: number; overdueCount: number }>
+  }
   openOrders: Array<{ orderNo: string; paymentMode: 'COD' | 'Prepaid'; orderValue: number; pending: string }>
   recipients: string[]
   reportSentAt: { sentAt: string; to: string[] } | null

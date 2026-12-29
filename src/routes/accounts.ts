@@ -48,7 +48,7 @@ import {
   getReportRecipients,
   getReportCcRecipients,
   getStateMonthlyAccounting,
-  isExchangeReplacement,
+  isRealSaleOrder,
   parseRecipients,
   monthRange,
   previousMonth,
@@ -132,16 +132,36 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
       label = range.label;
     }
 
-    const orders = await prisma.order.findMany({
-      where: { shopifyCreatedAt: { gte: start, lt: end } },
-      include: { shipment: true, returns: true },
-    });
-    const data = buildReportData(label, orders);
-    const [recipients, sentAt, imports] = await Promise.all([
+    const [orders, periodReturns, recipients, sentAt, imports] = await Promise.all([
+      prisma.order.findMany({
+        where: { shopifyCreatedAt: { gte: start, lt: end } },
+        include: { shipment: true, returns: true },
+      }),
+      prisma.return.findMany({
+        where: {
+          OR: [
+            { refundProcessedAt: { gte: start, lt: end } },
+            { refundProcessedAt: null, createdAt: { gte: start, lt: end }, returnStatus: { not: 'CANCELLED' } },
+          ],
+        },
+        include: { order: { include: { shipment: true } } },
+      }),
       getReportRecipients(),
       reportSentAt(month),
       prisma.reconciliationImport.findMany({ orderBy: { createdAt: 'desc' }, take: 250 }),
     ]);
+    const data = buildReportData(
+      label,
+      orders,
+      periodReturns,
+      new Date(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { start, end }
+    );
     const deliveredUnremitted = orders
       .filter((o) => {
         const isDelivered =
@@ -149,13 +169,11 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
           o.shipment?.status === 'DELIVERED' ||
           Boolean(o.deliveredAt);
         if (!isDelivered) return false;
-        if (isExchangeReplacement(o)) return false;
+        if (!isRealSaleOrder(o)) return false;
         if (!(Number(o.totalAmount || 0) > 0)) return false;
-        if (['CANCELLED', 'REFUNDED', 'RTO_DELIVERED'].includes(o.status)) return false;
-        if (String(o.paymentVerificationSource || '').startsWith('duplicate_draft_of:')) return false;
-        const remitted = Boolean(
-          o.paymentReceivedUtr || o.paymentReceivedAt || o.shipment?.codRemitted
-        );
+        if (['CANCELLED', 'REFUNDED', 'RTO_INITIATED', 'RTO_DELIVERED'].includes(o.status)) return false;
+        // Match accountsStatus: a payment is remitted only when recorded with a bank UTR.
+        const remitted = Boolean(o.paymentReceivedAt && String(o.paymentReceivedUtr || '').trim());
         return !remitted;
       })
       .map((o) => {
@@ -182,7 +200,7 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
           ? Math.max(0, Math.floor((Date.now() - new Date(delDate).getTime()) / (24 * 3600 * 1000)))
           : 0;
         const hasOpenReturn = o.returns.some(
-          (r) => !['CANCELLED', 'REFUNDED'].includes(r.returnStatus)
+          (r) => !r.isExchange && !['CANCELLED', 'REFUNDED'].includes(r.returnStatus)
         );
         return {
           orderId: o.id,
@@ -200,6 +218,18 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
       })
       .sort((a, b) => b.daysPending - a.daysPending);
 
+    // Compute exact full-set totals and per-provider summaries BEFORE slicing to 200 rows.
+    const byProvider: Record<string, { count: number; totalAmount: number; overdueCount: number }> = {};
+    for (const row of deliveredUnremitted) {
+      if (!byProvider[row.provider]) {
+        byProvider[row.provider] = { count: 0, totalAmount: 0, overdueCount: 0 };
+      }
+      const bucket = byProvider[row.provider];
+      bucket.count += 1;
+      bucket.totalAmount = Math.round((bucket.totalAmount + row.amount) * 100) / 100;
+      if (row.daysPending >= 7) bucket.overdueCount += 1;
+    }
+
     res.json({
       month,
       label: data.label,
@@ -209,6 +239,8 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
         count: deliveredUnremitted.length,
         totalAmount: Math.round(deliveredUnremitted.reduce((s, r) => s + r.amount, 0) * 100) / 100,
         overdueCount: deliveredUnremitted.filter((r) => r.daysPending >= 7).length,
+        truncated: deliveredUnremitted.length > 200,
+        byProvider,
       },
       openOrders: data.orders
         .filter((row) => row.accountsStatus === 'Open')

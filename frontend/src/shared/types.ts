@@ -729,7 +729,7 @@ export interface DashboardStats {
     intake: { total: number; unverified: number }
     warehouse: { dispatchPending: number; dispatched: number }
     logistics: { shipped: number; inTransit: number; outForDelivery: number }
-    finalMile: { delivered: number; failedDelivery: number; rtoInitiated: number; rtoDelivered: number }
+    finalMile: { delivered: number; failedDelivery: number; rtoInitiated: number; rtoDelivered: number; cancelled?: number }
     returns: { requested: number; dispatched: number; received: number; refunded: number }
   }
   dailyTrend?: Array<{

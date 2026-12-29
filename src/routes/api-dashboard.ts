@@ -6,10 +6,11 @@ import {
   isApprovedForDispatch,
   isHighRtoCancel,
   isPrepaidOrder,
+  resolveCourierStage,
 } from '../modules/orders/order-tabs';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { readSpreadsheet } from '../modules/accounts/spreadsheet';
-import { isExchangeReplacement } from '../modules/accounts/accounts-helpers';
+import { isRealSaleOrder } from '../modules/accounts/accounts-helpers';
 import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
 import { recordManualRefund } from '../modules/accounts/manual-refund.service';
 import { config } from '../config';
@@ -46,6 +47,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const range = dashboardPeriodRange(period, now);
     const orderWhere: any = range.gte || range.lt ? { shopifyCreatedAt: range } : {};
 
+    const hasRangeFilter = Boolean(range.gte || range.lt);
     const [allOrders, shipments, returns, latestSettlement] = await Promise.all([
       prisma.order.findMany({
         where: orderWhere,
@@ -53,9 +55,11 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         orderBy: { shopifyCreatedAt: 'desc' },
       }),
       prisma.shipment.findMany({
+        where: hasRangeFilter ? { order: orderWhere } : undefined,
         include: { order: true },
       }),
       prisma.return.findMany({
+        where: hasRangeFilter ? { order: orderWhere } : undefined,
         include: { items: true },
       }),
       prisma.gatewaySettlementBatch.findFirst({
@@ -77,20 +81,18 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
       }),
     ]);
 
-    // Exclude ₹0 exchange replacement orders from revenue/payment expectations while keeping them in operational queues.
-    const saleOrders = allOrders.filter((o) => !isExchangeReplacement(o));
-    const totalOrders = allOrders.length;
+    // Exclude ₹0 exchange replacements and duplicate draft orders from revenue, payment mix & canonical totals
+    // while keeping exchanges in operational dispatch/NDR queues.
+    const saleOrders = allOrders.filter((o) => isRealSaleOrder(o));
+    const saleOrderIdSet = new Set(saleOrders.map((o) => o.id));
+    const totalOrders = saleOrders.length;
     const saleOrdersCount = saleOrders.length;
     const totalRevenue = saleOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
     const averageOrderValue = saleOrdersCount > 0 ? totalRevenue / saleOrdersCount : 0;
 
-    // Split COD vs Prepaid (real sales only)
-    const codOrders = saleOrders.filter(
-      (o) => o.paymentMethod === 'COD' || o.paymentGateway?.toLowerCase().includes('cash')
-    );
-    const prepaidOrders = saleOrders.filter(
-      (o) => o.paymentMethod !== 'COD' && !o.paymentGateway?.toLowerCase().includes('cash')
-    );
+    // Split COD vs Prepaid using canonical isPrepaidOrder (handles C2P conversions; prepaidCount + codCount === totalOrders)
+    const prepaidOrders = saleOrders.filter((o) => isPrepaidOrder(o));
+    const codOrders = saleOrders.filter((o) => !isPrepaidOrder(o));
 
     const codCount = codOrders.length;
     const codRevenue = codOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
@@ -106,7 +108,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     // Delivery & Dispatches — same queues as the Orders page tabs.
     const tabOf = (order: (typeof allOrders)[number]) => classifyOrderTab(order);
     // "Payment Received" orders are delivered orders that also closed for accounts.
-    const deliveredOrders = allOrders.filter((o) => tabOf(o) === 'delivered' || tabOf(o) === 'closed');
+    const deliveredOrders = saleOrders.filter((o) => tabOf(o) === 'delivered' || tabOf(o) === 'closed');
     const deliveredCount = deliveredOrders.length;
     const transitOrders = allOrders.filter((o) => tabOf(o) === 'transit');
     const activeShipments = transitOrders.length;
@@ -122,12 +124,16 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     });
     const delayedDispatchCount = delayedDispatchOrders.length;
     const ndrExceptions = allOrders.filter((o) => isActiveNdrOrder(o)).length;
-    const totalReturnsCount = periodReturns.length;
+    // Exclude exchanges and cancelled returns from customer return totals
+    const customerReturns = periodReturns.filter(
+      (r) => !r.isExchange && r.returnStatus !== 'CANCELLED' && saleOrderIdSet.has(r.orderId)
+    );
+    const totalReturnsCount = customerReturns.length;
     const returnRate = totalOrders > 0 ? (totalReturnsCount / totalOrders) * 100 : 0;
 
-    // 3-Way Reconciliation
-    // 1. Delhivery COD (exclude exchange replacements)
-    const saleShipments = periodShipments.filter((s) => !s.order || !isExchangeReplacement(s.order));
+    // 3-Way Reconciliation (mutually exclusive gateway partitions)
+    // 1. Delhivery COD (exclude exchange replacements & duplicate drafts)
+    const saleShipments = periodShipments.filter((s) => !s.order || isRealSaleOrder(s.order));
     const codCollected = saleShipments
       .filter((s) => s.paymentMode === 'COD' && s.codCollected)
       .reduce((sum, s) => sum + (s.codAmount || 0), 0);
@@ -137,36 +143,41 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const codPendingRemittance = Math.max(0, codCollected - codRemitted);
     const codInTransit = Math.max(0, codRevenue - codCollected);
 
-    // 2. GoKwik Prepaid
-    const gokwikOrders = prepaidOrders.filter(
-      (o) =>
-        o.paymentGateway?.toLowerCase().includes('gokwik') ||
-        o.salesChannel?.toLowerCase().includes('gokwik') ||
+    // 2–4. Mutually exclusive Prepaid partitions (PhonePe -> GoKwik/Easebuzz -> Direct/Manual)
+    const gokwikOrders: typeof prepaidOrders = [];
+    const phonepeOrders: typeof prepaidOrders = [];
+    const otherOrders: typeof prepaidOrders = [];
+    for (const o of prepaidOrders) {
+      const gw = (o.paymentGateway || '').toLowerCase();
+      const provider = (o.paymentProvider || '').toLowerCase();
+      const channel = (o.salesChannel || '').toLowerCase();
+      if (gw.includes('phonepe') || provider.includes('phonepe')) {
+        phonepeOrders.push(o);
+      } else if (
+        gw.includes('gokwik') ||
+        gw.includes('easebuzz') ||
+        provider.includes('easebuzz') ||
+        channel.includes('gokwik') ||
         o.sourceName === '249596116993'
-    );
+      ) {
+        gokwikOrders.push(o);
+      } else {
+        otherOrders.push(o);
+      }
+    }
+
     const gokwikCount = gokwikOrders.length;
     const gokwikRevenue = gokwikOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
     const gokwikVerified = gokwikOrders.filter((o) => o.paymentVerified).length;
     const gokwikEstFees = gokwikRevenue * 0.02; // approx 2% MDR
     const gokwikEstPayout = Math.max(0, gokwikRevenue - gokwikEstFees);
 
-    // 3. PhonePe Prepaid
-    const phonepeOrders = prepaidOrders.filter((o) =>
-      o.paymentGateway?.toLowerCase().includes('phonepe')
-    );
     const phonepeCount = phonepeOrders.length;
     const phonepeRevenue = phonepeOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
     const phonepeVerified = phonepeOrders.filter((o) => o.paymentVerified).length;
     const phonepeEstFees = phonepeRevenue * 0.018; // approx 1.8% MDR
     const phonepeEstPayout = Math.max(0, phonepeRevenue - phonepeEstFees);
 
-    // 4. Manual / Draft / Direct (real sales only)
-    const otherOrders = saleOrders.filter(
-      (o) =>
-        !codOrders.includes(o) &&
-        !gokwikOrders.includes(o) &&
-        !phonepeOrders.includes(o)
-    );
     const otherCount = otherOrders.length;
     const otherRevenue = otherOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
 
@@ -192,48 +203,59 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
       .sort((a, b) => b.orders - a.orders)
       .slice(0, 6);
 
-    // Operations Funnel Breakdown (5 Main Lifecycle Stages)
-    const outForDeliveryOrders = transitOrders.filter(
-      (o) =>
-        o.status === 'OUT_FOR_DELIVERY' ||
-        o.shipment?.status === 'OUT_FOR_DELIVERY' ||
-        /out for delivery/i.test(o.shipment?.trackingStatus || '')
-    );
-    const outForDeliveryIds = new Set(outForDeliveryOrders.map((o) => o.id));
+    // Operations Funnel Breakdown — mutually exclusive partition of saleOrders (sum of all leaves === totalOrders)
     const funnel = {
-      intake: {
-        total: allOrders.filter((o) => tabOf(o) === 'new').length,
-        unverified: saleOrders.filter((o) => tabOf(o) === 'new' && !o.paymentVerified).length,
-      },
-      warehouse: {
-        dispatchPending: readyToDispatch,
-        dispatched: readyToShip,
-      },
-      logistics: {
-        shipped: transitOrders.filter(
-          (o) => !outForDeliveryIds.has(o.id) && (o.status === 'SHIPPED' || o.shipment?.status === 'PICKED_UP')
-        ).length,
-        inTransit: transitOrders.filter(
-          (o) =>
-            !outForDeliveryIds.has(o.id) &&
-            o.status !== 'SHIPPED' &&
-            o.shipment?.status !== 'PICKED_UP'
-        ).length,
-        outForDelivery: outForDeliveryOrders.length,
-      },
-      finalMile: {
-        delivered: deliveredCount,
-        failedDelivery: allOrders.filter((o) => o.status === 'FAILED_DELIVERY').length,
-        rtoInitiated: allOrders.filter((o) => o.status === 'RTO_INITIATED').length,
-        rtoDelivered: allOrders.filter((o) => o.status === 'RTO_DELIVERED').length,
-      },
-      returns: {
-        requested: allOrders.filter((o) => o.status === 'RETURN_REQUESTED').length,
-        dispatched: allOrders.filter((o) => o.status === 'RETURN_DISPATCHED').length,
-        received: allOrders.filter((o) => o.status === 'RETURN_RECEIVED').length,
-        refunded: allOrders.filter((o) => o.status === 'REFUNDED').length,
-      },
+      intake: { total: 0, unverified: 0 },
+      warehouse: { dispatchPending: 0, dispatched: 0 },
+      logistics: { shipped: 0, inTransit: 0, outForDelivery: 0 },
+      finalMile: { delivered: 0, failedDelivery: 0, rtoInitiated: 0, rtoDelivered: 0, cancelled: 0 },
+      returns: { requested: 0, dispatched: 0, received: 0, refunded: 0 },
     };
+
+    for (const o of saleOrders) {
+      const tab = tabOf(o);
+      if (tab === 'new') {
+        funnel.intake.total += 1;
+        if (!o.paymentVerified) funnel.intake.unverified += 1;
+      } else if (tab === 'dispatch') {
+        funnel.warehouse.dispatchPending += 1;
+      } else if (tab === 'ready') {
+        funnel.warehouse.dispatched += 1;
+      } else if (tab === 'transit') {
+        if (isActiveNdrOrder(o)) {
+          funnel.finalMile.failedDelivery += 1;
+        } else if (
+          o.status === 'OUT_FOR_DELIVERY' ||
+          o.shipment?.status === 'OUT_FOR_DELIVERY' ||
+          /out for delivery/i.test(o.shipment?.trackingStatus || '')
+        ) {
+          funnel.logistics.outForDelivery += 1;
+        } else if (o.status === 'SHIPPED' || o.shipment?.status === 'PICKED_UP') {
+          funnel.logistics.shipped += 1;
+        } else {
+          funnel.logistics.inTransit += 1;
+        }
+      } else if (tab === 'delivered' || tab === 'closed') {
+        funnel.finalMile.delivered += 1;
+      } else if (tab === 'cancel') {
+        funnel.finalMile.cancelled += 1;
+      } else {
+        // tab === 'return' (RTO + customer returns + refunds)
+        if (o.status === 'RTO_DELIVERED' || o.shipment?.status === 'RTO_DELIVERED') {
+          funnel.finalMile.rtoDelivered += 1;
+        } else if (o.status === 'RTO_INITIATED' || resolveCourierStage(o) === 'rto') {
+          funnel.finalMile.rtoInitiated += 1;
+        } else if (o.status === 'REFUNDED') {
+          funnel.returns.refunded += 1;
+        } else if (o.status === 'RETURN_RECEIVED') {
+          funnel.returns.received += 1;
+        } else if (o.status === 'RETURN_DISPATCHED') {
+          funnel.returns.dispatched += 1;
+        } else {
+          funnel.returns.requested += 1;
+        }
+      }
+    }
 
     // Actionable Attention Items
     const actionItems = [];
@@ -477,7 +499,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         },
       },
       funnel,
-      dailyTrend: buildDailyTrend(allOrders, period, now),
+      dailyTrend: buildDailyTrend(saleOrders, period, now),
       topStates,
       actionItems,
       recentOrders: allOrders.slice(0, 10).map((o) => {

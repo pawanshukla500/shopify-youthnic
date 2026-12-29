@@ -1028,5 +1028,37 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
       data: { orderId: 503, shopifyOrderName: '#26YOU5971', status: 'MATCHED' },
     });
   });
+
+  it('imports Easebuzz files containing both SETTLED (no Transaction Type) and SPLIT REFUND sheets without throwing', async () => {
+    prismaStub.order.findMany.mockImplementation(async ({ where }: any) => {
+      const ors: any[] = where?.OR || [];
+      if (ors.some((c) => c.gokwikPaymentId === 'KWIKSETTLED1')) {
+        return [{ id: 701, shopifyOrderName: '#26YOU7100', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 573.32 }];
+      }
+      if (ors.some((c) => c.gokwikPaymentId === 'KWIKREFUND1')) {
+        return [{ id: 702, shopifyOrderName: '#26YOU6900', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 485.12 }];
+      }
+      return [];
+    });
+    prismaStub.return.findFirst.mockResolvedValue({ id: 901, orderId: 702, refundStatus: 'PROCESSED', refundAmount: 485.12 });
+
+    const settledSheet = sheet('SETTLED TRANSACTIONS', [
+      ['Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Amount', 'Settlement Amount', 'Settlement UTR', 'Payout ID'],
+      ['E261228S1', 'KWIKSETTLED1', '573.32', '556.41', 'HDFCH01', 'SPX1'],
+    ]);
+    const refundSheet = sheet('SPLIT REFUND TRANSACTIONS', [
+      ['Refund ID', 'Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Type', 'Debit', 'Settlement UTR', 'Payout ID'],
+      ['RF1', 'E261228R1', 'KWIKREFUND1', 'refund', '485.12', 'HDFCH01', 'SPX1'],
+    ]);
+
+    const res = await importGatewaySettlement(
+      '2026-12-28-PT856XWVDD-MID-159037.csv#m2',
+      [settledSheet, refundSheet],
+      'gmail-settlement-automation',
+      'GOKWIK_SETTLEMENT'
+    );
+    expect(res.matchedCount).toBe(2);
+    expect(res.unmatched).toEqual([]);
+  });
 });
 

@@ -1309,22 +1309,24 @@ export async function importGatewaySettlement(
       gokwikSplitRows++;
       continue;
     }
-    const orderRef = columns.order ? row[columns.order] : '';
-    const txn = columns.transaction ? row[columns.transaction] : '';
+    const orderRef = (columns.order && row[columns.order]) || '';
+    const txn = (columns.transaction && row[columns.transaction]) || '';
     if (!orderRef && !txn) continue;
     rowCount++;
     if (columns.status && row[columns.status]) {
-      const statusText = row[columns.status].trim();
+      const statusText = String(row[columns.status]).trim();
       if (UNSETTLED_STATES.test(statusText) || !SETTLED_STATES.test(statusText)) {
         skippedState++;
         continue;
       }
     }
 
-    const txnType = (columns.paymentType ? row[columns.paymentType] : rowVal(row, 'Transaction Type', 'PaymentType', 'Type')).toLowerCase();
+    const txnType = String(
+      (columns.paymentType && row[columns.paymentType]) || rowVal(row, 'Transaction Type', 'PaymentType', 'Type') || ''
+    ).toLowerCase();
     const debitVal = parseAmount(rowVal(row, 'Debit'));
     const isRefundDebit = /^(refund|reversal|chargeback|debit)/.test(txnType) || (debitVal !== null && debitVal > 0);
-    const utr = (columns.utr ? row[columns.utr] : '') || typedUtr || '';
+    const utr = (columns.utr && row[columns.utr]) || typedUtr || '';
     const rawMerchantTrxnId = rowVal(row, 'Merchant Trxn ID', 'Merchant Transaction ID', 'Merchant Reference ID', 'MerchantReferenceId', 'Merchant Order Id', 'txnid') || txn.trim();
     const rawEasebuzzTrxnId = rowVal(row, 'Easebuzz Trxn ID', 'easepayid', 'PhonePe Reference ID', 'PhonePeReferenceId', 'PhonePe Transaction Id', 'Provider Reference ID');
     const rawPhone = rowVal(row, 'Customer Phone', 'Phone');
@@ -1338,8 +1340,8 @@ export async function importGatewaySettlement(
     const isPhonePeRow = kind === 'PHONEPE_SETTLEMENT' || hasPhonePeColumns || /^T\d{6,}/i.test(rawEasebuzzTrxnId) || /phonepe/i.test(rawFrom);
 
     const { txnDate: parsedTxnDate, settleDate: parsedSettleDate } = resolveGatewayDates(
-      (columns.txnDate ? row[columns.txnDate] : '') || rowVal(row, 'Transaction Date', 'TransactionDate', 'CreationDate'),
-      columns.date ? row[columns.date] : '',
+      (columns.txnDate && row[columns.txnDate]) || rowVal(row, 'Transaction Date', 'TransactionDate', 'CreationDate'),
+      (columns.date && row[columns.date]) || '',
       rawEasebuzzTrxnId
     );
     const at = parsedSettleDate || parsedTxnDate || new Date();

@@ -7,7 +7,7 @@ import firebaseService from '../firebase/firebase.service';
 import logger from '../../utils/logger';
 import { Order, Return } from '@prisma/client';
 import { EmailTemplateData } from '../email/email-templates';
-import { isVelocityCourier } from '../../utils/courier';
+import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
 import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
   extractRefundDetailsFromShopify,
@@ -356,18 +356,67 @@ class NotificationEngine {
    */
   async notifyReturnInitiated(
     order: Order & { items?: any[] },
-    returnRecord: Return & { items?: any[] }
+    returnRecord: Return & { items?: any[] },
+    options?: {
+      exchangeOrderName?: string | null;
+      exchangeForwardAwb?: string | null;
+      exchangeOrderId?: number | null;
+    }
   ): Promise<void> {
     const isVel = isVelocityCourier(returnRecord.carrier, null, returnRecord.returnWaybillNumber);
     const courierLabel = isVel ? 'Velocity Reverse' : (returnRecord.carrier || 'Delhivery Surface Reverse');
+    const isExchange = Boolean((returnRecord as any).isExchange);
+    const isCod = order.paymentMethod === 'COD' || /cash|cod/i.test(order.paymentGateway || '');
+    const returnTrackUrl =
+      (returnRecord.returnWaybillNumber ? getTrackingUrl(courierLabel, returnRecord.returnWaybillNumber) : undefined) ||
+      orderPortalLink(order.id) ||
+      returnPortalLink(returnRecord.id) ||
+      'https://youthnic.com';
+
+    const parentBare = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
+    const exchangeOrderName = options?.exchangeOrderName || `${parentBare}-EX-FWD`;
+    const itemSku =
+      (returnRecord as any).exchangeSku ||
+      returnRecord.items?.[0]?.orderItem?.sku ||
+      order.items?.[0]?.sku ||
+      'N/A';
+    const fwdAwb = options?.exchangeForwardAwb || (returnRecord as any).exchangeForwardAwb || null;
+    const isImmediateDispatched = (returnRecord as any).exchangeDispatchMode === 'IMMEDIATE' && Boolean(fwdAwb);
+    const exchangeDetails = [
+      exchangeOrderName,
+      (returnRecord as any).exchangeTitle,
+      isImmediateDispatched ? `Already dispatched (AWB ${fwdAwb})` : null,
+    ].filter(Boolean).join(' · ');
+    const exchangeTrackUrl = isExchange
+      ? (fwdAwb ? getTrackingUrl(courierLabel, fwdAwb) : undefined) ||
+        (options?.exchangeOrderId ? orderPortalLink(options.exchangeOrderId) : null) ||
+        orderPortalLink(order.id) ||
+        returnPortalLink(returnRecord.id) ||
+        returnTrackUrl
+      : undefined;
+
+    const trigger = isExchange
+      ? 'EXCHANGE_CREATED'
+      : isCod
+        ? 'RETURN_CREATED_COD'
+        : 'RETURN_CREATED_PREPAID';
+
     try {
-      await kwikengageService.sendCriticalTrigger('RETURN_INITIATED', order, {
+      await kwikengageService.sendCriticalTrigger(trigger, order, {
         waybillNumber: returnRecord.returnWaybillNumber || undefined,
         ndrReason: returnRecord.returnReason,
         courierName: courierLabel,
+        returnTrackUrl,
+        ...(isExchange
+          ? {
+              itemSku,
+              exchangeDetails,
+              exchangeTrackUrl,
+            }
+          : {}),
       });
     } catch (err) {
-      logger.warn('KwikEngage send failed for RETURN_INITIATED', { err });
+      logger.warn(`KwikEngage send failed for ${trigger}`, { err });
     }
     const items = await this.resolveReturnEmailItems(order, returnRecord);
     await this.sendLifecycleEmail(order, 'RETURN_INITIATED', {

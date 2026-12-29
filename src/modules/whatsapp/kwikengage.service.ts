@@ -19,6 +19,9 @@ export type KwikEngageTriggerType =
   | 'DISPATCH_DELAY'
   | 'RTO_INITIATED'
   | 'RETURN_INITIATED'
+  | 'RETURN_CREATED_PREPAID'
+  | 'RETURN_CREATED_COD'
+  | 'EXCHANGE_CREATED'
   | 'RETURN_RECEIVED'
   | 'COD_REFUND_DETAILS_REQUEST'
   | 'REFUND_PROCESSED'
@@ -595,9 +598,14 @@ export class KwikEngageService {
       refundSource?: string;
       refundRrn?: string | null;
       refundArn?: string | null;
+      itemSku?: string;
+      exchangeDetails?: string;
+      returnTrackUrl?: string;
+      exchangeTrackUrl?: string;
     }
   ): string {
     const customer = order.customerName || 'Valued Customer';
+    const firstName = customer.trim().split(/\s+/)[0] || 'Customer';
     const orderNo = order.shopifyOrderName || 'Order';
     const amount = Math.round(order.totalAmount || 0);
     const waybill = extra?.waybillNumber || '';
@@ -719,6 +727,46 @@ export class KwikEngageService {
           `Please keep the items in original packaging with tags intact.`
         );
 
+      case 'RETURN_CREATED_PREPAID': {
+        const retUrl = extra?.returnTrackUrl || trackingLink || '';
+        return (
+          `📦 *Return Request Created*\n\n` +
+          `Hi *${firstName}*,\n` +
+          `We have created your return request for Youthnic order *${orderNo}*` +
+          (waybill ? ` (Reverse AWB: \`${waybill}\`)` : '') +
+          `.\n\nOnce the parcel is received at our Surat hub and clears Quality Check, your refund will be issued automatically to your original payment method.` +
+          (retUrl ? `\n\n🔗 *Track Return:* ${retUrl}` : '')
+        );
+      }
+
+      case 'RETURN_CREATED_COD': {
+        const retUrl = extra?.returnTrackUrl || trackingLink || '';
+        return (
+          `📦 *Return Request Created (COD)*\n\n` +
+          `Hi *${firstName}*,\n` +
+          `We have created your return request for Youthnic Cash on Delivery order *${orderNo}*` +
+          (waybill ? ` (Reverse AWB: \`${waybill}\`)` : '') +
+          `.\n\nAfter pickup, you will receive a secure refund form to fill in your UPI ID or bank account details. Once the parcel is received and clears Quality Check, we will process your refund.` +
+          (retUrl ? `\n\n🔗 *Track Return:* ${retUrl}` : '')
+        );
+      }
+
+      case 'EXCHANGE_CREATED': {
+        const retUrl = extra?.returnTrackUrl || trackingLink || '';
+        const exUrl = extra?.exchangeTrackUrl || '';
+        return (
+          `🔄 *Exchange Request Initiated*\n\n` +
+          `Hi *${firstName}*,\n` +
+          `We have initiated the exchange for your Youthnic order *${orderNo}*.\n` +
+          `• *Item SKU:* ${extra?.itemSku || 'N/A'}\n` +
+          `• *Exchange order details:* ${extra?.exchangeDetails || `${orderNo}-EX-FWD`}\n` +
+          (waybill ? `• *Reverse AWB:* \`${waybill}\`\n` : '') +
+          `\nYour exchange order will be dispatched after the pickup of your return order is completed.` +
+          (retUrl ? `\n\n🔗 *Track Return:* ${retUrl}` : '') +
+          (exUrl ? `\n🔗 *Track Exchange:* ${exUrl}` : '')
+        );
+      }
+
       case 'RETURN_RECEIVED':
         return (
           `🏢 *Returned Parcel Received at Warehouse*\n\n` +
@@ -799,9 +847,14 @@ export class KwikEngageService {
       refundSource?: string;
       refundRrn?: string | null;
       refundArn?: string | null;
+      itemSku?: string;
+      exchangeDetails?: string;
+      returnTrackUrl?: string;
+      exchangeTrackUrl?: string;
     }
   ): string[] {
     const customer = order.customerName || 'Valued Customer';
+    const firstName = customer.trim().split(/\s+/)[0] || 'Customer';
     const orderNo = order.shopifyOrderName || 'Order';
     const amount = Math.round(order.totalAmount || 0).toString();
     const waybill = extra?.waybillNumber || 'N/A';
@@ -854,6 +907,19 @@ export class KwikEngageService {
           waybill,
         ];
 
+      case 'RETURN_CREATED_PREPAID':
+      case 'RETURN_CREATED_COD':
+        return [firstName, orderNo, waybill];
+
+      case 'EXCHANGE_CREATED':
+        return [
+          firstName,
+          orderNo,
+          extra?.itemSku || 'N/A',
+          extra?.exchangeDetails || `${orderNo.replace(/^#+/, '')}-EX-FWD`,
+          waybill,
+        ];
+
       case 'RETURN_RECEIVED':
         return [customer, orderNo, waybill];
 
@@ -897,10 +963,41 @@ export class KwikEngageService {
     }
   }
 
+  private resolveWaybillTrackingUrl(waybill?: string, courierName?: string): string {
+    const wb = (waybill || '').trim();
+    if (!wb) return '';
+    return isVelocityCourier(courierName, null, wb)
+      ? `https://www.velocityshipping.in/track/${wb}`
+      : `https://www.delhivery.com/track/package/${wb}`;
+  }
+
+  private resolveReturnAndExchangeUrls(extra?: {
+    waybillNumber?: string;
+    courierName?: string;
+    portalLink?: string;
+    returnTrackUrl?: string;
+    exchangeTrackUrl?: string;
+  }): { retUrl: string; exUrl: string } {
+    const waybillUrl = this.resolveWaybillTrackingUrl(extra?.waybillNumber, extra?.courierName);
+    const retUrl = extra?.returnTrackUrl || waybillUrl || extra?.portalLink || '';
+    const exUrl = extra?.exchangeTrackUrl || extra?.portalLink || '';
+    return { retUrl, exUrl };
+  }
+
   /** Extract signed /r/<token> suffix for KwikEngage dynamic URL CTA buttons. */
   extractPortalToken(link?: string | null): string | null {
     const m = String(link || '').match(/\/r\/([^/?#\s]+)/);
     return m ? m[1] : null;
+  }
+
+  /** Extract a safe short slug for KwikEngage Click Tracker (`https://tlpn.io/{{1}}`). */
+  extractTrackingSlug(link?: string | null, fallback = 'track'): string {
+    const portal = this.extractPortalToken(link);
+    if (portal) return portal;
+    const raw = String(link || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const tail = raw.split('/').pop() || '';
+    const cleaned = tail.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 60);
+    return cleaned || fallback;
   }
 
   /** Build Meta/KwikEngage `components` payload for templates with dynamic URL CTA buttons. */
@@ -924,24 +1021,78 @@ export class KwikEngageService {
       refundSource?: string;
       refundRrn?: string | null;
       refundArn?: string | null;
+      itemSku?: string;
+      exchangeDetails?: string;
+      returnTrackUrl?: string;
+      exchangeTrackUrl?: string;
     }
   ): any[] | undefined {
-    if (trigger !== 'COD_REFUND_DETAILS_REQUEST' && trigger !== 'REFUND_RRN_UPDATE') {
+    const isPortalTrigger = trigger === 'COD_REFUND_DETAILS_REQUEST' || trigger === 'REFUND_RRN_UPDATE';
+    const isReturnTrigger = trigger === 'RETURN_CREATED_PREPAID' || trigger === 'RETURN_CREATED_COD';
+    const isExchangeTrigger = trigger === 'EXCHANGE_CREATED';
+    if (!isPortalTrigger && !isReturnTrigger && !isExchangeTrigger) {
       return undefined;
     }
-    const token = this.extractPortalToken(extra?.portalLink);
-    if (!token) return undefined;
+
     const bodyParams = this.buildTriggerTemplateParams(trigger, order, extra).map((text) => ({
       type: 'text',
       text,
     }));
+
+    if (isPortalTrigger) {
+      const token = this.extractPortalToken(extra?.portalLink);
+      if (!token) return undefined;
+      return [
+        {
+          type: 'button',
+          sub_type: 'url',
+          index: 0,
+          link_tracking: true,
+          parameters: [{ type: 'text', text: token }],
+        },
+        {
+          type: 'body',
+          parameters: bodyParams,
+        },
+      ];
+    }
+
+    if (isReturnTrigger) {
+      const { retUrl } = this.resolveReturnAndExchangeUrls(extra);
+      if (!retUrl) return undefined;
+      const slug = this.extractTrackingSlug(retUrl, extra?.waybillNumber || 'return');
+      return [
+        {
+          type: 'button',
+          sub_type: 'url',
+          index: 0,
+          link_tracking: true,
+          parameters: [{ type: 'text', text: slug }],
+        },
+        {
+          type: 'body',
+          parameters: bodyParams,
+        },
+      ];
+    }
+
+    // EXCHANGE_CREATED: 2 Click Tracker CTA buttons (index 0 = Track Return, index 1 = Track Exchange)
+    const { retUrl, exUrl } = this.resolveReturnAndExchangeUrls(extra);
+    if (!retUrl || !exUrl) return undefined;
     return [
       {
         type: 'button',
         sub_type: 'url',
         index: 0,
         link_tracking: true,
-        parameters: [{ type: 'text', text: token }],
+        parameters: [{ type: 'text', text: this.extractTrackingSlug(retUrl, extra?.waybillNumber || 'return') }],
+      },
+      {
+        type: 'button',
+        sub_type: 'url',
+        index: 1,
+        link_tracking: true,
+        parameters: [{ type: 'text', text: this.extractTrackingSlug(exUrl, 'exchange') }],
       },
       {
         type: 'body',
@@ -983,6 +1134,10 @@ export class KwikEngageService {
       refundSource?: string;
       refundRrn?: string | null;
       refundArn?: string | null;
+      itemSku?: string;
+      exchangeDetails?: string;
+      returnTrackUrl?: string;
+      exchangeTrackUrl?: string;
     }
   ): Promise<KwikEngageSendResult> {
     const message = this.buildTriggerMessage(trigger, order, extra);
@@ -1000,6 +1155,9 @@ export class KwikEngageService {
       DISPATCH_DELAY: 'ORDER_CONFIRMED',
       RTO_INITIATED: 'NDR_ALERT',
       RETURN_INITIATED: 'RETURN_INITIATED',
+      RETURN_CREATED_PREPAID: 'RETURN_INITIATED',
+      RETURN_CREATED_COD: 'RETURN_INITIATED',
+      EXCHANGE_CREATED: 'RETURN_INITIATED',
       RETURN_RECEIVED: 'RETURN_RECEIVED',
       COD_REFUND_DETAILS_REQUEST: 'CUSTOM',
       REFUND_PROCESSED: 'REFUND_PROCESSED',
@@ -1040,6 +1198,9 @@ export class KwikEngageService {
       NDR_ALERT: config.kwikengage.templates.ndrAttempt,
       RTO_INITIATED: config.kwikengage.templates.rtoInitiated,
       RETURN_INITIATED: config.kwikengage.templates.returnInitiated,
+      RETURN_CREATED_PREPAID: config.kwikengage.templates.returnCreatedPrepaid,
+      RETURN_CREATED_COD: config.kwikengage.templates.returnCreatedCod,
+      EXCHANGE_CREATED: config.kwikengage.templates.exchangeCreated,
       RETURN_RECEIVED: config.kwikengage.templates.returnReceived,
       COD_REFUND_DETAILS_REQUEST: config.kwikengage.templates.codRefundForm,
       REFUND_PROCESSED: config.kwikengage.templates.refundProcessed,
@@ -1053,9 +1214,18 @@ export class KwikEngageService {
     if (configuredTemplate) {
       const templateParams = this.buildTriggerTemplateParams(trigger, order, extra);
       const templateComponents = this.buildTriggerTemplateComponents(trigger, order, extra);
+      const { retUrl, exUrl } = this.resolveReturnAndExchangeUrls(extra);
+      const destinationUrls =
+        trigger === 'EXCHANGE_CREATED' && retUrl && exUrl
+          ? [retUrl, exUrl]
+          : (trigger === 'RETURN_CREATED_PREPAID' || trigger === 'RETURN_CREATED_COD') && retUrl
+            ? [retUrl]
+            : extra?.portalLink
+              ? [extra.portalLink]
+              : undefined;
       const templateMetaData =
-        templateComponents && extra?.portalLink
-          ? { destination_urls: [extra.portalLink] }
+        templateComponents && destinationUrls
+          ? { destination_urls: destinationUrls }
           : undefined;
       result = await this.sendTemplateMessage(
         order.customerPhone,

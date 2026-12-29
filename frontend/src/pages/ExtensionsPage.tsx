@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, apiError } from '../shared/api'
 import { formatMoney } from '../shared/lib'
 import { MetaAdsIcon, GoogleAdsIcon, SearchConsoleIcon } from '../components/ExtensionIcons'
@@ -73,8 +73,8 @@ const META: Record<
     ],
     guide: [
       'Enable Google Ads API in Google Cloud Console and grab your Developer Token from API Center.',
-      'Generate an OAuth refresh token with https://www.googleapis.com/auth/adwords scope.',
-      'Save all credentials below (encrypted at rest via AES-256-GCM) and click Test connection.',
+      `In Google Cloud Console enable the Google Ads + Search Console APIs, publish the OAuth consent screen (in Testing the connection expires after 7 days) and add this redirect URI to the OAuth client: ${window.location.origin}/api/extensions/google/oauth/callback`,
+      'Save Client ID + Client Secret below, click Connect with Google and sign in (fills the refresh token for both Google extensions), add the Developer Token, then Test connection. A test-level Developer Token only works on test accounts - apply for Basic access for the live account.',
     ],
   },
   'search-console': {
@@ -90,8 +90,8 @@ const META: Record<
     ],
     guide: [
       'Enable Google Search Console API in Google Cloud Console.',
-      'Ensure the OAuth Google account has at least Restricted viewer access to youthnic.com.',
-      'Save the exact Property URL and OAuth credentials, then click Test connection.',
+      'Ensure the Google account you connect has at least Restricted viewer access to the youthnic.com property.',
+      'Save the exact Property URL plus Client ID/Secret, click Connect with Google (same grant as Google Ads), then Test connection.',
     ],
   },
 }
@@ -108,6 +108,7 @@ export function ExtensionsPage() {
   const meta = META[activeKey]
   useDocumentTitle(`${meta.label} · Extensions`)
 
+  const [searchParams] = useSearchParams()
   const [days, setDays] = useState<7 | 30>(30)
   const [fieldDraft, setFieldDraft] = useState<Record<string, string>>({})
   const [secretDraft, setSecretDraft] = useState<Record<string, string>>({})
@@ -164,6 +165,25 @@ export function ExtensionsPage() {
     },
     onError: (err) => toast.toast('error', apiError(err)),
   })
+
+  const connectMut = useMutation({
+    mutationFn: async () => (await api.get('/api/extensions/google/oauth/url', { params: { key: activeKey } })).data,
+    onSuccess: (res) => {
+      if (res.authUrl) window.location.href = res.authUrl
+      else toast.toast('error', 'Google did not return an authorization URL.')
+    },
+    onError: (err) => toast.toast('error', apiError(err)),
+  })
+
+  useEffect(() => {
+    const g = searchParams.get('google')
+    if (!g) return
+    if (g === 'connected') toast.toast('success', 'Google connected. Refresh token saved for Ads + Search Console — click Test connection.')
+    else toast.toast('error', searchParams.get('reason') || 'Google connection failed.')
+    qc.invalidateQueries({ queryKey: ['extensions'] })
+    navigate(`/extensions/${activeKey}`, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -316,6 +336,11 @@ export function ExtensionsPage() {
                 <button type="submit" className="button button-primary" disabled={saveMut.isPending}>
                   {saveMut.isPending ? 'Saving…' : 'Save credentials'}
                 </button>
+                {activeKey !== 'meta-ads' && (
+                  <button type="button" className="button button-secondary" disabled={connectMut.isPending} onClick={() => connectMut.mutate()}>
+                    {connectMut.isPending ? 'Opening Google…' : 'Connect with Google'}
+                  </button>
+                )}
               </div>
             </form>
 

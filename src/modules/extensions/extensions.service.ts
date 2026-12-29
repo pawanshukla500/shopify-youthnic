@@ -115,6 +115,62 @@ export function normalizeGoogleCustomerId(raw: string): string {
   return raw.replace(/\D/g, '');
 }
 
+// shortcut: bump yearly — v26 sunsets Nov 2027 (developers.google.com/google-ads/api/docs/sunset-dates)
+export const GOOGLE_ADS_API_VERSION = 'v26';
+export const GOOGLE_OAUTH_SCOPES =
+  'https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/webmasters.readonly';
+const GOOGLE_OAUTH_STATE_PREFIX = 'ext_google_oauth_state_';
+const GOOGLE_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+export const GOOGLE_EXTENSION_KEYS: ExtensionKey[] = ['google-ads', 'search-console'];
+
+export function getGoogleOAuthRedirectUri(): string {
+  const base = (config.appBaseUrl || 'http://localhost:3000').replace(/\/+$/, '');
+  return `${base}/api/extensions/google/oauth/callback`;
+}
+
+export function buildGoogleOAuthUrl(clientId: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getGoogleOAuthRedirectUri(),
+    response_type: 'code',
+    scope: GOOGLE_OAUTH_SCOPES,
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+/** Totals row comes from a dimension-less GSC query; Google returns impression-weighted CTR/position there. Fallback weights by impressions. */
+export function summarizeSearchConsole(
+  totalsRow: { clicks?: number; impressions?: number; ctr?: number; position?: number } | null,
+  queryRows: Array<{ clicks: number; impressions: number; ctr: number; position: number }>
+): { clicks: number; impressions: number; ctr: number; position: number } {
+  if (totalsRow) {
+    const clicks = Number(totalsRow.clicks || 0);
+    const impressions = Number(totalsRow.impressions || 0);
+    return {
+      clicks,
+      impressions,
+      ctr: impressions > 0 ? (clicks / impressions) * 100 : Number(totalsRow.ctr || 0) * 100,
+      position: Number(totalsRow.position || 0),
+    };
+  }
+  const clicks = queryRows.reduce((s, r) => s + r.clicks, 0);
+  const impressions = queryRows.reduce((s, r) => s + r.impressions, 0);
+  const weightedPos = impressions > 0 ? queryRows.reduce((s, r) => s + r.position * r.impressions, 0) / impressions : 0;
+  return { clicks, impressions, ctr: impressions > 0 ? (clicks / impressions) * 100 : 0, position: weightedPos };
+}
+
+export function parseGoogleAdsCustomerRow(row: any): { name: string | null; currency: string | null; timeZone: string | null } {
+  const c = row?.customer || {};
+  return {
+    name: c.descriptiveName ? String(c.descriptiveName) : null,
+    currency: c.currencyCode ? String(c.currencyCode) : null,
+    timeZone: c.timeZone ? String(c.timeZone) : null,
+  };
+}
+
 async function readRecord(key: ExtensionKey): Promise<StoredExtensionRecord | null> {
   const row = await prisma.setting.findUnique({ where: { key: `${SETTING_PREFIX}${key}` } });
   if (!row?.value) return null;
@@ -277,17 +333,29 @@ export async function testExtension(key: ExtensionKey): Promise<ExtensionPublicV
         'developer-token': decryptExtSecret(rec.secretsEnc.developerToken),
       };
       if (loginCustomerId) headers['login-customer-id'] = normalizeGoogleCustomerId(loginCustomerId);
-      await axios.get('https://googleads.googleapis.com/v18/customers:listAccessibleCustomers', {
-        headers,
-        timeout: 10_000,
-      });
+      const { data: accessible } = await axios.get(
+        `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers:listAccessibleCustomers`,
+        { headers, timeout: 10_000 }
+      );
+      const resourceNames: string[] = accessible?.resourceNames || [];
+      const cid = normalizeGoogleCustomerId(customerId);
+      // Google lists only directly accessible accounts, so one reached through a manager is never in it.
+      if (!loginCustomerId && resourceNames.length && !resourceNames.includes(`customers/${cid}`)) {
+        throw new Error(`Authenticated account cannot access Google Ads customer ${cid}. Check Customer ID / Manager (MCC) ID.`);
+      }
+      const { data: custData } = await axios.post(
+        `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${cid}/googleAds:search`,
+        { query: 'SELECT customer.descriptive_name, customer.currency_code, customer.time_zone FROM customer LIMIT 1' },
+        { headers, timeout: 10_000 }
+      );
+      const cust = parseGoogleAdsCustomerRow(custData?.results?.[0]);
       const updated: StoredExtensionRecord = {
         ...rec,
         lastTestedAt: nowIso,
         lastStatus: 'CONNECTED',
         lastError: null,
-        accountName: `Google Ads ${customerId}`,
-        currency: rec.currency || 'INR',
+        accountName: cust.name || `Google Ads ${cid}`,
+        currency: cust.currency || rec.currency || 'INR',
         updatedAt: nowIso,
       };
       await writeRecord(key, updated);
@@ -335,6 +403,87 @@ export async function testExtension(key: ExtensionKey): Promise<ExtensionPublicV
     await writeRecord(key, updated);
     return toPublicView(key, updated);
   }
+}
+
+async function findGoogleClient(preferred: ExtensionKey) {
+  const order = [preferred, ...GOOGLE_EXTENSION_KEYS.filter((k) => k !== preferred)];
+  for (const k of order) {
+    const rec = await readRecord(k);
+    if (rec?.fields?.clientId && rec?.secretsEnc?.clientSecret) {
+      return { key: k, clientId: rec.fields.clientId, clientSecret: decryptExtSecret(rec.secretsEnc.clientSecret) };
+    }
+  }
+  return null;
+}
+
+export async function createGoogleOAuthUrl(preferred: ExtensionKey): Promise<{ authUrl: string; redirectUri: string }> {
+  if (!GOOGLE_EXTENSION_KEYS.includes(preferred)) throw new Error('OAuth connect is only available for Google extensions.');
+  const client = await findGoogleClient(preferred);
+  if (!client) throw new Error('Save an OAuth Client ID and Client Secret first, then click Connect with Google.');
+  // The prefix tells the callback which page to return to, even when Google reports an error.
+  const state = `${preferred}.${crypto.randomBytes(24).toString('base64url')}`;
+  await prisma.setting.upsert({
+    where: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}` },
+    create: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}`, value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
+    update: { value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
+  });
+  return { authUrl: buildGoogleOAuthUrl(client.clientId, state), redirectUri: getGoogleOAuthRedirectUri() };
+}
+
+export async function handleGoogleOAuthCallback(code: string, state: string): Promise<{ key: ExtensionKey }> {
+  if (!code || !state) throw new Error('Missing OAuth code or state.');
+  const stateKey = `${GOOGLE_OAUTH_STATE_PREFIX}${state}`;
+  const stateRow = await prisma.setting.findUnique({ where: { key: stateKey } });
+  if (!stateRow?.value) throw new Error('Invalid or expired OAuth state. Please click Connect with Google again.');
+  // Only the request that removes the row may redeem it.
+  const { count } = await prisma.setting.deleteMany({ where: { key: stateKey } });
+  if (!count) throw new Error('Invalid or expired OAuth state. Please click Connect with Google again.');
+  let createdAt = 0;
+  let key: ExtensionKey = 'google-ads';
+  try {
+    const parsed = JSON.parse(String(stateRow.value));
+    createdAt = Number(parsed?.createdAt || 0);
+    if (GOOGLE_EXTENSION_KEYS.includes(parsed?.key)) key = parsed.key;
+  } catch { /* keep defaults */ }
+  if (!createdAt || Date.now() - createdAt > GOOGLE_OAUTH_STATE_TTL_MS) {
+    throw new Error('OAuth session expired. Please click Connect with Google again.');
+  }
+  const client = await findGoogleClient(key);
+  if (!client) throw new Error('Google OAuth client is no longer saved. Save Client ID/Secret and reconnect.');
+  const { data } = await axios.post(
+    'https://oauth2.googleapis.com/token',
+    new URLSearchParams({
+      code,
+      client_id: client.clientId,
+      client_secret: client.clientSecret,
+      redirect_uri: getGoogleOAuthRedirectUri(),
+      grant_type: 'authorization_code',
+    }).toString(),
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 15_000 }
+  );
+  const refreshToken = data?.refresh_token;
+  if (!refreshToken) throw new Error('Google did not return a refresh token. Revoke prior access in your Google Account and connect again.');
+  // One Google connection serves both Ads and Search Console: same client + refresh token on both records.
+  const nowIso = new Date().toISOString();
+  for (const k of GOOGLE_EXTENSION_KEYS) {
+    const prev = await readRecord(k);
+    const next: StoredExtensionRecord = {
+      fields: { ...(prev?.fields || {}), clientId: client.clientId },
+      secretsEnc: {
+        ...(prev?.secretsEnc || {}),
+        clientSecret: encryptExtSecret(client.clientSecret),
+        refreshToken: encryptExtSecret(String(refreshToken)),
+      },
+      accountName: prev?.accountName || null,
+      currency: prev?.currency || null,
+      lastTestedAt: prev?.lastTestedAt || null,
+      lastStatus: prev?.lastStatus || 'NOT_CONFIGURED',
+      lastError: null,
+      updatedAt: nowIso,
+    };
+    await writeRecord(k, next);
+  }
+  return { key };
 }
 
 export async function fetchExtensionMetrics(key: ExtensionKey, days = 30) {
@@ -416,11 +565,15 @@ export async function fetchExtensionMetrics(key: ExtensionKey, days = 30) {
       decryptExtSecret(rec.secretsEnc.refreshToken)
     );
     const encodedSite = encodeURIComponent(rec.fields.siteUrl);
-    const { data } = await axios.post(
-      `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`,
-      { startDate: fmt(start), endDate: fmt(end), dimensions: ['query'], rowLimit: 20 },
-      { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 12_000 }
-    );
+    // shortcut: GSC data lags ~3 days; shift window so the last days are complete, upgrade if Google ever offers fresher data
+    const gscEnd = new Date(end.getTime() - 3 * 24 * 3600 * 1000);
+    const gscStart = new Date(gscEnd.getTime() - (safeDays - 1) * 24 * 3600 * 1000);
+    const qHeaders = { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 12_000 };
+    const qUrl = `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`;
+    const [{ data }, { data: totalsData }] = await Promise.all([
+      axios.post(qUrl, { startDate: fmt(gscStart), endDate: fmt(gscEnd), dimensions: ['query'], rowLimit: 25 }, qHeaders),
+      axios.post(qUrl, { startDate: fmt(gscStart), endDate: fmt(gscEnd), rowLimit: 1 }, qHeaders),
+    ]);
     const rows = (data?.rows || []).map((r: any) => ({
       label: r.keys?.[0] || '(query)',
       clicks: Number(r.clicks || 0),
@@ -428,19 +581,11 @@ export async function fetchExtensionMetrics(key: ExtensionKey, days = 30) {
       ctr: Number(r.ctr || 0) * 100,
       position: Number(r.position || 0),
     }));
-    const clicks = rows.reduce((s: number, r: any) => s + r.clicks, 0);
-    const impressions = rows.reduce((s: number, r: any) => s + r.impressions, 0);
-    const avgPos = rows.length ? rows.reduce((s: number, r: any) => s + r.position, 0) / rows.length : 0;
     return {
       success: true,
       connected: true,
       days: safeDays,
-      summary: {
-        clicks,
-        impressions,
-        ctr: impressions > 0 ? (clicks / impressions) * 100 : 0,
-        position: avgPos,
-      },
+      summary: summarizeSearchConsole(totalsData?.rows?.[0] || null, rows),
       rows,
     };
   }
@@ -459,7 +604,7 @@ export async function fetchExtensionMetrics(key: ExtensionKey, days = 30) {
   if (rec.fields.loginCustomerId) headers['login-customer-id'] = normalizeGoogleCustomerId(rec.fields.loginCustomerId);
   const query = `SELECT campaign.name, metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '${fmt(start)}' AND '${fmt(end)}' ORDER BY metrics.cost_micros DESC LIMIT 20`;
   const { data } = await axios.post(
-    `https://googleads.googleapis.com/v18/customers/${cid}/googleAds:search`,
+    `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${cid}/googleAds:search`,
     { query },
     { headers, timeout: 12_000 }
   );

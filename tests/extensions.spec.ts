@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   decryptExtSecret,
   encryptExtSecret,
@@ -6,7 +6,24 @@ import {
   maskSecret,
   normalizeGoogleCustomerId,
   normalizeMetaAccountId,
+  GOOGLE_ADS_API_VERSION,
+  buildGoogleOAuthUrl,
+  getGoogleOAuthRedirectUri,
+  parseGoogleAdsCustomerRow,
+  summarizeSearchConsole,
+  testExtension,
+  handleGoogleOAuthCallback,
 } from '../src/modules/extensions/extensions.service';
+
+const { axiosGet, axiosPost, findUnique, upsert, deleteMany } = vi.hoisted(() => ({
+  axiosGet: vi.fn(),
+  axiosPost: vi.fn(),
+  findUnique: vi.fn(),
+  upsert: vi.fn(),
+  deleteMany: vi.fn(),
+}));
+vi.mock('axios', () => ({ default: { get: axiosGet, post: axiosPost } }));
+vi.mock('../src/database/prisma', () => ({ default: { setting: { findUnique, upsert, deleteMany } } }));
 
 describe('extensions service helpers', () => {
   beforeEach(() => {
@@ -35,5 +52,74 @@ describe('extensions service helpers', () => {
     expect(normalizeMetaAccountId('1234567890')).toBe('act_1234567890');
     expect(normalizeMetaAccountId('ACT_987-654')).toBe('act_987654');
     expect(normalizeGoogleCustomerId('123-456-7890')).toBe('1234567890');
+  });
+
+  it('uses a supported Google Ads API version (v18 is sunset)', () => {
+    expect(GOOGLE_ADS_API_VERSION).not.toBe('v18');
+    expect(GOOGLE_ADS_API_VERSION).toBe('v26');
+  });
+
+  it('builds a Google OAuth URL covering Ads + Search Console with offline access', () => {
+    const url = buildGoogleOAuthUrl('client-123.apps.googleusercontent.com', 'state-abc');
+    expect(url).toContain('https://accounts.google.com/o/oauth2/v2/auth?');
+    expect(url).toContain('access_type=offline');
+    expect(url).toContain('prompt=consent');
+    expect(decodeURIComponent(url)).toContain('https://www.googleapis.com/auth/adwords');
+    expect(decodeURIComponent(url)).toContain('https://www.googleapis.com/auth/webmasters.readonly');
+    expect(getGoogleOAuthRedirectUri()).toContain('/api/extensions/google/oauth/callback');
+  });
+
+  it('parses the real Google Ads customer row for account name/currency', () => {
+    expect(parseGoogleAdsCustomerRow({ customer: { descriptiveName: 'Youthnic Ads', currencyCode: 'INR', timeZone: 'Asia/Kolkata' } })).toEqual({
+      name: 'Youthnic Ads',
+      currency: 'INR',
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(parseGoogleAdsCustomerRow(null)).toEqual({ name: null, currency: null, timeZone: null });
+  });
+
+  it('accepts a Google Ads account reached through a manager account', async () => {
+    const secretsEnc = {
+      developerToken: encryptExtSecret('dev'),
+      clientSecret: encryptExtSecret('secret'),
+      refreshToken: encryptExtSecret('refresh'),
+    };
+    const fields = { customerId: '123-456-7890', loginCustomerId: '999-000-1111', clientId: 'client' };
+    findUnique.mockResolvedValue({ value: JSON.stringify({ fields, secretsEnc }) });
+    axiosGet.mockResolvedValue({ data: { resourceNames: ['customers/9990001111'] } });
+    axiosPost.mockImplementation(async (url: string) =>
+      url.includes('oauth2')
+        ? { data: { access_token: 'access' } }
+        : { data: { results: [{ customer: { descriptiveName: 'Youthnic Ads', currencyCode: 'INR' } }] } }
+    );
+
+    await expect(testExtension('google-ads')).resolves.toMatchObject({ accountName: 'Youthnic Ads' });
+
+    // Without a manager ID the account has to be in the direct list.
+    findUnique.mockResolvedValue({ value: JSON.stringify({ fields: { ...fields, loginCustomerId: '' }, secretsEnc }) });
+    await expect(testExtension('google-ads')).resolves.toMatchObject({
+      lastError: expect.stringContaining('cannot access Google Ads customer'),
+    });
+  });
+
+  it('redeems an OAuth state only once', async () => {
+    findUnique.mockResolvedValue({ value: JSON.stringify({ createdAt: Date.now(), key: 'search-console' }) });
+    deleteMany.mockResolvedValue({ count: 0 }); // another request removed it first
+    axiosPost.mockClear();
+    await expect(handleGoogleOAuthCallback('code', 'search-console.abc')).rejects.toThrow('Invalid or expired OAuth state');
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  it('summarizes Search Console from the dimension-less totals row, not just top queries', () => {
+    const topQueries = [{ clicks: 10, impressions: 100, ctr: 10, position: 2 }];
+    const summary = summarizeSearchConsole({ clicks: 500, impressions: 10000, ctr: 0.05, position: 6.5 }, topQueries);
+    expect(summary).toEqual({ clicks: 500, impressions: 10000, ctr: 5, position: 6.5 });
+    // Fallback (no totals row) must impression-weight position, not average it
+    const fallback = summarizeSearchConsole(null, [
+      { clicks: 9, impressions: 900, ctr: 1, position: 2 },
+      { clicks: 1, impressions: 100, ctr: 1, position: 20 },
+    ]);
+    expect(fallback.clicks).toBe(10);
+    expect(fallback.position).toBeCloseTo(3.8);
   });
 });

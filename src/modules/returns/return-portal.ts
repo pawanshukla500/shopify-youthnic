@@ -313,13 +313,22 @@ export async function submitRefundDetails(token: string, body: any) {
   }
   const { masked, ...secret } = details;
   const data = { method: details.method, masked, encrypted: encryptRefundDetails(secret, key) };
-  // A first submission is a plain create, so of two parallel ones only one can win.
-  const saved = r.refundDetails
-    ? await prisma.customerRefundDetails.update({ where: { returnId: r.id }, data: { ...data, purgedAt: null } })
-    : await prisma.customerRefundDetails.create({ data: { returnId: r.id, ...data } }).catch((err: any) => {
-        if (err?.code === 'P2002') throw new PortalError(DETAILS_LOCKED, 409);
-        throw err;
-      });
+  // Of two parallel submissions only one can win: a new row is a plain create,
+  // an emptied one is replaced only if it is still the row read above.
+  let saved;
+  if (r.refundDetails) {
+    const replaced = await prisma.customerRefundDetails.updateMany({
+      where: { returnId: r.id, updatedAt: r.refundDetails.updatedAt },
+      data: { ...data, purgedAt: null },
+    });
+    if (!replaced.count) throw new PortalError(DETAILS_LOCKED, 409);
+    saved = { ...r.refundDetails, ...data, purgedAt: null, updatedAt: new Date() };
+  } else {
+    saved = await prisma.customerRefundDetails.create({ data: { returnId: r.id, ...data } }).catch((err: any) => {
+      if (err?.code === 'P2002') throw new PortalError(DETAILS_LOCKED, 409);
+      throw err;
+    });
+  }
   await recordAccountTrailEvent({
     orderId: r.orderId,
     returnId: r.id,

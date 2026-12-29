@@ -352,6 +352,15 @@ describe('UPI name lookup', () => {
     open();
     prismaStub.customerRefundDetails.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
     await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'second@okaxis' })).rejects.toMatchObject({ status: 409 });
+
+    // Same for a row whose details were emptied: replaced only if nobody got there first.
+    const updatedAt = new Date(NOW);
+    prismaStub.return.findUnique.mockResolvedValue(
+      record({ returnStatus: 'REFUND_PENDING', refundDetails: { method: 'UPI', masked: 'x', encrypted: null, purgedAt: updatedAt, updatedAt } })
+    );
+    prismaStub.customerRefundDetails.updateMany.mockResolvedValue({ count: 0 });
+    await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'second@okaxis' })).rejects.toMatchObject({ status: 409 });
+    expect(prismaStub.customerRefundDetails.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { returnId: 7, updatedAt } }));
   });
 });
 

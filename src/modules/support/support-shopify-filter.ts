@@ -95,6 +95,10 @@ export interface SupportAutomationConfig {
   autoReplyRefundStatus: boolean;
   autoFlagUrgentDamage: boolean;
   minConfidence: number;
+  /** Email a ticket number back for every new customer ticket. */
+  autoAcknowledge: boolean;
+  /** Let the AI ask why, offer an exchange and ask for photos on return mail. */
+  aiReturnAssistant: boolean;
 }
 
 export const DEFAULT_AUTOMATION_CONFIG: SupportAutomationConfig = {
@@ -105,6 +109,8 @@ export const DEFAULT_AUTOMATION_CONFIG: SupportAutomationConfig = {
   autoReplyRefundStatus: false,
   autoFlagUrgentDamage: true,
   minConfidence: 0.9,
+  autoAcknowledge: true,
+  aiReturnAssistant: true,
 };
 
 export interface FilterClassification {
@@ -595,6 +601,8 @@ export async function getAutomationConfig(): Promise<SupportAutomationConfig> {
       autoReplyRefundStatus: Boolean(parsed.autoReplyRefundStatus),
       autoFlagUrgentDamage: parsed.autoFlagUrgentDamage ?? DEFAULT_AUTOMATION_CONFIG.autoFlagUrgentDamage,
       minConfidence: Math.min(0.99, Math.max(0.7, Number(parsed.minConfidence) || DEFAULT_AUTOMATION_CONFIG.minConfidence)),
+      autoAcknowledge: parsed.autoAcknowledge ?? DEFAULT_AUTOMATION_CONFIG.autoAcknowledge,
+      aiReturnAssistant: parsed.aiReturnAssistant ?? DEFAULT_AUTOMATION_CONFIG.aiReturnAssistant,
     };
   } catch {
     return { ...DEFAULT_AUTOMATION_CONFIG };
@@ -616,6 +624,8 @@ export async function updateAutomationConfig(
       patch.minConfidence !== undefined
         ? Math.min(0.99, Math.max(0.7, Number(patch.minConfidence) || current.minConfidence))
         : current.minConfidence,
+    autoAcknowledge: typeof patch.autoAcknowledge === 'boolean' ? patch.autoAcknowledge : current.autoAcknowledge,
+    aiReturnAssistant: typeof patch.aiReturnAssistant === 'boolean' ? patch.aiReturnAssistant : current.aiReturnAssistant,
   };
   await prisma.setting.upsert({
     where: { key: SUPPORT_AUTOMATION_KEY },

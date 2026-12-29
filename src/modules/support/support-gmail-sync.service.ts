@@ -20,7 +20,15 @@ import { mapCategoryToTicketType } from '../ai/support-agent-pipeline';
 import firebaseService from '../firebase/firebase.service';
 import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
 import {
+  ACKNOWLEDGEMENT_BODY,
+  addTicketNumber,
+  composeAutoReply,
+  findTicketId,
+  planAssistantReply,
+} from './support-assistant';
+import {
   buildThreadMessages,
+  threadReplyHeaders,
   type TicketThreadMessage,
 } from './support-ticket-master';
 import {
@@ -30,12 +38,14 @@ import {
   extractCandidateOrderNumbers,
   findCodReturnNeedingDetails,
   getAutomationConfig,
+  isBlockedBulkOrVendorSender,
   isRefundQueryText,
   shouldAutoReplyTicket,
   splitEmailQuotes,
   summarizeRelatedOrders,
   type ExchangeDispatchAlert,
   type ShopifyMatchSource,
+  type SupportAutomationConfig,
 } from './support-shopify-filter';
 
 export const SUPPORT_GMAIL_WATERMARK_KEY = 'support_gmail_watermark_epoch';
@@ -45,6 +55,10 @@ export const SUPPORT_GMAIL_SCOPES_KEY = 'support_gmail_granted_scopes';
 export const SUPPORT_GMAIL_SUMMARY_KEY = 'support_gmail_last_sync_summary';
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const AUTO_REPLY_DEDUP_PREFIX = 'support_auto_replied_order_';
+const AUTO_SENT_PREFIX = 'support_auto_sent_';
+// Loop guards: never answer old mail, and never send one address more than this a day.
+const AUTO_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const AUTO_SENDS_PER_SENDER_PER_DAY = 5;
 const OAUTH_STATE_PREFIX = 'support_gmail_oauth_state_';
 const PROCESSED_PREFIX = 'support_gmail_processed_';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -61,6 +75,7 @@ export interface IngestSupportEmailInput {
   gmailMessageId?: string;
   gmailThreadId?: string;
   rfcMessageId?: string;
+  references?: string;
   matchedBy?: ShopifyMatchSource;
   filterReason?: string;
   matchedOrderOverride?: any | null;
@@ -112,6 +127,8 @@ export interface SendGmailThreadEmailInput {
   references?: string | null;
   fromName?: string;
   replyTo?: string;
+  /** Marks machine-sent mail so other auto-responders do not answer it. */
+  autoSubmitted?: boolean;
 }
 
 export interface SendGmailThreadEmailResult {
@@ -177,6 +194,7 @@ export function buildRawGmailMime(input: {
   text: string;
   inReplyTo?: string | null;
   references?: string | null;
+  autoSubmitted?: boolean;
 }): string {
   const boundary = `yn_${crypto.randomBytes(12).toString('hex')}`;
   const fromAddr = sanitizeHeaderValue(input.fromEmail);
@@ -193,6 +211,7 @@ export function buildRawGmailMime(input: {
     'MIME-Version: 1.0',
     ...(input.inReplyTo ? [`In-Reply-To: ${sanitizeHeaderValue(input.inReplyTo)}`] : []),
     ...(input.references ? [`References: ${sanitizeHeaderValue(input.references)}`] : []),
+    ...(input.autoSubmitted ? ['Auto-Submitted: auto-replied', 'X-Auto-Response-Suppress: All'] : []),
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ];
   const plainText = String(input.text || '');
@@ -320,6 +339,24 @@ function getHeader(headers: Array<{ name?: string; value?: string }> | undefined
   return String(match?.value || '').trim();
 }
 
+/** The ticket this mail belongs to: same Gmail thread, or its sender quoting their own ticket number. */
+export async function findTicketForMessage(input: { gmailThreadId?: string; fromEmail: string; text: string }) {
+  if (input.gmailThreadId) {
+    const byThread = await prisma.inboundEmail
+      .findFirst({
+        where: { aiAnalysis: { path: ['gmailThreadId'], equals: input.gmailThreadId } },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => null);
+    if (byThread) return byThread;
+  }
+  const id = findTicketId(input.text);
+  if (!id) return null;
+  return prisma.inboundEmail
+    .findFirst({ where: { id, fromEmail: { equals: input.fromEmail, mode: 'insensitive' } } })
+    .catch(() => null);
+}
+
 /** Shared inbound ticket ingestion used by both `/api/support/inbound` and Gmail sync. */
 export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const toEmail = input.toEmail || config.supportGmail.userEmail || 'contact@youthnic.com';
@@ -329,16 +366,38 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     ? `${cleanLatest}\n\n[Prior Youthnic reply in this thread: ${lastYouthnicNote}]`
     : cleanLatest || input.bodyText;
 
+  const existingTicket = await findTicketForMessage({
+    gmailThreadId: input.gmailThreadId,
+    fromEmail: input.fromEmail,
+    text: `${input.subject}\n${input.bodyText}`,
+  });
+  const prevAi = (existingTicket?.aiAnalysis as Record<string, any>) || {};
+  // A reply repeats the old subject, so only a changed subject counts as the customer's own words.
+  const bareSubject = (s: unknown) => String(s || '').replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, '').trim().toLowerCase();
+  const subjectIsNew =
+    !existingTicket || bareSubject(input.subject) !== bareSubject(prevAi.threadSubject || existingTicket.subject);
+  const named = extractCandidateOrderNumbers(
+    `${input.orderNumber ? `#${input.orderNumber.replace(/^#/, '')}` : ''}\n${cleanLatest}\n${subjectIsNew ? input.subject : ''}`
+  );
+  // A follow-up stays on the ticket's order unless the customer names another one.
+  const pinnedOrderId = existingTicket?.orderId && !named.length ? existingTicket.orderId : null;
+  // The hint leads the analyzer's search, so on a follow-up an old reply subject cannot outrank the new number.
+  const orderHint =
+    input.orderNumber ||
+    (existingTicket && named[0] ? `#${named[0]}` : undefined) ||
+    (pinnedOrderId && existingTicket?.shopifyOrderName ? existingTicket.shopifyOrderName : undefined);
+
   const analysis = await emailAnalyzerService.analyzeInboundEmail({
     fromEmail: input.fromEmail,
     fromName,
-    subject: input.orderNumber ? `[${input.orderNumber}] ${input.subject}` : input.subject,
+    subject: orderHint ? `[${orderHint}] ${input.subject}` : input.subject,
     bodyText: analysisBody,
     toEmail,
   });
 
-  const resolvedOrderId = analysis.matchedOrderId || input.matchedOrderOverride?.id || undefined;
+  const resolvedOrderId = pinnedOrderId || analysis.matchedOrderId || input.matchedOrderOverride?.id || undefined;
   const resolvedOrderName =
+    (pinnedOrderId ? existingTicket?.shopifyOrderName : undefined) ||
     (analysis.extractedOrderNumber ? `#${analysis.extractedOrderNumber}` : undefined) ||
     input.matchedOrderOverride?.shopifyOrderName ||
     undefined;
@@ -389,14 +448,44 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
   const codPortalLink = codPendingReturn ? (orderPortalLink(fullOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
   const relatedSummary = summarizeRelatedOrders(relatedOrders);
 
+  // The return conversation may only rely on an order this sender owns and clearly means:
+  // the one they named, the one already agreed on this ticket, or their only delivered order.
+  const sender = input.fromEmail.trim().toLowerCase();
+  const isSenders = (o: any) => String(o?.customerEmail || '').trim().toLowerCase() === sender;
+  const ownsOrder = isSenders(fullOrder);
+  const fullName = String(fullOrder?.shopifyOrderName || '').replace(/^#/, '').toUpperCase();
+  const namesThisOrder = Boolean(fullName) && (named.includes(fullName) || named.includes(fullName.replace(/^26YOU/, '')));
+  const meansThisOrder = named.length
+    ? namesThisOrder
+    : Boolean(
+        (pinnedOrderId && prevAi.orderMeant) ||
+          (fullOrder?.status === 'DELIVERED' && relatedOrders.filter(isSenders).length <= 1)
+      );
+  const assistantOrder = fullOrder && ownsOrder && meansThisOrder ? fullOrder : null;
+  const plan = exchangeAlert?.isCritical
+    ? null
+    : await planAssistantReply({
+        stage: prevAi.returnFlow?.stage,
+        text: cleanLatest,
+        category: analysis.category,
+        order: assistantOrder,
+        hasPriorReturn: Boolean(assistantOrder?.returns?.some((r: any) => r.returnStatus !== 'CANCELLED')),
+      });
+
   const refundIntentDetected = isRefundQueryText(cleanLatest);
   const effectiveCategory = exchangeAlert?.isCritical
     ? 'EXCHANGE_REQUEST'
-    : refundIntentDetected && (codPendingReturn || analysis.category === 'RETURN_REQUEST' || analysis.category === 'GENERAL_INQUIRY')
+    : plan
+      ? plan.category
+      : prevAi.returnFlow && existingTicket
+        ? existingTicket.category
+        : refundIntentDetected && (codPendingReturn || analysis.category === 'RETURN_REQUEST' || analysis.category === 'GENERAL_INQUIRY')
       ? 'REFUND_STATUS'
       : analysis.category;
 
-  const groundedDraft = fullOrder || exchangeAlert?.isCritical
+  const groundedDraft = plan
+    ? composeAutoReply({ name: fromName, body: plan.body })
+    : fullOrder || exchangeAlert?.isCritical
     ? buildOrderGroundedReply({
         customerName: fromName,
         category: effectiveCategory,
@@ -439,17 +528,6 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     via: input.gmailMessageId ? 'GMAIL' : 'SIMULATED',
   };
 
-  // Ticket-as-Master: merge follow-up replies sharing gmailThreadId into the existing ticket.
-  const existingThreadTicket = input.gmailThreadId
-    ? await prisma.inboundEmail
-        .findFirst({
-          where: { aiAnalysis: { path: ['gmailThreadId'], equals: input.gmailThreadId } },
-          orderBy: { createdAt: 'asc' },
-          include: { order: { include: orderInclude } },
-        })
-        .catch(() => null)
-    : null;
-
   const baseAiFields = {
     confidence: pipeline?.confidence ?? analysis.confidence,
     isLearnedMatch: analysis.isLearnedMatch,
@@ -469,8 +547,16 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     hasQuotedHistory: Boolean(quotedText),
     ...(lastYouthnicNote ? { lastYouthnicNote } : {}),
     ...(input.gmailMessageId ? { gmailMessageId: input.gmailMessageId } : {}),
-    ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId } : {}),
-    ...(input.rfcMessageId ? { rfcMessageId: input.rfcMessageId } : {}),
+    ...(input.gmailThreadId ? { gmailThreadId: input.gmailThreadId, threadSubject: input.subject } : {}),
+    ...(input.rfcMessageId
+      ? {
+          rfcMessageId: input.rfcMessageId,
+          references: `${input.references || ''} ${input.rfcMessageId}`.trim().split(/\s+/).slice(-20).join(' '),
+        }
+      : {}),
+    orderMeant: meansThisOrder,
+    // What the AI would say to this message; sending it is decided by the Gmail sync.
+    assistant: plan ? { stage: plan.stage, needsHuman: plan.needsHuman, body: plan.body } : null,
     ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
     ...(input.filterReason ? { filterReason: input.filterReason } : {}),
     memoryExpiresAt,
@@ -491,19 +577,24 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
       : {}),
   };
 
+  // Ticket-as-Master: follow-ups append to the existing ticket instead of opening another.
   let emailRecord: any;
-  if (existingThreadTicket && existingThreadTicket.id) {
-    const prevAi = (existingThreadTicket.aiAnalysis as Record<string, any>) || {};
-    const prevMessages = buildThreadMessages(existingThreadTicket);
+  if (existingTicket?.id) {
+    const prevMessages = buildThreadMessages(existingTicket);
     const alreadyHasMsg =
       Boolean(input.gmailMessageId) && prevMessages.some((m) => m.gmailMessageId === input.gmailMessageId);
     const mergedMessages = alreadyHasMsg ? prevMessages : [...prevMessages, newInboundMessage];
 
     emailRecord = await prisma.inboundEmail.update({
-      where: { id: existingThreadTicket.id },
+      where: { id: existingTicket.id },
       data: {
-        ...(resolvedOrderId && !existingThreadTicket.orderId
-          ? { orderId: resolvedOrderId, shopifyOrderId: String(resolvedOrderId), shopifyOrderName: resolvedOrderName }
+        // Link the order, or move to the one of their own that the customer now names.
+        ...(resolvedOrderId && (!existingTicket.orderId || (namesThisOrder && ownsOrder))
+          ? {
+              orderId: resolvedOrderId,
+              shopifyOrderId: String(resolvedOrderId),
+              shopifyOrderName: (namesThisOrder && fullOrder?.shopifyOrderName) || resolvedOrderName,
+            }
           : {}),
         bodyText: input.bodyText,
         category: finalCategory,
@@ -602,7 +693,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     status: emailRecord.status,
   });
 
-  return { ticket: emailRecord, analysis };
+  return { ticket: emailRecord, analysis, isNewTicket: !existingTicket?.id };
 }
 
 export class SupportGmailSyncService {
@@ -897,6 +988,7 @@ export class SupportGmailSyncService {
       text: input.text,
       inReplyTo: input.inReplyTo,
       references: input.references || input.inReplyTo,
+      autoSubmitted: input.autoSubmitted,
     });
     const payload: Record<string, string> = {
       raw: Buffer.from(rawMime, 'utf8').toString('base64url'),
@@ -1025,6 +1117,159 @@ export class SupportGmailSyncService {
     return { order: hit, relatedOrders, by };
   }
 
+  /** True once a person owns the thread, including replies typed straight into Gmail. */
+  private async humanIsHandling(ticket: any): Promise<boolean> {
+    const ai = (ticket.aiAnalysis as Record<string, any>) || {};
+    if (ai.assignee) return true;
+    const messages = buildThreadMessages(ticket);
+    if (messages.some((m) => m.direction === 'OUTBOUND' && m.via !== 'AUTO_REPLY')) return true;
+    if (!ai.gmailThreadId) return false;
+    try {
+      const res = await axios.get(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${ai.gmailThreadId}`, {
+        params: { format: 'minimal' },
+        headers: { Authorization: `Bearer ${await this.getAccessToken()}` },
+        timeout: 20000,
+      });
+      const known = new Set(messages.map((m) => m.gmailMessageId));
+      return (res.data?.messages || []).some((m: any) => m.labelIds?.includes('SENT') && !known.has(m.id));
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * At most one email per inbound message: the AI return conversation, else a
+   * verified order-status answer (opt-in), else the ticket-number acknowledgement.
+   */
+  private async sendAutoReply(input: {
+    ticket: any;
+    isNewTicket: boolean;
+    confidence: number;
+    automationConfig: SupportAutomationConfig;
+    matchedBy?: ShopifyMatchSource;
+    matchedOrderId?: number;
+    fromEmail: string;
+    ownEmail: string;
+    headers: Parameters<typeof isBlockedBulkOrVendorSender>[1];
+    msgEpoch: number;
+  }): Promise<boolean> {
+    const { ticket, isNewTicket, automationConfig, fromEmail } = input;
+    const now = Date.now();
+    if (now - input.msgEpoch * 1000 > AUTO_REPLY_MAX_AGE_MS) return false;
+    if (fromEmail.split('@')[1] === input.ownEmail.split('@')[1]) return false;
+    if (isBlockedBulkOrVendorSender(fromEmail, input.headers, true)) return false;
+    // Someone else replying on the thread must not receive the customer's answers.
+    if (ticket.fromEmail.trim().toLowerCase() !== fromEmail) return false;
+
+    const sentKey = `${AUTO_SENT_PREFIX}${fromEmail}`;
+    const sentRow = await prisma.setting.findUnique({ where: { key: sentKey } });
+    let recentSends: number[] = [];
+    try {
+      recentSends = (JSON.parse(String(sentRow?.value || '[]')) as number[]).filter((t) => now - t < AUTO_REPLY_MAX_AGE_MS);
+    } catch {
+      recentSends = [];
+    }
+    if (recentSends.length >= AUTO_SENDS_PER_SENDER_PER_DAY) return false;
+
+    const ai = (ticket.aiAnalysis as Record<string, any>) || {};
+    const assistant = ai.assistant;
+    const order = ticket.order || null;
+    const orderKey = `${AUTO_REPLY_DEDUP_PREFIX}${order?.id}`;
+
+    let kind: 'ASSISTANT' | 'STATUS' | 'ACK';
+    let text: string;
+    if (
+      automationConfig.aiReturnAssistant &&
+      assistant?.body &&
+      !ai.agentTrace?.injectionFlagged &&
+      !ai.exchangeAlert?.isCritical &&
+      ticket.sentiment !== 'FRUSTRATED'
+    ) {
+      kind = 'ASSISTANT';
+      text = composeAutoReply({ name: ticket.fromName, body: assistant.body, ticketId: ticket.id, isNewTicket });
+    } else if (
+      !assistant &&
+      order?.id &&
+      (!input.matchedOrderId || order.id === input.matchedOrderId) &&
+      String(order.customerEmail || '').trim().toLowerCase() === fromEmail &&
+      ticket.suggestedReply &&
+      shouldAutoReplyTicket({
+        config: automationConfig,
+        category: ticket.category,
+        sentiment: ticket.sentiment,
+        urgency: ticket.urgency,
+        confidence: input.confidence,
+        hasMatchedOrder: true,
+        matchedBy: input.matchedBy,
+      }) &&
+      now - Number((await prisma.setting.findUnique({ where: { key: orderKey } }))?.value || 0) > AUTO_REPLY_MAX_AGE_MS
+    ) {
+      kind = 'STATUS';
+      text = isNewTicket ? addTicketNumber(ticket.suggestedReply, ticket.id) : ticket.suggestedReply;
+    } else if (isNewTicket && automationConfig.autoAcknowledge) {
+      kind = 'ACK';
+      text = composeAutoReply({ name: ticket.fromName, body: ACKNOWLEDGEMENT_BODY, ticketId: ticket.id, isNewTicket });
+    } else {
+      return false;
+    }
+
+    // No automatic mail of any kind into a conversation a person has taken up.
+    if (await this.humanIsHandling(ticket)) return false;
+
+    const thread = threadReplyHeaders(ticket);
+    const sendRes = await this.sendThreadEmail({
+      to: ticket.fromEmail,
+      ...thread,
+      text,
+      fromName: 'Youthnic',
+      autoSubmitted: true,
+    });
+
+    const remember = (key: string, value: string) =>
+      prisma.setting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    await remember(sentKey, JSON.stringify([...recentSends, now]));
+    if (kind === 'STATUS') await remember(orderKey, String(now));
+
+    const nowIso = new Date(now).toISOString();
+    // An acknowledgement or a hand-off still needs a person, so the ticket stays open.
+    const answered = kind === 'STATUS' || (kind === 'ASSISTANT' && !assistant.needsHuman);
+    const nextMessages: TicketThreadMessage[] = [
+      ...buildThreadMessages(ticket),
+      {
+        id: sendRes.gmailMessageId || `auto-${ticket.id}-${now}`,
+        direction: 'OUTBOUND',
+        authorName: kind === 'ASSISTANT' ? 'Youthnic Assistant (AI)' : 'Youthnic Care (Auto)',
+        authorEmail: sendRes.fromEmail,
+        subject: thread.subject,
+        body: text,
+        createdAt: nowIso,
+        gmailMessageId: sendRes.gmailMessageId || undefined,
+        via: 'AUTO_REPLY',
+      },
+    ];
+    const updated = await prisma.inboundEmail.update({
+      where: { id: ticket.id },
+      data: {
+        ...(answered ? { status: 'REPLIED', resolvedBy: 'Auto-Reply', replyText: text } : {}),
+        ...(kind !== 'ACK' ? { repliedAt: new Date(nowIso) } : {}),
+        // The draft just went out; after an acknowledgement it is still waiting for the team.
+        ...(kind === 'ASSISTANT' ? { suggestedReply: null } : {}),
+        aiAnalysis: {
+          ...ai,
+          ...(sendRes.gmailThreadId ? { gmailThreadId: sendRes.gmailThreadId } : {}),
+          ...(kind === 'ASSISTANT' ? { returnFlow: { stage: assistant.stage, at: nowIso }, assistant: null } : {}),
+          threadMessages: nextMessages as any,
+        },
+      },
+    });
+    try {
+      await firebaseService.syncInboundEmail({ ...updated, createdAt: ticket.createdAt });
+    } catch {
+      // Non-fatal Firebase mirror failure after email dispatch.
+    }
+    return true;
+  }
+
   async syncSupportEmails(options: { lookbackDays?: number } = {}): Promise<SupportGmailSyncResult> {
     const creds = await this.getCredentials();
     if (!creds.refreshToken) {
@@ -1130,14 +1375,11 @@ export class SupportGmailSyncService {
           };
 
           const threadId = msg?.threadId || undefined;
-          const priorThreadTicket = threadId
-            ? await prisma.inboundEmail
-                .findFirst({
-                  where: { aiAnalysis: { path: ['gmailThreadId'], equals: threadId } },
-                  select: { id: true, orderId: true, shopifyOrderName: true },
-                })
-                .catch(() => null)
-            : null;
+          const priorThreadTicket = await findTicketForMessage({
+            gmailThreadId: threadId,
+            fromEmail,
+            text: `${subject}\n${bodyText}`,
+          });
 
           const { order: matchedOrderRaw, relatedOrders, by: matchSource } = await this.findMatchingOrder(
             fromEmail,
@@ -1198,7 +1440,7 @@ export class SupportGmailSyncService {
             continue;
           }
 
-          const { ticket, analysis } = await ingestSupportEmail({
+          const { ticket, analysis, isNewTicket } = await ingestSupportEmail({
             fromEmail,
             fromName,
             toEmail: toHeader,
@@ -1207,99 +1449,34 @@ export class SupportGmailSyncService {
             gmailMessageId: ref.id,
             gmailThreadId: threadId,
             rfcMessageId,
+            references: getHeader(msgHeaders, 'References') || undefined,
             matchedBy: filter.matchedBy,
             filterReason: filter.reason,
             matchedOrderOverride: matchedOrder,
             relatedOrdersOverride: relatedOrders,
           });
 
-          // Optional safe auto-reply (strictly OFF by default; requires verified matching order + customer email ownership + high confidence + 24h dedup).
-          const ticketOrder = ticket.order || null;
-          const orderOwnerMatches =
-            Boolean(ticketOrder?.customerEmail) &&
-            String(ticketOrder?.customerEmail).trim().toLowerCase() === ticket.fromEmail.trim().toLowerCase();
-          const autoMatchedSameOrder = Boolean(ticketOrder?.id && (!matchedOrder?.id || ticketOrder.id === matchedOrder.id));
-          if (
-            !lookbackDays &&
-            ticketOrder?.id &&
-            autoMatchedSameOrder &&
-            orderOwnerMatches &&
-            ticket.suggestedReply &&
-            shouldAutoReplyTicket({
-              config: automationConfig,
-              category: ticket.category,
-              sentiment: ticket.sentiment,
-              urgency: ticket.urgency,
-              confidence: analysis.confidence || 0,
-              hasMatchedOrder: true,
-              matchedBy: filter.matchedBy,
-            })
-          ) {
-            const autoKey = `${AUTO_REPLY_DEDUP_PREFIX}${ticketOrder.id}`;
-            const prevAuto = await prisma.setting.findUnique({ where: { key: autoKey } });
-            const lastTs = prevAuto?.value ? Number(prevAuto.value) : 0;
-            if (!lastTs || Date.now() - lastTs > 24 * 60 * 60 * 1000) {
-              try {
-                const replySubject = /^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`;
-                const sendRes = await this.sendThreadEmail({
-                  to: ticket.fromEmail,
-                  subject: replySubject,
-                  text: ticket.suggestedReply,
-                  threadId,
-                  inReplyTo: rfcMessageId,
-                  references: rfcMessageId,
-                  fromName: 'Youthnic',
-                  replyTo: creds.userEmail,
-                });
-                if (sendRes?.success) {
-                  await prisma.setting.upsert({
-                    where: { key: autoKey },
-                    create: { key: autoKey, value: String(Date.now()) },
-                    update: { value: String(Date.now()) },
-                  });
-                  const nowIso = new Date().toISOString();
-                  const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
-                  const nextMessages: TicketThreadMessage[] = [
-                    ...buildThreadMessages(ticket),
-                    {
-                      id: sendRes.gmailMessageId || `auto-${ticket.id}-${Date.now()}`,
-                      direction: 'OUTBOUND',
-                      authorName: 'Youthnic Care (Auto)',
-                      authorEmail: sendRes.fromEmail,
-                      subject: replySubject,
-                      body: ticket.suggestedReply,
-                      createdAt: nowIso,
-                      gmailMessageId: sendRes.gmailMessageId || undefined,
-                      via: 'AUTO_REPLY',
-                    },
-                  ];
-                  const updated = await prisma.inboundEmail.update({
-                    where: { id: ticket.id },
-                    data: {
-                      status: 'REPLIED',
-                      replyText: ticket.suggestedReply,
-                      repliedAt: new Date(nowIso),
-                      resolvedBy: 'Auto-Reply',
-                      aiAnalysis: {
-                        ...prevAi,
-                        ...(sendRes.gmailThreadId ? { gmailThreadId: sendRes.gmailThreadId } : {}),
-                        threadMessages: nextMessages as any,
-                      },
-                    },
-                  });
-                  try {
-                    await firebaseService.syncInboundEmail({ ...updated, createdAt: ticket.createdAt });
-                  } catch {
-                    // Non-fatal Firebase mirror failure after email dispatch.
-                  }
-                  autoReplied++;
-                }
-              } catch (autoErr: any) {
-                logger.warn('[SupportGmail] Auto-reply failed; ticket left open for manual review', {
-                  ticketId: ticket.id,
-                  error: autoErr?.message,
-                });
-              }
+          // Backfills never email anyone. A failed send leaves the ticket open for a person.
+          if (!lookbackDays) {
+            try {
+              const sent = await this.sendAutoReply({
+                ticket,
+                isNewTicket,
+                confidence: analysis.confidence || 0,
+                automationConfig,
+                matchedBy: filter.matchedBy,
+                matchedOrderId: matchedOrder?.id,
+                fromEmail,
+                ownEmail,
+                headers: headerSignals,
+                msgEpoch,
+              });
+              if (sent) autoReplied++;
+            } catch (autoErr: any) {
+              logger.warn('[SupportGmail] Auto-reply failed; ticket left open for manual review', {
+                ticketId: ticket.id,
+                error: autoErr?.message,
+              });
             }
           }
 

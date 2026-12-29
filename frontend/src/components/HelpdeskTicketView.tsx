@@ -27,6 +27,14 @@ function dueLabel(dueIso: string, state: string, durationMins: number | null): s
   return `Due ${relativeMins(diffMins)}`
 }
 
+const ASSISTANT_STAGE_LABELS = {
+  ASKED_REASON: 'asked why they want to return it',
+  OFFERED_EXCHANGE: 'offered a free exchange',
+  ASKED_PHOTOS: 'asked for photos; needs your check',
+  CONFIRMED_EXCHANGE: 'exchange accepted; confirm stock and book pickup',
+  ARRANGING_RETURN: 'return requested; book the pickup',
+}
+
 function timeOnly(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
@@ -207,6 +215,8 @@ export function HelpdeskTicketView({
       : null
   const trace = ticket.agentTrace || null
   const tags = ticket.tags || []
+  const assistantStage = ticket.aiAnalysis?.returnFlow?.stage
+  const isThreadedReply = Boolean(ticket.aiAnalysis?.gmailThreadId || ticket.aiAnalysis?.rfcMessageId)
   const isResolved = ticket.status === 'RESOLVED' || ticket.status === 'CLOSED'
   const awb = order?.shipment?.waybillNumber || ''
   const trackingUrl = awb ? carrierTrackingUrl(order?.shipment?.courier, awb) : null
@@ -264,7 +274,7 @@ export function HelpdeskTicketView({
       <div className="hd-main">
         <header className="hd-header">
           <div className="hd-breadcrumb">
-            <span className="mono" style={{ fontSize: '11.5px' }}>#{ticket.id}</span>
+            <span className="mono" style={{ fontSize: '11.5px' }}>{ticket.ticketNumber || `#${ticket.id}`}</span>
             <span aria-hidden="true">/</span>
             <span className="hd-breadcrumb-title" title={ticket.subject}>{displaySubject}</span>
           </div>
@@ -336,6 +346,11 @@ export function HelpdeskTicketView({
           <div className="hd-summary-strip-copy">
             <strong>{exchangeAlert?.isCritical ? 'Critical: ' : 'Summary: '}</strong>
             <span>{summaryText.replace(/^CRITICAL:\s*/i, '')}</span>
+            {assistantStage && (
+              <span style={{ display: 'block', fontSize: '11px', marginTop: '2px', fontWeight: 500 }}>
+                AI assistant: {ASSISTANT_STAGE_LABELS[assistantStage]}
+              </span>
+            )}
             {ticket.needsHuman && ticket.needsHumanReason && (
               <span style={{ display: 'block', fontSize: '11px', marginTop: '2px', color: exchangeAlert?.isCritical ? 'inherit' : 'var(--tone-danger-fg)', fontWeight: 500 }}>
                 Action needed: {ticket.needsHumanReason}
@@ -584,14 +599,16 @@ export function HelpdeskTicketView({
                     + Tracking link
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="hd-icon-btn"
-                  style={{ height: '24px', fontSize: '11px' }}
-                  onClick={() => setShowSubject((v) => !v)}
-                >
-                  {showSubject ? 'Hide subject' : 'Edit subject'}
-                </button>
+                {!isThreadedReply && (
+                  <button
+                    type="button"
+                    className="hd-icon-btn"
+                    style={{ height: '24px', fontSize: '11px' }}
+                    onClick={() => setShowSubject((v) => !v)}
+                  >
+                    {showSubject ? 'Hide subject' : 'Edit subject'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hd-icon-btn"
@@ -641,7 +658,7 @@ export function HelpdeskTicketView({
                   )}
                 </div>
               )}
-              {showSubject && (
+              {showSubject && !isThreadedReply && (
                 <input
                   aria-label="Reply email subject"
                   className="hd-composer-input"

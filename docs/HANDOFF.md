@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-29 (through PR #147, `eb429cf`)  
+> **Last Verified**: 2026-12-29 (ticket numbers & AI returns assistant, after PR #148)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -273,6 +273,15 @@ cmd.exe /c "cd frontend && npm run build"
   - Renamed sidebar **`Finance`** → **`Finance & reporting`**, added `rupee` (`₹`) SVG icon (`UI.tsx`), moved `Reports` (`/analytics`) under `Finance & reporting`, and replaced all 11 remaining `dollar` icon usages on INR screens (`Dashboard.tsx`, `Orders.tsx`, `OrderDetail.tsx`, `Returns.tsx`, `ManualRefundModal.tsx`, `OrderNextStep.tsx`).
   - Added multi-block Easebuzz split CSV parsing (`spreadsheet.ts`), canonical `PT...` batch ID resolution & `GOKWIK` split commission row skipping (`reconciliation.service.ts`, `gmail-settlement.service.ts`), `linkDuplicateDraftOrders()`, `reconcileUnmatchedSettlementOrders()` (with independent `validMt`/`validEt` checks), and duplicate-draft clearing of `gatewayTransactionId` / `paymentAuthorizationKey` in `shopify.service.ts`.
 - **PR #147 (`eb429cf`, CI `52486558348` ✓ — 90 files / 953 tests, deploy `52487366607` ✓):** Created, Meta-approved (`UTILITY` / `GREEN`), live-tested (`HTTP 201` on `+919426279142`), and wired `youthnic_return_created_prepaid` (Meta `4179473279012617`, `6b33763040c25a77a7baba0b`), `youthnic_return_created_cod` (Meta `1718387083333191`, `6b33763040c25a77a7baba5c`), and 2-CTA `youthnic_exchange_created` (Meta `2008153870143877`, `6b33763040c25a77a7baba79`, `Track Return` + `Track Exchange`). `notifyReturnInitiated()` routes prepaid/COD/exchange with shared `resolveWaybillTrackingUrl()` / `resolveReturnAndExchangeUrls()` helpers (`kwikengage.service.ts` does not fall back `exUrl` → `retUrl`; `notifyReturnInitiated()` falls back to `returnTrackUrl` only when both forward AWB and `RETURN_PORTAL_SECRET` are unset); `IMMEDIATE` exchanges append `Already dispatched (AWB <fwdAwb>)` to `exchangeDetails`.
+
+
+### 2026-12-29 — Support ticket numbers, auto-acknowledgement & AI returns assistant
+- **Ticket numbers:** every ticket is `YN-00042` (its `InboundEmail.id`), shown in the queue and ticket header and searchable. A customer's new Gmail thread that quotes their own number joins that ticket.
+- **Acknowledgement (on by default):** a new ticket gets one reply with the number, inside the customer's thread.
+- **AI returns assistant (on by default, `src/modules/support/support-assistant.ts`):** return mail is asked why → size/colour gets a free-exchange offer, damage gets a photo request, other reasons and accepted/declined offers go to the team. Code picks the step; Muse only reads the reason and words it (template used if the wording adds anything, or if no model key). It does not create returns, book pickups or refund.
+- **When it stays quiet:** a person replied (desk or Gmail) or is assigned, order not delivered / 7-day window over, open return, frustrated tone, critical exchange, mail older than 24h, backfill scans, bulk/own-domain senders, or 5 automatic mails to that address in a day. Switches: **Support Desk → Rules** (`autoAcknowledge`, `aiReturnAssistant`). Order/delay/refund status replies remain opt-in.
+- **Threading:** all sends use `threadReplyHeaders` (thread id, `In-Reply-To`, `References` chain, same subject); the desk no longer lets a subject edit split a Gmail thread.
+- **Verified locally:** 91 Vitest files / 986 tests; end-to-end on PostgreSQL 17 with a fake Gmail (64 checks) and Support Desk in Chromium. Not tested against live Gmail or a live Muse key.
 
 ---
 

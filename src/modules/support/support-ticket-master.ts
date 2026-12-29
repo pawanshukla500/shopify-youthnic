@@ -8,6 +8,7 @@
 
 import prisma from '../../database/prisma';
 import { cleanTicketSubject, computeTicketSla, mapCategoryToTicketType, type HelpdeskTicketType } from '../ai/support-agent-pipeline';
+import { ticketNumber } from './support-assistant';
 import { splitEmailQuotes } from './support-shopify-filter';
 
 export const SUPPORT_TICKET_CUTOVER_KEY = 'support_ticket_cutover_at';
@@ -87,6 +88,26 @@ export function buildThreadMessages(ticket: any): TicketThreadMessage[] {
   return msgs;
 }
 
+/**
+ * Where the next outbound message of a ticket goes. Gmail only keeps it in the
+ * customer's thread when the thread id, reply headers and subject all match.
+ */
+export function threadReplyHeaders(ticket: any): {
+  subject: string;
+  threadId?: string;
+  inReplyTo?: string;
+  references?: string;
+} {
+  const ai = (ticket?.aiAnalysis && typeof ticket.aiAnalysis === 'object' ? ticket.aiAnalysis : {}) as Record<string, any>;
+  const inReplyTo = String(ai.rfcMessageId || '').trim() || undefined;
+  return {
+    subject: `Re: ${String(ai.threadSubject || ticket?.subject || '').replace(/^(?:\s*re\s*:\s*)+/i, '')}`,
+    threadId: String(ai.gmailThreadId || '').trim() || undefined,
+    inReplyTo,
+    references: String(ai.references || '').trim() || inReplyTo,
+  };
+}
+
 export function getTicketComments(ticket: any): TicketInternalComment[] {
   const ai = (ticket?.aiAnalysis && typeof ticket.aiAnalysis === 'object' ? ticket.aiAnalysis : {}) as Record<string, any>;
   return Array.isArray(ai.comments) ? ai.comments : [];
@@ -105,6 +126,7 @@ export function decorateTicketForHelpdesk(ticket: any): any {
     cleanTicketSubject(ticket?.subject, orderName);
   return {
     ...ticket,
+    ticketNumber: ticketNumber(ticket?.id || 0),
     displaySubject: cleanTicketSubject(ticket?.subject, orderName),
     issueSummary,
     ticketType,

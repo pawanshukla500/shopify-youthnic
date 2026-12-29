@@ -19,7 +19,9 @@ import {
   getSupportCutoverIso,
   getTicketComments,
   setSupportCutoverIso,
+  threadReplyHeaders,
 } from '../modules/support/support-ticket-master';
+import { findTicketId } from '../modules/support/support-assistant';
 import { mapCategoryToTicketType } from '../modules/ai/support-agent-pipeline';
 import supportGmailSyncService, {
   SupportGmailSendError,
@@ -166,6 +168,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
         { subject: { contains: q, mode: 'insensitive' } },
         { shopifyOrderName: { contains: q, mode: 'insensitive' } },
         { bodyText: { contains: q, mode: 'insensitive' } },
+        ...(findTicketId(q) ? [{ id: findTicketId(q) }] : []),
       ];
     }
 
@@ -486,18 +489,18 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
     }
 
     const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
-    const subject = customSubject || (/^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`);
-    const rfcMessageId = String(prevAi.rfcMessageId || '').trim() || undefined;
-    const gmailThreadId = String(prevAi.gmailThreadId || '').trim() || undefined;
+    const thread = threadReplyHeaders(ticket);
+    // Changing the subject of a threaded reply would start a new conversation for the customer.
+    const subject = thread.threadId || thread.inReplyTo ? thread.subject : customSubject || thread.subject;
 
     // 1. Dispatch reply directly inside the customer's Gmail thread (never Resend).
     const gmailResult = await supportGmailSyncService.sendThreadEmail({
       to: ticket.fromEmail,
       subject,
       text: String(replyText),
-      threadId: gmailThreadId,
-      inReplyTo: rfcMessageId,
-      references: rfcMessageId,
+      threadId: thread.threadId,
+      inReplyTo: thread.inReplyTo,
+      references: thread.references,
       fromName: 'Youthnic',
     });
     const effectiveSender = `Youthnic <${gmailResult.fromEmail}>`;
@@ -1236,20 +1239,16 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
     const closeTicket = req.body?.closeTicket !== false;
     let gmailResult: Awaited<ReturnType<typeof supportGmailSyncService.sendThreadEmail>> | null = null;
     const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
-    const replySubject = /^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`;
-    const rfcMessageId = String(prevAi.rfcMessageId || '').trim() || undefined;
-    const existingThreadId = String(prevAi.gmailThreadId || '').trim() || undefined;
+    const thread = threadReplyHeaders(ticket);
+    const replySubject = thread.subject;
     const nextStatus = closeTicket ? 'RESOLVED' : 'REPLIED';
 
     const result = await sendCodRefundDetailsLink(codRet.id, {
       sendEmail: async ({ text }) => {
         gmailResult = await supportGmailSyncService.sendThreadEmail({
           to: ticket.fromEmail,
-          subject: replySubject,
+          ...thread,
           text,
-          threadId: existingThreadId,
-          inReplyTo: rfcMessageId,
-          references: rfcMessageId,
           fromName: 'Youthnic',
         });
         const nowIso = new Date().toISOString();

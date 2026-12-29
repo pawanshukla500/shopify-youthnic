@@ -715,6 +715,29 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
       sendEmailSpy.mockRestore();
       resolveItemsSpy.mockRestore();
     });
+
+    it('derives waybill tracking URL when returnTrackUrl is omitted and skips exchange CTA if exchangeTrackUrl is missing', () => {
+      const baseOrder = {
+        customerName: 'Naina Tomar',
+        shopifyOrderName: '#26YOU6924',
+        totalAmount: 1299,
+      };
+      const retComponents = kwikengageService.buildTriggerTemplateComponents('RETURN_CREATED_PREPAID', baseOrder, {
+        waybillNumber: 'VELR555',
+        courierName: 'Velocity',
+      });
+      expect(retComponents?.[0]).toMatchObject({
+        type: 'button',
+        index: 0,
+        parameters: [{ type: 'text', text: 'VELR555' }],
+      });
+      const exComponentsMissingDest = kwikengageService.buildTriggerTemplateComponents('EXCHANGE_CREATED', baseOrder, {
+        waybillNumber: 'VELR555',
+        courierName: 'Velocity',
+        returnTrackUrl: 'https://www.velocityshipping.in/track/VELR555',
+      });
+      expect(exComponentsMissingDest).toBeUndefined();
+    });
   });
 });
 

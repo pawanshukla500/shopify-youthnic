@@ -963,6 +963,27 @@ export class KwikEngageService {
     }
   }
 
+  private resolveWaybillTrackingUrl(waybill?: string, courierName?: string): string {
+    const wb = (waybill || '').trim();
+    if (!wb) return '';
+    return isVelocityCourier(courierName, null, wb)
+      ? `https://www.velocityshipping.in/track/${wb}`
+      : `https://www.delhivery.com/track/package/${wb}`;
+  }
+
+  private resolveReturnAndExchangeUrls(extra?: {
+    waybillNumber?: string;
+    courierName?: string;
+    portalLink?: string;
+    returnTrackUrl?: string;
+    exchangeTrackUrl?: string;
+  }): { retUrl: string; exUrl: string } {
+    const waybillUrl = this.resolveWaybillTrackingUrl(extra?.waybillNumber, extra?.courierName);
+    const retUrl = extra?.returnTrackUrl || waybillUrl || extra?.portalLink || '';
+    const exUrl = extra?.exchangeTrackUrl || extra?.portalLink || '';
+    return { retUrl, exUrl };
+  }
+
   /** Extract signed /r/<token> suffix for KwikEngage dynamic URL CTA buttons. */
   extractPortalToken(link?: string | null): string | null {
     const m = String(link || '').match(/\/r\/([^/?#\s]+)/);
@@ -1037,7 +1058,7 @@ export class KwikEngageService {
     }
 
     if (isReturnTrigger) {
-      const retUrl = extra?.returnTrackUrl || extra?.portalLink;
+      const { retUrl } = this.resolveReturnAndExchangeUrls(extra);
       if (!retUrl) return undefined;
       const slug = this.extractTrackingSlug(retUrl, extra?.waybillNumber || 'return');
       return [
@@ -1056,8 +1077,7 @@ export class KwikEngageService {
     }
 
     // EXCHANGE_CREATED: 2 Click Tracker CTA buttons (index 0 = Track Return, index 1 = Track Exchange)
-    const retUrl = extra?.returnTrackUrl || extra?.portalLink;
-    const exUrl = extra?.exchangeTrackUrl || retUrl;
+    const { retUrl, exUrl } = this.resolveReturnAndExchangeUrls(extra);
     if (!retUrl || !exUrl) return undefined;
     return [
       {
@@ -1194,11 +1214,12 @@ export class KwikEngageService {
     if (configuredTemplate) {
       const templateParams = this.buildTriggerTemplateParams(trigger, order, extra);
       const templateComponents = this.buildTriggerTemplateComponents(trigger, order, extra);
+      const { retUrl, exUrl } = this.resolveReturnAndExchangeUrls(extra);
       const destinationUrls =
-        trigger === 'EXCHANGE_CREATED' && (extra?.returnTrackUrl || extra?.portalLink)
-          ? [extra?.returnTrackUrl || extra?.portalLink, extra?.exchangeTrackUrl || extra?.returnTrackUrl || extra?.portalLink]
-          : (trigger === 'RETURN_CREATED_PREPAID' || trigger === 'RETURN_CREATED_COD') && (extra?.returnTrackUrl || extra?.portalLink)
-            ? [extra?.returnTrackUrl || extra?.portalLink]
+        trigger === 'EXCHANGE_CREATED' && retUrl && exUrl
+          ? [retUrl, exUrl]
+          : (trigger === 'RETURN_CREATED_PREPAID' || trigger === 'RETURN_CREATED_COD') && retUrl
+            ? [retUrl]
             : extra?.portalLink
               ? [extra.portalLink]
               : undefined;

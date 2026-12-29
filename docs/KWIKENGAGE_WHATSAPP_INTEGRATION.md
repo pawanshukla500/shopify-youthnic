@@ -334,9 +334,9 @@ Hi {{1}}, we have created your return request for Youthnic order {{2}} (Reverse 
 
 ---
 
-### Template 12: `youthnic_return_created_cod` (`PENDING` · Meta `1718387083333191` · `UTILITY`)
-- **Category:** Utility · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON) · **Footer:** `Youthnic Order Support`
-- **Button 0:** `Track Return` → `https://tlpn.io/{{1}}` (`link_tracking: true` + `meta_data.destination_urls: [returnTrackUrl]`)
+### Template 12: `youthnic_return_created_cod` (`APPROVED` · Meta `1718387083333191` · `UTILITY` · `GREEN`)
+- **Category:** Utility (`GREEN`) · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON) · **Footer:** `Youthnic Order Support`
+- **Button 0:** `Track Return` → `https://tlpn.io/{{1}}` (verified live HTTP 201 `6b33763040c25a77a7baba5c` on `+919426279142` with `link_tracking: true` + `meta_data.destination_urls: [returnTrackUrl]`)
 - **Body Text:**
 ```text
 Hi {{1}}, we have created your return request for Youthnic Cash on Delivery order {{2}} (Reverse AWB: {{3}}). After pickup, you will receive a secure refund form to fill in your UPI ID or bank account details. Once the parcel is received and clears Quality Check, we will process your refund.
@@ -344,11 +344,11 @@ Hi {{1}}, we have created your return request for Youthnic Cash on Delivery orde
 
 ---
 
-### Template 13: `youthnic_exchange_created` (`PENDING` · Meta `2008153870143877` · `UTILITY`)
-- **Category:** Utility · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON on both buttons) · **Footer:** `Youthnic Order Support`
+### Template 13: `youthnic_exchange_created` (`APPROVED` · Meta `2008153870143877` · `UTILITY` · `GREEN`)
+- **Category:** Utility (`GREEN`) · **Format:** `TEXT - CTA` (`MULTI_CTA`, Click Tracker ON on both buttons) · **Footer:** `Youthnic Order Support`
 - **Button 0:** `Track Return` → `https://tlpn.io/{{1}}`
 - **Button 1:** `Track Exchange` → `https://tlpn.io/{{1}}`
-- **Payload:** `meta_data.destination_urls: [returnTrackUrl, exchangeTrackUrl]`
+- **Payload:** `meta_data.destination_urls: [returnTrackUrl, exchangeTrackUrl]` (verified live HTTP 201 `6b33763040c25a77a7baba79` on `+919426279142`)
 - **Body Text:**
 ```text
 Hi {{1}}, we have initiated the exchange for your Youthnic order {{2}}. Item SKU: {{3}}. Exchange order details: {{4}}. Reverse AWB: {{5}}. Your exchange order will be dispatched after the pickup of your return order is completed.

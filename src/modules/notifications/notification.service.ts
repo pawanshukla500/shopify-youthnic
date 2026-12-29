@@ -380,8 +380,13 @@ class NotificationEngine {
       returnRecord.items?.[0]?.orderItem?.sku ||
       order.items?.[0]?.sku ||
       'N/A';
-    const exchangeDetails = [exchangeOrderName, (returnRecord as any).exchangeTitle].filter(Boolean).join(' · ');
     const fwdAwb = options?.exchangeForwardAwb || (returnRecord as any).exchangeForwardAwb || null;
+    const isImmediateDispatched = (returnRecord as any).exchangeDispatchMode === 'IMMEDIATE' && Boolean(fwdAwb);
+    const exchangeDetails = [
+      exchangeOrderName,
+      (returnRecord as any).exchangeTitle,
+      isImmediateDispatched ? `Already dispatched (AWB ${fwdAwb})` : null,
+    ].filter(Boolean).join(' · ');
     const exchangeTrackUrl = isExchange
       ? (fwdAwb ? getTrackingUrl(courierLabel, fwdAwb) : undefined) ||
         (options?.exchangeOrderId ? orderPortalLink(options.exchangeOrderId) : null) ||

@@ -45,6 +45,8 @@ const DEFAULT_AUTOMATION: SupportAutomationConfig = {
   autoReplyRefundStatus: false,
   autoFlagUrgentDamage: true,
   minConfidence: 0.9,
+  autoAcknowledge: true,
+  aiReturnAssistant: true,
 }
 
 function matchSourceLabel(matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD'): string | null {
@@ -342,8 +344,9 @@ export function SupportDesk() {
     if (selectedTicketId !== activeTicket.id) {
       setSelectedTicketId(activeTicket.id)
     }
-    setReplySubject(`Re: ${activeTicket.subject}`)
-    setReplyText(activeTicket.replyText || activeTicket.suggestedReply || '')
+    setReplySubject(`Re: ${activeTicket.subject.replace(/^(?:\s*re\s*:\s*)+/i, '')}`)
+    // Only an open ticket still has a draft to send; never offer an already-sent message again.
+    setReplyText(activeTicket.status === 'OPEN' ? activeTicket.suggestedReply || '' : '')
   }, [activeTicket?.id])
 
   const replyMutation = useMutation({
@@ -482,6 +485,8 @@ export function SupportDesk() {
   const isThreaded = Boolean(activeTicket?.aiAnalysis?.rfcMessageId)
   const savedAutomation = automationQuery.data?.config ?? DEFAULT_AUTOMATION
   const activeAutoReplyCount =
+    Number(savedAutomation.autoAcknowledge) +
+    Number(savedAutomation.aiReturnAssistant) +
     Number(savedAutomation.autoReplyOrderStatus) +
     Number(savedAutomation.autoReplyTransitDelay) +
     Number(savedAutomation.autoReplyRefundStatus)
@@ -635,7 +640,7 @@ export function SupportDesk() {
               }
             />
             <p style={{ margin: '6px 0 12px', fontSize: '13px', color: 'var(--muted)' }}>
-              Auto-reply rules start turned off (draft-first). Even when enabled, Youthnic never auto-replies to frustrated, urgent, damaged, return, exchange, cancellation, or keyword-only tickets, and caps replies at 1 per order per 24 hours.
+              Ticket numbers and the returns assistant are on by default. Order, delay, and refund status replies stay off until you turn them on. Automatic mail stops once a person replies or is assigned, skips backfill scans and bulk senders, and is capped at 5 per customer per day.
             </p>
 
             <div>
@@ -681,6 +686,36 @@ export function SupportDesk() {
                   type="checkbox"
                   checked={automationDraft.autoFlagUrgentDamage}
                   onChange={(e) => setAutomationDraft((prev) => ({ ...prev, autoFlagUrgentDamage: e.target.checked }))}
+                />
+              </label>
+
+              <label className="support-rule-row" htmlFor="rule-auto-ack" style={{ cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--ink)' }}>Send a ticket number for every new email</div>
+                  <div style={{ fontSize: '12.5px', color: 'var(--muted)' }}>
+                    Replies in the customer’s thread with a unique ticket number such as YN-00042.
+                  </div>
+                </div>
+                <input
+                  id="rule-auto-ack"
+                  type="checkbox"
+                  checked={automationDraft.autoAcknowledge}
+                  onChange={(e) => setAutomationDraft((prev) => ({ ...prev, autoAcknowledge: e.target.checked }))}
+                />
+              </label>
+
+              <label className="support-rule-row" htmlFor="rule-ai-returns" style={{ cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--ink)' }}>AI returns and exchange assistant</div>
+                  <div style={{ fontSize: '12.5px', color: 'var(--muted)' }}>
+                    Asks why the customer wants to return, offers a free exchange for size or colour, and asks for photos of damage. Your team takes over from there.
+                  </div>
+                </div>
+                <input
+                  id="rule-ai-returns"
+                  type="checkbox"
+                  checked={automationDraft.aiReturnAssistant}
+                  onChange={(e) => setAutomationDraft((prev) => ({ ...prev, aiReturnAssistant: e.target.checked }))}
                 />
               </label>
 
@@ -991,8 +1026,8 @@ export function SupportDesk() {
                 <div className="support-queue-search">
                   <Icon name="search" size={13} />
                   <input
-                    aria-label="Search support tickets by customer, email, or order"
-                    placeholder="Search name, order #…"
+                    aria-label="Search support tickets by customer, email, order, or ticket number"
+                    placeholder="Search name, order or ticket #…"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
@@ -1097,6 +1132,7 @@ export function SupportDesk() {
                     </div>
                     <div className="support-row-mid">
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ticket.ticketNumber && <span className="mono">{ticket.ticketNumber} · </span>}
                         {ticket.fromName || ticket.fromEmail}
                       </span>
                       {ticket.shopifyOrderName && (

@@ -51,6 +51,8 @@ const mockConfig = vi.hoisted(() => ({
     query: 'in:inbox -from:me',
     enabled: true,
   },
+  // No model key: the assistant uses its own wording and keyword reasons.
+  metaLlm: { apiKey: '', baseUrl: '', model: '', fallbackModel: '' },
 }));
 vi.mock('../src/config', () => ({ config: mockConfig }));
 
@@ -99,11 +101,13 @@ describe('SupportGmailSyncService', () => {
       return row;
     });
     prismaMock.inboundEmail.findFirst.mockImplementation(async ({ where }: any) => {
+      if (where?.id) {
+        return createdTickets.find((t) => t.id === where.id && t.fromEmail === where.fromEmail.equals) || null;
+      }
       const pathKey = where?.aiAnalysis?.path?.[0];
       const target = where?.aiAnalysis?.equals;
       if (pathKey === 'gmailThreadId') {
-        const t = createdTickets.find((x) => x.aiAnalysis?.gmailThreadId === target);
-        return t ? { id: t.id, orderId: t.orderId, shopifyOrderName: t.shopifyOrderName } : null;
+        return createdTickets.find((x) => x.aiAnalysis?.gmailThreadId === target) || null;
       }
       const found = createdTickets.find((t) => t.aiAnalysis?.gmailMessageId === target);
       return found ? { id: found.id } : null;
@@ -383,8 +387,10 @@ describe('SupportGmailSyncService', () => {
         autoReplyRefundStatus: false,
         autoFlagUrgentDamage: true,
         minConfidence: 0.9,
+        autoAcknowledge: false,
       })
     );
+    const receivedAt = String(Date.now());
 
     const matchedOrder = {
       id: 7009,
@@ -432,7 +438,7 @@ describe('SupportGmailSyncService', () => {
       return {
         data: {
           threadId: 'thr_7009',
-          internalDate: '1798440500000',
+          internalDate: receivedAt,
           payload: {
             mimeType: 'text/plain',
             headers: [
@@ -473,6 +479,8 @@ describe('SupportGmailSyncService', () => {
     const sentPayload = sendCalls()[0][1];
     expect(sentPayload.threadId).toBe('thr_7009');
     const decodedMime = Buffer.from(sentPayload.raw, 'base64url').toString('utf8');
+    expect(decodedMime).toContain('Your ticket number is YN-00001.');
+    expect(decodedMime).toContain('Auto-Submitted: auto-replied');
     expect(decodedMime).toContain('In-Reply-To: <msg-7009@mail.gmail.com>');
     expect(decodedMime).toContain('References: <msg-7009@mail.gmail.com>');
     expect(decodedMime).toContain('href="https://www.velocityshipping.in/track/VEHR9988"');
@@ -522,6 +530,175 @@ describe('SupportGmailSyncService', () => {
     expect(otherSender).toMatchObject({ success: true, ingested: 1, autoReplied: 0 });
     expect(sendCalls()).toHaveLength(1);
     expect(resendSendEmail).not.toHaveBeenCalled();
+  });
+
+  describe('ticket numbers and the AI return conversation', () => {
+    type Mail = { id: string; threadId: string; from: string; body: string; subject?: string; headers?: Record<string, string>; ageMs?: number };
+    const inbox = new Map<string, Mail>();
+    let pending: string[] = [];
+    let gmailThreads: Record<string, Array<{ id: string; labelIds: string[] }>> = {};
+    let sent: Array<{ threadId?: string; mime: string }> = [];
+    let svc: InstanceType<typeof SupportGmailSyncService>;
+
+    const order = {
+      id: 7009,
+      shopifyOrderName: '#26YOU7009',
+      customerName: 'Priya Sharma',
+      customerEmail: 'priya@example.com',
+      status: 'DELIVERED',
+      deliveredAt: new Date(Date.now() - 2 * 86400000),
+      returns: [],
+    };
+
+    beforeEach(() => {
+      inbox.clear();
+      pending = [];
+      gmailThreads = {};
+      sent = [];
+      svc = new SupportGmailSyncService();
+      settingStore.set(SUPPORT_GMAIL_WATERMARK_KEY, String(Math.floor(Date.now() / 1000) - 60));
+      prismaMock.order.findFirst.mockResolvedValue(order);
+      prismaMock.order.findUnique.mockResolvedValue(order);
+      analyzeInboundEmail.mockResolvedValue({
+        matchedOrderId: 7009,
+        category: 'GENERAL_INQUIRY',
+        urgency: 'NORMAL',
+        sentiment: 'NEUTRAL',
+        flagReason: 'Customer mail',
+        confidence: 0.95,
+        suggestedReply: 'Draft',
+      });
+      axiosGet.mockImplementation(async (url: string) => {
+        if (url.endsWith('/messages')) return { data: { messages: [...pending].reverse().map((id) => ({ id })) } };
+        const thread = url.match(/\/threads\/(.+)$/);
+        if (thread) return { data: { messages: gmailThreads[thread[1]] || [] } };
+        const mail = inbox.get(url.split('/').pop()!)!;
+        const headers = {
+          From: mail.from,
+          To: 'contact@youthnic.com',
+          Subject: mail.subject || 'Return request',
+          'Message-ID': `<${mail.id}@mail.example>`,
+          ...mail.headers,
+        };
+        return {
+          data: {
+            threadId: mail.threadId,
+            internalDate: String(Date.now() - (mail.ageMs || 0)),
+            payload: {
+              mimeType: 'text/plain',
+              headers: Object.entries(headers).map(([name, value]) => ({ name, value })),
+              body: { data: b64u(mail.body) },
+            },
+          },
+        };
+      });
+      axiosPost.mockImplementation(async (url: string, body: any) => {
+        if (!String(url).includes('/messages/send')) return { data: { access_token: 'tok', expires_in: 3600 } };
+        const id = `sent_${sent.length + 1}`;
+        sent.push({ threadId: body.threadId, mime: Buffer.from(body.raw, 'base64url').toString('utf8') });
+        (gmailThreads[body.threadId] ||= []).push({ id, labelIds: ['SENT'] });
+        return { data: { id, threadId: body.threadId } };
+      });
+    });
+
+    async function receive(mail: Mail) {
+      inbox.set(mail.id, mail);
+      pending = [mail.id];
+      return svc.syncSupportEmails();
+    }
+    const priya = 'Priya Sharma <priya@example.com>';
+
+    it('numbers the ticket, asks why, offers a free exchange, then hands over, all in one thread', async () => {
+      await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return my kurti from order #26YOU7009.' });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].threadId).toBe('t1');
+      expect(sent[0].mime).toContain('Subject: Re: Return request');
+      expect(sent[0].mime).toContain('In-Reply-To: <m1@mail.example>');
+      expect(sent[0].mime).toContain('Hi Priya,');
+      expect(sent[0].mime).toContain('Your ticket number is YN-00001.');
+      expect(sent[0].mime).toContain("why you'd like to return it");
+      expect(createdTickets[0]).toMatchObject({ status: 'REPLIED', category: 'RETURN_REQUEST' });
+      expect(createdTickets[0].aiAnalysis.returnFlow.stage).toBe('ASKED_REASON');
+      expect(createdTickets[0].suggestedReply).toBeNull();
+
+      // The quoted copy of our own question must not be read as the customer's words.
+      await receive({
+        id: 'm2',
+        threadId: 't1',
+        from: priya,
+        headers: { References: '<m1@mail.example>' },
+        body: "It is too tight around the chest.\n\nOn Tue, 29 Dec 2026, Youthnic <contact@youthnic.com> wrote:\n> Could you tell me why you'd like to return it?",
+      });
+      expect(createdTickets).toHaveLength(1);
+      expect(sent).toHaveLength(2);
+      expect(sent[1].mime).toContain('another size, free of charge');
+      expect(sent[1].mime).toContain('References: <m1@mail.example> <m2@mail.example>');
+      expect(sent[1].mime).not.toContain('Your ticket number is');
+      expect(sent[1].mime).toContain('Ticket YN-00001');
+      expect(createdTickets[0].aiAnalysis.returnFlow.stage).toBe('OFFERED_EXCHANGE');
+
+      await receive({ id: 'm3', threadId: 't1', from: priya, body: 'Yes please, size L' });
+      expect(sent).toHaveLength(3);
+      expect(sent[2].mime).toContain('passed your exchange request to our team');
+      expect(createdTickets[0]).toMatchObject({ status: 'OPEN', category: 'EXCHANGE_REQUEST' });
+      expect(createdTickets[0].aiAnalysis.returnFlow.stage).toBe('CONFIRMED_EXCHANGE');
+
+      await receive({ id: 'm4', threadId: 't1', from: priya, body: 'ok thanks' });
+      expect(sent).toHaveLength(3);
+      expect(createdTickets[0]).toMatchObject({ status: 'OPEN', category: 'EXCHANGE_REQUEST' });
+      expect(createdTickets[0].aiAnalysis.threadMessages.map((m: any) => m.direction)).toEqual([
+        'INBOUND', 'OUTBOUND', 'INBOUND', 'OUTBOUND', 'INBOUND', 'OUTBOUND', 'INBOUND',
+      ]);
+    });
+
+    it('acknowledges other mail once, leaving the ticket open with a draft for the team', async () => {
+      await receive({ id: 'm1', threadId: 't1', from: priya, subject: 'Question', body: 'Is order #26YOU7009 gift wrapped?' });
+      await receive({ id: 'm2', threadId: 't1', from: priya, subject: 'Question', body: 'Please let me know' });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].mime).toContain('Your ticket number is YN-00001.');
+      expect(createdTickets[0].status).toBe('OPEN');
+      expect(createdTickets[0].repliedAt).toBeUndefined();
+      expect(createdTickets[0].suggestedReply).toBeTruthy();
+    });
+
+    it('stays quiet once a person has answered from Gmail itself', async () => {
+      await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return order #26YOU7009' });
+      gmailThreads.t1.push({ id: 'typed_in_gmail', labelIds: ['SENT'] });
+      await receive({ id: 'm2', threadId: 't1', from: priya, body: 'The size is too small' });
+      expect(sent).toHaveLength(1);
+      expect(createdTickets[0].status).toBe('OPEN');
+    });
+
+    it('joins a new thread by ticket number only for the ticket owner', async () => {
+      await receive({ id: 'm1', threadId: 't1', from: priya, body: 'Order #26YOU7009 kurti query' });
+      await receive({ id: 'm2', threadId: 't2', from: priya, subject: 'About YN-00001', body: 'Any update on my order?' });
+      expect(createdTickets).toHaveLength(1);
+      expect(createdTickets[0].aiAnalysis).toMatchObject({ gmailThreadId: 't2', threadSubject: 'About YN-00001' });
+
+      await receive({ id: 'm3', threadId: 't3', from: 'Someone <other@example.com>', subject: 'YN-00001', body: 'Where is this order?' });
+      expect(createdTickets).toHaveLength(2);
+      expect(createdTickets[0].aiAnalysis.threadMessages.some((m: any) => m.authorEmail === 'other@example.com')).toBe(false);
+    });
+
+    it('never answers stale, bulk, or own-domain mail, and caps replies per sender', async () => {
+      await receive({ id: 'old', threadId: 'a', from: priya, body: 'order help', ageMs: 25 * 3600000 });
+      await receive({ id: 'auto', threadId: 'b', from: priya, body: 'order help', headers: { Precedence: 'bulk' } });
+      await receive({ id: 'staff', threadId: 'c', from: 'Ops <ops@youthnic.com>', body: 'order help' });
+      expect(sent).toHaveLength(0);
+
+      for (let i = 0; i < 7; i++) {
+        await receive({ id: `n${i}`, threadId: `n${i}`, from: priya, body: `order help ${i}` });
+      }
+      expect(sent).toHaveLength(5);
+    });
+
+    it('sends nothing when both switches are off', async () => {
+      settingStore.set(SUPPORT_AUTOMATION_KEY, JSON.stringify({ autoAcknowledge: false, aiReturnAssistant: false }));
+      await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return order #26YOU7009' });
+      expect(createdTickets).toHaveLength(1);
+      expect(sent).toHaveLength(0);
+      expect(createdTickets[0].suggestedReply).toContain("why you'd like to return it");
+    });
   });
 
   it('builds safe multipart MIME with clickable links and throws actionable Gmail send errors (never Resend)', async () => {

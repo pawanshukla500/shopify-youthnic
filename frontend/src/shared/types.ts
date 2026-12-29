@@ -1374,6 +1374,7 @@ export interface ResendStatusData {
 
 export interface InboundEmail {
   id: number
+  ticketNumber?: string
   orderId?: number | null
   shopifyOrderId?: string | null
   shopifyOrderName?: string | null
@@ -1398,6 +1399,10 @@ export interface InboundEmail {
     gmailMessageId?: string
     gmailThreadId?: string
     rfcMessageId?: string
+    returnFlow?: {
+      stage: 'ASKED_REASON' | 'OFFERED_EXCHANGE' | 'ASKED_PHOTOS' | 'CONFIRMED_EXCHANGE' | 'ARRANGING_RETURN'
+      at?: string
+    }
     codRefundNeeded?: boolean
     codReturnId?: number | null
     exchangeAlert?: {
@@ -1639,4 +1644,6 @@ export interface SupportAutomationConfig {
   autoReplyRefundStatus: boolean
   autoFlagUrgentDamage: boolean
   minConfidence: number
+  autoAcknowledge: boolean
+  aiReturnAssistant: boolean
 }

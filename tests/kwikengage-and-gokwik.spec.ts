@@ -273,6 +273,16 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
       expect(kwikengageService.buildTriggerMessage('COD_REFUND_DETAILS_REQUEST', order, {
         portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
       })).toContain('Cash on Delivery (COD)');
+      const rrnMsg = kwikengageService.buildTriggerMessage('REFUND_RRN_UPDATE', order, {
+        refundAmount: 814,
+        refundSource: 'UPI (name@okaxis)',
+        refundRrn: '612345678901',
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      });
+      expect(rrnMsg).toContain('₹814');
+      expect(rrnMsg).toContain('612345678901');
+      expect(rrnMsg).toContain('UPI (name@okaxis)');
+      expect(rrnMsg).not.toContain('GoKwik / Easebuzz');
     });
 
     it('extracts message_id_attr from live KwikEngage v2 template responses', async () => {

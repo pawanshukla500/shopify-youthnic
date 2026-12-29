@@ -738,13 +738,22 @@ export class KwikEngageService {
         );
 
       case 'REFUND_PROCESSED':
-      case 'REFUND_RRN_UPDATE':
+      case 'REFUND_RRN_UPDATE': {
+        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount) : amount;
+        const sourceText = extra?.refundSource || 'your original payment method via GoKwik / Easebuzz';
+        const refLine = extra?.refundRrn
+          ? `\n🔖 *Bank RRN:* \`${extra.refundRrn}\``
+          : extra?.refundArn
+            ? `\n🔖 *Refund ARN:* \`${extra.refundArn}\``
+            : '';
+        const linkLine = extra?.portalLink ? `\n\n🔗 *View Refund Status:* ${extra.portalLink}` : '';
         return (
           `💸 *Refund Processed Successfully*\n\n` +
           `Hi *${customer}*,\n` +
-          `A refund of *₹${amount}* for order *${orderNo}* has been processed to your original payment method via GoKwik / Easebuzz.\n\n` +
-          `The amount will reflect in your account within 2 to 4 business days.`
+          `A refund of *₹${refAmount}* for order *${orderNo}* has been processed to ${sourceText}.${refLine}\n\n` +
+          `The amount will reflect in your account within 2 to 4 business days.${linkLine}`
         );
+      }
 
       case 'SUPPORT_REPLY':
         return (

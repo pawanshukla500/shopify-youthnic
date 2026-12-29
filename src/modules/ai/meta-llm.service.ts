@@ -430,17 +430,18 @@ Please analyze this inbound conversation and return the structured JSON decision
       text.includes('refund') ||
       text.includes('money back') ||
       text.includes('payment credited') ||
-      text.includes('not received') ||
+      text.includes('amount not received') ||
+      text.includes('payment not received') ||
       text.includes('paise') ||
       text.includes('wapas') ||
       text.includes('nhi aaya') ||
       text.includes('nahi aaya') ||
-      text.includes('upi') ||
+      text.includes('upi id') ||
       text.includes('bank detail') ||
       text.includes('rrn')
     ) {
       intent = 'REFUND_STATUS';
-      urgency = 'HIGH';
+      urgency = urgency === 'URGENT' ? 'URGENT' : 'HIGH';
       senderDesk = 'contact@youthnic.com';
       summary = context.codPortalLink
         ? 'COD refund payout pending — share secure UPI/bank form'

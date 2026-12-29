@@ -337,6 +337,7 @@ export function findCodReturnNeedingDetails(order: any): any | null {
         !r.isExchange &&
         r.returnStatus !== 'CANCELLED' &&
         r.returnStatus !== 'REFUNDED' &&
+        r.returnStatus !== 'QC_REJECTED' &&
         r.refundStatus !== 'PROCESSED' &&
         r.issueDecision !== 'REJECT' &&
         (!r.refundDetails || Boolean(r.refundDetails.purgedAt))
@@ -345,7 +346,7 @@ export function findCodReturnNeedingDetails(order: any): any | null {
 }
 
 export function isRefundQueryText(text: string): boolean {
-  return /\b(refund|money\s+back|payment\s+credited|paise|wapas|nhi\s*aaya|nahi\s*aaya|not\s+received|amount\s+not\s+received|upi|bank\s+details?|rrn|arn)\b/i.test(
+  return /\b(refund|money\s+back|payment\s+credited|paise|wapas|nhi\s*aaya|nahi\s*aaya|(?:refund|amount|money|payment)\s+(?:is\s+)?(?:still\s+)?not\s+received|upi\s*(?:id|details?|handle|number)|bank\s+details?|rrn|arn)\b/i.test(
     String(text || '')
   );
 }
@@ -470,6 +471,10 @@ export function buildOrderGroundedReply(params: {
   ) {
     const stage = describeReturnStage(latestReturn);
     const masked = latestReturn.refundDetails.masked ? ` (${latestReturn.refundDetails.masked})` : '';
+    const isRejected = String(latestReturn.returnStatus || '').toUpperCase() === 'QC_REJECTED';
+    if (isRejected) {
+      return `Hi ${name},\n\nThank you for checking on your refund for order ${orderName}. ${stage.sentence}\n\nBecause the returned item did not pass Quality Check, our team cannot process a payout right now. Please reply to this email if you need inspection details.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+    }
     const nextStep = stage.afterQcOnly
       ? 'Once Quality Check is completed at our Surat hub, we will issue your refund to those details and share your bank RRN.'
       : 'Our accounts team will process your payout to those details and share your bank RRN right away.';

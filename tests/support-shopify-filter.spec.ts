@@ -229,6 +229,20 @@ describe('support-shopify-filter', () => {
     expect(smitaSavedReply).toContain('Smita · UPI sm••••@okaxis');
     expect(smitaSavedReply).not.toContain('Once the parcel arrives');
 
+    // Guard against overbroad delivery phrasing & QC_REJECTED payout promise
+    expect(buildOrderGroundedReply({
+      customerName: 'Asha',
+      category: 'ORDER_STATUS',
+      order: { id: 12, shopifyOrderName: '#26YOU9012', status: 'IN_TRANSIT', paymentMethod: 'COD', shipment: { courier: 'Velocity', waybillNumber: 'VEL123' }, returns: [{ id: 1, isExchange: false, returnStatus: 'QC_REJECTED', refundDetails: null }] },
+      latestCustomerText: 'My parcel has not been received yet',
+    })).toContain('velocityshipping.in/track/VEL123');
+    expect(buildOrderGroundedReply({
+      customerName: 'Smita',
+      category: 'REFUND_STATUS',
+      order: { ...smitaOrder, returns: [{ ...smitaOrder.returns[0], returnStatus: 'QC_REJECTED', refundDetails: { masked: 'Smita · UPI sm••••@okaxis', purgedAt: null } }] },
+      latestCustomerText: 'Still not received my refund',
+    })).toContain('cannot process a payout right now');
+
     // Non-refund/return inquiry (e.g. TRANSIT_DELAY) still gets courier tracking instead of payout link.
     const transitReply = buildOrderGroundedReply({
       customerName: 'Naina Tomar',

@@ -8,7 +8,7 @@ Credentials are stored encrypted (AES-256-GCM) in the `Setting` table as `ext_co
 
 1. [Google Cloud Console](https://console.cloud.google.com) → create/select a project.
 2. **APIs & Services → Library**: enable **Google Ads API** and **Google Search Console API**.
-3. **OAuth consent screen**: External, app name `Youthnic OMS`; add the Google account that owns Ads + Search Console as a test user.
+3. **OAuth consent screen**: External, app name `Youthnic OMS`, then **Publish app** (status *In production*). Left in *Testing*, Google expires the refresh token after 7 days. Until Google verifies the app, sign-in shows an "unverified app" warning; continue through **Advanced**. (If a Google Workspace owns both the project and the sign-in account, choose *Internal* instead.)
 4. **Credentials → Create OAuth client ID (Web application)** and add this **Authorized redirect URI**:
    `https://shopify.youthnic.shop/api/extensions/google/oauth/callback`
    (locally: `http://localhost:3000/api/extensions/google/oauth/callback` — must match `APP_BASE_URL` exactly).

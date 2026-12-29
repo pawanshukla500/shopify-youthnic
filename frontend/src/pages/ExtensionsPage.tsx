@@ -73,7 +73,7 @@ const META: Record<
     ],
     guide: [
       'Enable Google Ads API in Google Cloud Console and grab your Developer Token from API Center.',
-      'In Google Cloud Console enable the Google Ads + Search Console APIs on one OAuth client, and add the redirect URI shown by Connect with Google to that client.',
+      `In Google Cloud Console enable the Google Ads + Search Console APIs, publish the OAuth consent screen (in Testing the connection expires after 7 days) and add this redirect URI to the OAuth client: ${window.location.origin}/api/extensions/google/oauth/callback`,
       'Save Client ID + Client Secret below, click Connect with Google and sign in (fills the refresh token for both Google extensions), add the Developer Token, then Test connection. A test-level Developer Token only works on test accounts - apply for Basic access for the live account.',
     ],
   },

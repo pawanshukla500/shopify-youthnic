@@ -420,11 +420,12 @@ export async function createGoogleOAuthUrl(preferred: ExtensionKey): Promise<{ a
   if (!GOOGLE_EXTENSION_KEYS.includes(preferred)) throw new Error('OAuth connect is only available for Google extensions.');
   const client = await findGoogleClient(preferred);
   if (!client) throw new Error('Save an OAuth Client ID and Client Secret first, then click Connect with Google.');
-  const state = crypto.randomBytes(24).toString('base64url');
+  // The prefix tells the callback which page to return to, even when Google reports an error.
+  const state = `${preferred}.${crypto.randomBytes(24).toString('base64url')}`;
   await prisma.setting.upsert({
     where: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}` },
-    create: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}`, value: JSON.stringify({ createdAt: Date.now(), key: client.key }) },
-    update: { value: JSON.stringify({ createdAt: Date.now(), key: client.key }) },
+    create: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}`, value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
+    update: { value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
   });
   return { authUrl: buildGoogleOAuthUrl(client.clientId, state), redirectUri: getGoogleOAuthRedirectUri() };
 }
@@ -434,7 +435,9 @@ export async function handleGoogleOAuthCallback(code: string, state: string): Pr
   const stateKey = `${GOOGLE_OAUTH_STATE_PREFIX}${state}`;
   const stateRow = await prisma.setting.findUnique({ where: { key: stateKey } });
   if (!stateRow?.value) throw new Error('Invalid or expired OAuth state. Please click Connect with Google again.');
-  await prisma.setting.delete({ where: { key: stateKey } }).catch(() => {});
+  // Only the request that removes the row may redeem it.
+  const { count } = await prisma.setting.deleteMany({ where: { key: stateKey } });
+  if (!count) throw new Error('Invalid or expired OAuth state. Please click Connect with Google again.');
   let createdAt = 0;
   let key: ExtensionKey = 'google-ads';
   try {

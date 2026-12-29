@@ -12,16 +12,18 @@ import {
   parseGoogleAdsCustomerRow,
   summarizeSearchConsole,
   testExtension,
+  handleGoogleOAuthCallback,
 } from '../src/modules/extensions/extensions.service';
 
-const { axiosGet, axiosPost, findUnique, upsert } = vi.hoisted(() => ({
+const { axiosGet, axiosPost, findUnique, upsert, deleteMany } = vi.hoisted(() => ({
   axiosGet: vi.fn(),
   axiosPost: vi.fn(),
   findUnique: vi.fn(),
   upsert: vi.fn(),
+  deleteMany: vi.fn(),
 }));
 vi.mock('axios', () => ({ default: { get: axiosGet, post: axiosPost } }));
-vi.mock('../src/database/prisma', () => ({ default: { setting: { findUnique, upsert } } }));
+vi.mock('../src/database/prisma', () => ({ default: { setting: { findUnique, upsert, deleteMany } } }));
 
 describe('extensions service helpers', () => {
   beforeEach(() => {
@@ -98,6 +100,14 @@ describe('extensions service helpers', () => {
     await expect(testExtension('google-ads')).resolves.toMatchObject({
       lastError: expect.stringContaining('cannot access Google Ads customer'),
     });
+  });
+
+  it('redeems an OAuth state only once', async () => {
+    findUnique.mockResolvedValue({ value: JSON.stringify({ createdAt: Date.now(), key: 'search-console' }) });
+    deleteMany.mockResolvedValue({ count: 0 }); // another request removed it first
+    axiosPost.mockClear();
+    await expect(handleGoogleOAuthCallback('code', 'search-console.abc')).rejects.toThrow('Invalid or expired OAuth state');
+    expect(axiosPost).not.toHaveBeenCalled();
   });
 
   it('summarizes Search Console from the dimension-less totals row, not just top queries', () => {

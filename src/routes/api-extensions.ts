@@ -33,13 +33,13 @@ router.get('/google/oauth/url', async (req: Request, res: Response) => {
 router.get('/google/oauth/callback', async (req: Request, res: Response) => {
   const base = (config.appBaseUrl || '').replace(/\/+$/, '');
   const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
-  const fallbackKey = 'google-ads';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  const fallbackKey = state.startsWith('search-console.') ? 'search-console' : 'google-ads';
   if (oauthError) {
     res.redirect(302, `${base}/extensions/${fallbackKey}?google=error&reason=${encodeURIComponent(oauthError)}`);
     return;
   }
   const code = typeof req.query.code === 'string' ? req.query.code : '';
-  const state = typeof req.query.state === 'string' ? req.query.state : '';
   try {
     const { key } = await handleGoogleOAuthCallback(code, state);
     res.redirect(302, `${base}/extensions/${key}?google=connected`);

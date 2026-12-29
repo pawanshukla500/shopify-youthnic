@@ -14,8 +14,8 @@ const { prismaStub } = vi.hoisted(() => ({
     shipment: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     return: { findFirst: vi.fn(), update: vi.fn() },
     reconciliationImport: { create: vi.fn() },
-    gatewaySettlementBatch: { upsert: vi.fn() },
-    gatewaySettlementOrder: { deleteMany: vi.fn(), createMany: vi.fn() },
+    gatewaySettlementOrder: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    gatewaySettlementBatch: { upsert: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     gatewaySettlementRefund: { deleteMany: vi.fn(), createMany: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findFirst: vi.fn() },
     setting: { upsert: vi.fn(), findUnique: vi.fn() },
@@ -24,10 +24,14 @@ const { prismaStub } = vi.hoisted(() => ({
 vi.mock('../src/database/prisma', () => ({ default: { ...prismaStub, $transaction: vi.fn(async (fn: any) => fn(prismaStub)) } }));
 
 import {
+  findOrderByReference,
   importCarrierRemittance,
   importDelhiveryCharges,
   importDelhiveryRemittance,
   importGatewaySettlement,
+  linkDuplicateDraftOrders,
+  reconcileUnmatchedSettlementOrders,
+  resolveCanonicalPayoutBatchId,
 } from '../src/modules/accounts/reconciliation.service';
 import { gridToSheet } from '../src/modules/accounts/spreadsheet';
 
@@ -922,6 +926,96 @@ describe('Carrier Remittance (Amazon Shipping / Ekart / Generic)', () => {
         settlementDate,
       },
     ]);
+  });
+
+  it('disambiguates duplicate payment refs when draft/exchange clones copy a parent checkout order', async () => {
+    // Mirrors #26YOU5951 (real) + #26YOU6199 (draft) + #26YOU6611 (₹0 draft)
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      { id: 10, shopifyOrderName: '#26YOU6199', sourceName: 'shopify_draft_order', paymentMethod: 'Pre-paid', totalAmount: 599 },
+      { id: 11, shopifyOrderName: '#26YOU6611', sourceName: 'shopify_draft_order', paymentMethod: 'Pre-paid', totalAmount: 0 },
+      { id: 12, shopifyOrderName: '#26YOU5951', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 1154.44 },
+    ]);
+    const matched = await findOrderByReference('KWIKOCDL805S0302795MP');
+    expect(matched?.shopifyOrderName).toBe('#26YOU5951');
+
+    // Two real non-draft orders sharing a ref must STILL return null (never guess)
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      { id: 20, shopifyOrderName: '#26YOU7001', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 500 },
+      { id: 21, shopifyOrderName: '#26YOU7002', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 500 },
+    ]);
+    expect(await findOrderByReference('KWIKAMBIGUOUS')).toBeNull();
+  });
+
+  it('skips GoKwik split-share payout rows and prefers canonical PT batchId over SP split header', async () => {
+    prismaStub.order.findMany.mockResolvedValue([
+      { id: 301, shopifyOrderName: '#26YOU7010', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 485.12 },
+    ]);
+    const merchantSheet = sheet('SETTLED TRANSACTIONS', [
+      ['Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Amount', 'Service Charge', 'GST', 'Settlement Amount', 'Settlement UTR', 'Payout ID', 'Bank label'],
+      ['E2612241DF6F1R', 'KWIK49OGK12O5772804MP', '485.12', '12.13', '2.18', '228.25', 'HDFCH01499592253', 'SP059TRI85', 'GKMERCHANT'],
+    ]);
+    merchantSheet.metadata = { payoutRef: 'SP059TRI85', utr: 'HDFCH01499592253', bankLabel: 'GKMERCHANT', totalPayableAmount: 228.25 };
+
+    const gokwikSheet = sheet('SETTLED TRANSACTIONS', [
+      ['Easebuzz Trxn ID', 'Merchant Trxn ID', 'Transaction Amount', 'Service Charge', 'GST', 'Settlement Amount', 'Settlement UTR', 'Payout ID', 'Bank label'],
+      ['E2612241DF6F1R', 'KWIK49OGK12O5772804MP', '485.12', '0', '0', '242.56', 'HDFCH01499592254', 'SPJ9LLUIK8', 'GOKWIK'],
+    ]);
+    gokwikSheet.metadata = { payoutRef: 'SPJ9LLUIK8', utr: 'HDFCH01499592254', bankLabel: 'GOKWIK', totalPayableAmount: 242.56 };
+
+    const res = await importGatewaySettlement(
+      '2026-12-28-PT1SYC2UZB-MID-159037.csv#m1',
+      [merchantSheet, gokwikSheet],
+      'gmail-settlement-automation',
+      'GOKWIK_SETTLEMENT'
+    );
+
+    expect(resolveCanonicalPayoutBatchId('2026-12-28-PT1SYC2UZB-MID-159037.csv#m1', 'SP059TRI85', 'SP059TRI85')).toBe('PT1SYC2UZB');
+    expect(res.matchedCount).toBe(1);
+    expect(res.totalRemittance).toBe(228.25); // Must NOT add GoKwik's 242.56 Axis payout!
+    expect(res.notes.join(' ')).toMatch(/GoKwik commission split row/i);
+    expect(prismaStub.gatewaySettlementBatch.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { batchId: 'PT1SYC2UZB' },
+        create: expect.objectContaining({ bankUtr: 'HDFCH01499592253', netAmount: 228.25 }),
+      })
+    );
+  });
+
+  it('links existing duplicate draft orders to their parent and rematches delayed unmatched settlement rows', async () => {
+    prismaStub.order.findMany
+      .mockResolvedValueOnce([
+        { id: 502, shopifyOrderName: '#26YOU6084', gokwikPaymentId: 'KWIK4LV9AX775073755MP', paymentProviderPaymentId: 'E261011183YO7P', paymentVerificationSource: 'shopify_gokwik_easebuzz' },
+      ])
+      .mockResolvedValueOnce([
+        { id: 501, shopifyOrderName: '#26YOU5970', gokwikPaymentId: 'KWIK4LV9AX775073755MP', paymentProviderPaymentId: 'E261011183YO7P' },
+      ]);
+    const linked = await linkDuplicateDraftOrders();
+    expect(linked).toEqual({ checked: 1, linked: 1 });
+    expect(prismaStub.order.update).toHaveBeenCalledWith({
+      where: { id: 502 },
+      data: {
+        gokwikPaymentId: null,
+        paymentProviderPaymentId: null,
+        paymentReference: null,
+        paymentVerificationSource: 'duplicate_draft_of:#26YOU5970',
+      },
+    });
+
+    // Rematch sweep ignores corrupt metadata rows and matches a delayed real order
+    prismaStub.gatewaySettlementOrder.findMany.mockResolvedValueOnce([
+      { id: 1, batchId: 'PT1SYC2UZB', merchantTrxnId: 'TRANSACTION DETAILS', easebuzzTrxnId: '', netAmount: 0, serviceCharge: 0, gst: 0, bankUtr: 'X' },
+      { id: 2, batchId: 'PT6ZWGBNB6', merchantTrxnId: 'KWIK4LV9AX775073755MP', easebuzzTrxnId: 'E261011183YO7P', netAmount: 972.97, serviceCharge: 25.06, gst: 4.51, bankUtr: 'YESF262857105016', transactionDate: new Date('2026-10-11') },
+    ]);
+    prismaStub.order.findMany.mockResolvedValueOnce([
+      { id: 501, shopifyOrderName: '#26YOU5970', sourceName: '249596116993', paymentMethod: 'Pre-paid', totalAmount: 1002.54 },
+    ]);
+    prismaStub.gatewaySettlementBatch.findUnique.mockResolvedValueOnce({ batchId: 'PT6ZWGBNB6', details: { matchedOrderIds: [] } });
+    const rematched = await reconcileUnmatchedSettlementOrders();
+    expect(rematched).toEqual({ checked: 2, matched: 1, errors: 0 });
+    expect(prismaStub.gatewaySettlementOrder.update).toHaveBeenCalledWith({
+      where: { id: 2 },
+      data: { orderId: 501, shopifyOrderName: '#26YOU5970', status: 'MATCHED' },
+    });
   });
 });
 

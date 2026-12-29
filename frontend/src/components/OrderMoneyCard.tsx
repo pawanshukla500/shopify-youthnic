@@ -95,6 +95,11 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
         ? { text: 'Open', className: 'money-badge money-badge-open' }
         : { text: 'Not a sale', className: 'money-badge' }
 
+  const isExchangeOrder =
+    order.paymentMethod === 'EXCHANGE' ||
+    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
+    /-EX-FWD$/i.test((order.shopifyOrderName || '').replace(/^#+/, '').trim()) ||
+    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD')
   const bankCreditVal = order.paymentReceivedAt
     ? formatMoney(order.paymentReceivedAmount, order.currency)
     : shipment?.codRemittedAmount
@@ -119,20 +124,24 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
       <div className="money-summary-strip">
         <div className="money-summary-cell">
           <span>Bank credit</span>
-          <strong>{bankCreditVal ?? 'Pending'}</strong>
+          <strong>{isExchangeOrder ? 'No payout due' : bankCreditVal ?? 'Pending'}</strong>
           <small>
-            {order.paymentReceivedAt
-              ? `${shortDate(order.paymentReceivedAt)} · ${SOURCE_LABELS[order.paymentReceivedSource || ''] || order.paymentReceivedSource || 'Settled'}`
-              : order.paymentMethod === 'COD'
-                ? 'Awaiting courier COD remittance'
-                : 'Awaiting gateway payout'}
+            {isExchangeOrder
+              ? 'Exchange replacement (₹0 · not a sale)'
+              : order.paymentReceivedAt
+                ? `${shortDate(order.paymentReceivedAt)} · ${SOURCE_LABELS[order.paymentReceivedSource || ''] || order.paymentReceivedSource || 'Settled'}`
+                : order.paymentMethod === 'COD'
+                  ? 'Awaiting courier COD remittance'
+                  : 'Awaiting gateway payout'}
           </small>
         </div>
         <div className="money-summary-cell">
           <span>Gateway fee &amp; MDR</span>
-          <strong>{order.gatewayFee ? formatMoney(order.gatewayFee, order.currency) : order.paymentMethod === 'COD' ? '₹0.00' : '—'}</strong>
+          <strong>{order.gatewayFee ? formatMoney(order.gatewayFee, order.currency) : order.paymentMethod === 'COD' || isExchangeOrder ? '₹0.00' : '—'}</strong>
           <small>
-            {mdrTotal !== null && gstTotal !== null
+            {isExchangeOrder
+              ? 'Settled on parent order'
+              : mdrTotal !== null && gstTotal !== null
               ? `MDR ${formatMoney(mdrTotal, order.currency)} + GST ${formatMoney(gstTotal, order.currency)}`
               : order.gatewayFee
                 ? 'Deducted at settlement (incl. 18% GST)'
@@ -457,6 +466,15 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
               : 'The exact charge appears once the carrier bill is recorded.'}
         </div>
       ) : null}
+
+      {order.paymentVerificationSource?.startsWith('duplicate_draft_of:') && (
+        <Row label="Linked parent payment">
+          <span>
+            Duplicate/replacement draft of{' '}
+            <strong>{order.paymentVerificationSource.slice('duplicate_draft_of:'.length)}</strong> — bank settlement stays on the parent order (not double-counted).
+          </span>
+        </Row>
+      )}
 
       {status.state === 'OPEN' && (
         <Row label="Waiting for">

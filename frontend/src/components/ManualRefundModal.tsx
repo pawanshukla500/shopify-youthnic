@@ -209,7 +209,7 @@ export function ManualRefundModal({
         <div className="modal-header">
           <div className="modal-header-left">
             <div className="modal-icon-badge" style={{ background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>
-              <Icon name="dollar" size={20} />
+              <Icon name="rupee" size={20} />
             </div>
             <div>
               <h3 id={titleId} className="modal-title">Record Manual COD Refund</h3>

@@ -9,11 +9,17 @@ import { CopyableBadge, Panel, PanelHeading } from './UI'
 
 export function OrderPaymentEvidence({ order }: { order: Order }) {
   const paid = orderFinancialSummary(order, order.items || []).paid
+  const isExchangeOrder =
+    order.paymentMethod === 'EXCHANGE' ||
+    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
+    /-EX-FWD$/i.test((order.shopifyOrderName || '').replace(/^#+/, '').trim()) ||
+    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD')
   const isCod =
-    order.paymentMethod === 'COD' ||
-    /cod|cash/i.test(order.paymentMethod || '') ||
-    order.shipment?.paymentMode === 'COD' ||
-    /cod|cash/i.test(order.shipment?.paymentMode || '')
+    !isExchangeOrder &&
+    (order.paymentMethod === 'COD' ||
+      /cod|cash/i.test(order.paymentMethod || '') ||
+      order.shipment?.paymentMode === 'COD' ||
+      /cod|cash/i.test(order.shipment?.paymentMode || ''))
 
   const isVelocityShipment = Boolean(
     isVelocityCourier(order.shipment?.courier, order.shipment?.labelUrl, order.shipment?.waybillNumber) ||
@@ -34,7 +40,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
   const settlementBrand = resolveOrderSettlementBrand(order)
 
   const paymentSourceText = `${order.paymentProvider || ''} ${order.paymentGateway || ''} ${order.paymentAggregator || ''}`.toLowerCase()
-  const providerDisplay = isCod
+  const providerDisplay = isExchangeOrder
+    ? 'Exchange replacement (₹0)'
+    : isCod
     ? isVelocityShipment
       ? 'Velocity COD'
       : order.shipment?.courier
@@ -50,7 +58,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
         ? `GoKwik${order.paymentProvider ? ` (${order.paymentProvider})` : ' (Easebuzz)'}`
         : order.paymentProvider || order.paymentGateway || 'Prepaid'
 
-  const remittanceStatusText = isCod && isVelocityShipment && order.shipment?.codRemitted
+  const remittanceStatusText = isExchangeOrder
+    ? 'No payment expected — original order carries the sale'
+    : isCod && isVelocityShipment && order.shipment?.codRemitted
     ? (order.paymentReceivedUtr || (order.shipment?.codRemittanceRef && order.shipment.codRemittanceRef !== 'VELOCITY_REMITTANCE'))
       ? 'Remitted by Velocity via Bank UTR'
       : 'Remitted · UTR in transit'
@@ -100,7 +110,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
             <div>
               <h3>Customer payment</h3>
               <span className="order-evidence-sub">
-                {isCod ? 'Cash on Delivery (COD)' : 'Pre-paid (Online)'} · {labelize(order.financialStatus)}
+                {isExchangeOrder
+                  ? 'Exchange replacement · Not a sale'
+                  : `${isCod ? 'Cash on Delivery (COD)' : 'Pre-paid (Online)'} · ${labelize(order.financialStatus)}`}
               </span>
             </div>
             {paymentBrand && (
@@ -114,9 +126,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
           </div>
 
           <div className="order-evidence-headline">
-            <strong>{paid === null ? '₹0.00' : formatMoney(paid, order.currency)}</strong>
-            <span className={`shopify-pill ${paid && paid > 0 ? 'shopify-pill-paid' : 'shopify-pill-pending'}`}>
-              {paid && paid > 0 ? 'Recorded' : labelize(order.financialStatus)}
+            <strong>{isExchangeOrder ? '₹0.00' : paid === null ? '₹0.00' : formatMoney(paid, order.currency)}</strong>
+            <span className={`shopify-pill ${isExchangeOrder ? 'shopify-pill-neutral' : paid && paid > 0 ? 'shopify-pill-paid' : 'shopify-pill-pending'}`}>
+              {isExchangeOrder ? 'Not a sale' : paid && paid > 0 ? 'Recorded' : labelize(order.financialStatus)}
             </span>
           </div>
 
@@ -166,7 +178,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
           </dl>
 
           <p className="order-evidence-note">
-            {isCod
+            {isExchangeOrder
+              ? 'No payment is collected or remitted for an exchange replacement. Revenue and settlement stay on the parent order.'
+              : isCod
               ? isVelocityShipment
                 ? 'COD handled by Velocity — cash collected at doorstep and remitted directly.'
                 : 'Doorstep COD collection by the courier partner upon delivery.'
@@ -192,9 +206,9 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
           </div>
 
           <div className="order-evidence-headline">
-            <strong>{netBankCredit ?? 'Not received yet'}</strong>
-            <span className={`shopify-pill ${netBankCredit ? (bankUtr ? 'shopify-pill-paid' : 'shopify-pill-progress') : 'shopify-pill-neutral'}`}>
-              {netBankCredit ? (bankUtr ? 'UTR Recorded' : 'Credited') : 'Pending'}
+            <strong>{isExchangeOrder ? 'No payout due' : netBankCredit ?? 'Not received yet'}</strong>
+            <span className={`shopify-pill ${isExchangeOrder ? 'shopify-pill-neutral' : netBankCredit ? (bankUtr ? 'shopify-pill-paid' : 'shopify-pill-progress') : 'shopify-pill-neutral'}`}>
+              {isExchangeOrder ? 'Not a sale' : netBankCredit ? (bankUtr ? 'UTR Recorded' : 'Credited') : 'Pending'}
             </span>
           </div>
 
@@ -225,7 +239,7 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
                 <dd><CopyableBadge text={settlementRef} monospace /></dd>
               </div>
             )}
-            {(Number(order.gatewayFee || 0) > 0 || !isCod) && (
+            {(Number(order.gatewayFee || 0) > 0 || (!isCod && !isExchangeOrder)) && (
               <div>
                 <dt>Gateway fee</dt>
                 <dd>

@@ -1317,7 +1317,7 @@ export function Orders() {
             <div className="orders-bento-card is-static" title="Total estimated AWB freight across the current order set">
               <div className="orders-bento-top">
                 <span className="orders-bento-label">AWB logistics cost</span>
-                <span className="orders-bento-icon" aria-hidden="true"><Icon name="dollar" size={15} /></span>
+                <span className="orders-bento-icon" aria-hidden="true"><Icon name="rupee" size={15} /></span>
               </div>
               <span className="orders-bento-value" title={formatMoney(metrics.totalShippingCost, 'INR')}>{formatMoney(metrics.totalShippingCost, 'INR')}</span>
               <div className="orders-bento-foot">

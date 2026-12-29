@@ -21,6 +21,7 @@ describe('Gmail Settlement Service', () => {
     vi.spyOn(prisma.gatewaySettlementBatch, 'findUnique').mockResolvedValue(null);
     vi.spyOn(prisma.gatewaySettlementBatch, 'count').mockResolvedValue(0);
     vi.spyOn(prisma.gatewaySettlementBatch, 'findMany').mockResolvedValue([]);
+    vi.spyOn(prisma.gatewaySettlementOrder, 'findMany').mockResolvedValue([]);
     vi.spyOn(prisma.order, 'findMany').mockResolvedValue([]);
   });
 
@@ -537,6 +538,56 @@ describe('Gmail Settlement Service', () => {
       });
       expect(audit.oms.unsettledPrepaidOrdersCount).toBe(1);
       expect(audit.healthy).toBe(false);
+    });
+
+    it('uses canonical PT batchId over SP split header and recognizes legacy SP batches without re-importing', async () => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { access_token: 'mock-token', expires_in: 3600 } });
+      const csvSpHeader = Buffer.from([
+        '"PAYOUTS - SPB34WNO56"',
+        '"NEFT Ref. No.","YESF262857105016"',
+        '"Bank Label","GKMERCHANT"',
+        '"SETTLED TRANSACTIONS"',
+        '"#","Easebuzz Trxn ID","Merchant Trxn ID","Settlement Amount"',
+        '"1","E261011183YO7P","KWIK4LV9AX775073755MP","972.97"',
+      ].join('\r\n')).toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+
+      const mockGet = vi.fn(async (url: string) => {
+        if (url === '/me/messages') return { data: { messages: [{ id: 'msg_pt6', threadId: 't_pt6' }] } };
+        if (url === '/me/messages/msg_pt6') {
+          return {
+            data: {
+              id: 'msg_pt6',
+              threadId: 't_pt6',
+              payload: {
+                headers: [
+                  { name: 'Subject', value: 'Settlement Report for 2026-10-12 - MID-159037' },
+                  { name: 'Date', value: 'Mon, 12 Oct 2026 04:42:57 +0000' },
+                ],
+                parts: [{ filename: '2026-10-12-PT6ZWGBNB6-MID-159037.csv', mimeType: 'text/csv', body: { data: csvSpHeader } }],
+              },
+            },
+          };
+        }
+        return { data: {} };
+      });
+      mockedAxios.create.mockReturnValue({ get: mockGet, post: vi.fn().mockResolvedValue({ data: {} }) } as any);
+      vi.spyOn(prisma.setting, 'findUnique').mockResolvedValue(null);
+      vi.spyOn(prisma.reconciliationImport, 'findFirst').mockResolvedValue(null);
+      const upsertSpy = vi.spyOn(prisma.setting, 'upsert').mockResolvedValue({} as any);
+      vi.spyOn(prisma.gatewaySettlementBatch, 'findUnique').mockImplementation(async ({ where }: any) =>
+        where.batchId === 'SPB34WNO56' ? ({ id: 7, batchId: 'SPB34WNO56' } as any) : null
+      );
+      const importSpy = vi.spyOn(reconciliationService, 'importGatewaySettlement');
+
+      const res = await gmailSettlementService.syncSettlementEmails({ expandThreads: false });
+      expect(importSpy).not.toHaveBeenCalled();
+      expect(res.skippedAlreadyImported).toBe(1);
+      expect(upsertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { key: 'gmail_processed_msg_pt6' },
+          create: expect.objectContaining({ value: expect.stringContaining('SPB34WNO56') }),
+        })
+      );
     });
   });
 });

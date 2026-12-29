@@ -11,6 +11,7 @@ import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import shopifyService from '../shopify/shopify.service';
 import { RETURN_WINDOW_DAYS, accountsStatus } from '../orders/order-tabs';
+import { linkDuplicateDraftOrders, reconcileUnmatchedSettlementOrders } from './reconciliation.service';
 
 /** Shopify tags written on an order when it closes for accounts. */
 export const ACCOUNTS_CLOSED_TAGS = ['Payment_Received', 'Return_Window_Closed'];
@@ -98,8 +99,23 @@ export async function closeSettledOrders(now: Date = new Date()): Promise<number
   return closed;
 }
 
-export async function runAccountsMaintenance(): Promise<{ deliveredBackfilled: number; closed: number }> {
+export async function runAccountsMaintenance(): Promise<{
+  deliveredBackfilled: number;
+  closed: number;
+  duplicateDraftsLinked?: number;
+  lateOrdersRematched?: number;
+}> {
   const deliveredBackfilled = await backfillDeliveredAt();
+  let duplicateDraftsLinked = 0;
+  let lateOrdersRematched = 0;
+  try {
+    const linked = await linkDuplicateDraftOrders();
+    duplicateDraftsLinked = linked.linked;
+    const rematched = await reconcileUnmatchedSettlementOrders();
+    lateOrdersRematched = rematched.matched;
+  } catch (err: any) {
+    logger.warn('Settlement self-healing skipped during maintenance', { error: err?.message });
+  }
   const closed = await closeSettledOrders();
-  return { deliveredBackfilled, closed };
+  return { deliveredBackfilled, closed, duplicateDraftsLinked, lateOrdersRematched };
 }

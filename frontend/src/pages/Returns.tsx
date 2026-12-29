@@ -772,7 +772,7 @@ export function Returns() {
                                   className="button-small button-primary returns-btn-warning"
                                   onClick={() => openCodRefund(item)}
                                 >
-                                  <Icon name="dollar" size={12} />
+                                  <Icon name="rupee" size={12} />
                                   Record COD Refund
                                 </Button>
                               ) : ownerRefund ? (
@@ -789,7 +789,7 @@ export function Returns() {
                                   }
                                   title={item.errorMessage || 'Retry the owner-approved refund'}
                                 >
-                                  <Icon name="dollar" size={12} />
+                                  <Icon name="rupee" size={12} />
                                   Retry Refund
                                 </Button>
                               ) : (
@@ -810,7 +810,7 @@ export function Returns() {
                                   className="button-small button-primary returns-btn-warning"
                                   onClick={() => openCodRefund(item)}
                                 >
-                                  <Icon name="dollar" size={12} />
+                                  <Icon name="rupee" size={12} />
                                   Record COD Refund
                                 </Button>
                               ) : (
@@ -830,7 +830,7 @@ export function Returns() {
                                 }
                                 disabled={refund.isPending}
                               >
-                                <Icon name="dollar" size={12} />
+                                <Icon name="rupee" size={12} />
                                 Shopify Auto-Refund
                               </Button>
                             ) : (item.refundStatus === 'NONE' || item.refundStatus === 'FAILED') &&

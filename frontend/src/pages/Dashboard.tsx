@@ -605,7 +605,7 @@ export function Dashboard() {
         <button type="button" className="dash-metric-cell is-primary" onClick={() => navigate('/orders')}>
           <div className="dash-metric-head">
             <span>Gross revenue</span>
-            <Icon name="dollar" size={14} />
+            <Icon name="rupee" size={14} />
           </div>
           <span className="dash-metric-value">{formatMoney(totalRev, 'INR')}</span>
           <div
@@ -1508,7 +1508,7 @@ export function Dashboard() {
             <div className="dash-modal-header">
               <div className="dash-modal-title-group">
                 <div className="dash-modal-icon green">
-                  <Icon name="dollar" size={18} />
+                  <Icon name="rupee" size={18} />
                 </div>
                 <div>
                   <h3 id="dash-settlement-modal-title" className="dash-modal-title">

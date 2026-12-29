@@ -354,8 +354,11 @@ async function readZipArchive(content: Buffer): Promise<ParsedSheet[]> {
  * Splits multi-section text grids (e.g. Easebuzz / PG payout exports with
  * "SETTLED TRANSACTIONS" and "SPLIT REFUND TRANSACTIONS" sections and top metadata)
  * into distinct ParsedSheets with top UTR and payout references attached.
+ * Also splits multi-block Easebuzz files containing multiple "PAYOUTS - <REF>" blocks
+ * (e.g. GKMERCHANT merchant payout + GOKWIK commission split payout in the same CSV)
+ * so each block keeps its own UTR/metadata and block headers are never parsed as rows.
  */
-export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[] {
+function parseSinglePayoutBlock(name: string, grid: string[][]): ParsedSheet[] {
   const markerIdxs: Array<{ name: string; index: number }> = [];
   grid.forEach((row, i) => {
     const cells = row.filter(Boolean);
@@ -397,6 +400,7 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
         extractedUtr = nextCell;
         payoutMetadata.utr = nextCell;
       }
+      if (/^bank label$/i.test(cell) && nextCell) payoutMetadata.bankLabel = nextCell;
       if (/^bank$/i.test(cell) && nextCell) payoutMetadata.bankName = nextCell;
       if (/^ifsc code$/i.test(cell) && nextCell) payoutMetadata.ifsc = nextCell;
       if (/^account number$/i.test(cell) && nextCell) payoutMetadata.accountNumber = nextCell;
@@ -425,6 +429,12 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
       sheet.headers.push('Payout ID');
       for (const row of sheet.rows) {
         row['Payout ID'] = extractedRef;
+      }
+    }
+    if (payoutMetadata.bankLabel && !sheet.headers.some((h) => /^bank label$/i.test(h.trim()))) {
+      sheet.headers.push('Bank label');
+      for (const row of sheet.rows) {
+        row['Bank label'] = payoutMetadata.bankLabel;
       }
     }
     return sheet;
@@ -462,6 +472,26 @@ export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[]
   return sheets.length > 0
     ? sheets
     : [gridToSheet(name, grid)].filter((s) => s.headers.length > 0).map(attachPayoutMeta);
+}
+
+export function parseGridToSheets(name: string, grid: string[][]): ParsedSheet[] {
+  const blockStarts: number[] = [];
+  grid.forEach((row, i) => {
+    const cells = row.filter(Boolean);
+    if (cells.length === 1 && /^payouts?\s*-\s*[a-z0-9]+$/i.test(cells[0].trim())) {
+      blockStarts.push(i);
+    }
+  });
+  if (blockStarts.length <= 1) {
+    return parseSinglePayoutBlock(name, grid);
+  }
+  const sheets: ParsedSheet[] = [];
+  for (let b = 0; b < blockStarts.length; b++) {
+    const start = blockStarts[b];
+    const end = b + 1 < blockStarts.length ? blockStarts[b + 1] : grid.length;
+    sheets.push(...parseSinglePayoutBlock(name, grid.slice(start, end)));
+  }
+  return sheets;
 }
 
 /**

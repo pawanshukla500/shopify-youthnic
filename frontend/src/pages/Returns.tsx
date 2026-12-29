@@ -200,7 +200,7 @@ export function Returns() {
   const copyLink = async (link: string) => {
     try {
       await navigator.clipboard.writeText(link)
-      toast.toast('success', 'Customer link copied. Send it on WhatsApp.')
+      toast.toast('success', 'Link copied. Send it only to the WhatsApp number or email on the order.')
     } catch {
       window.prompt('Copy customer link:', link)
     }

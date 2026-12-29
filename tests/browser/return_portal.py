@@ -151,6 +151,9 @@ def run():
                 save = page.get_by_role("button", name="Save UPI ID")
                 assert page.get_by_label("Account holder name").count() == 0
                 expect(save).to_be_disabled()
+                page.locator("#portal-upi").fill("riya")
+                page.locator("#portal-upi").blur()
+                expect(page.get_by_text("Enter the UPI ID like name@okaxis.")).to_be_visible()
                 page.locator("#portal-upi").fill("nobody@okaxis")
                 expect(page.get_by_text("We could not find this UPI ID")).to_be_visible()
                 expect(save).to_be_disabled()

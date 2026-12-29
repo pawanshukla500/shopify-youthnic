@@ -492,6 +492,9 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
 
   const upiValid = UPI_PATTERN.test(upiId)
   const upi = useUpiName(token, method === 'UPI' && upiValid ? upiId : '')
+  // Said once they leave the field, not while they are still typing.
+  const [upiLeft, setUpiLeft] = useState(false)
+  const upiError = upi.error || (upiLeft && upiId && !upiValid ? 'Enter the UPI ID like name@okaxis.' : '')
   const ready =
     method === 'UPI'
       ? upiValid && !upi.checking && !upi.error
@@ -537,10 +540,12 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
         </fieldset>
         {method === 'UPI' ? (
           <>
-            <FormField label="UPI ID" required htmlFor="portal-upi" hint="Example: name@okaxis or 98xxxxxx@ybl" error={upi.error || undefined}>
+            <FormField label="UPI ID" required htmlFor="portal-upi" hint="Example: name@okaxis or 98xxxxxx@ybl" error={upiError || undefined}>
               <input
                 id="portal-upi"
-                aria-invalid={Boolean(upi.error)}
+                aria-invalid={Boolean(upiError)}
+                onBlur={() => setUpiLeft(true)}
+                onFocus={() => setUpiLeft(false)}
                 inputMode="email"
                 maxLength={100}
                 autoCapitalize="none"

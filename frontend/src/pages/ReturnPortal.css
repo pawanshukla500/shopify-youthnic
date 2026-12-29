@@ -10,6 +10,8 @@
   --ink-secondary: #44403c;
   --muted: #57534e;
   --focus-ring: #171513;
+  --muted-light: #64748b;
+  --tone-danger-fg: #991b1b;
   --blue: #171513;
   min-height: 100vh;
   background: var(--canvas);

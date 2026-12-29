@@ -1217,7 +1217,7 @@ export function SupportDesk() {
                 onOpenGmailSettings={() => setDeskSection('GMAIL')}
                 onCopyCodLink={(link) => {
                   navigator.clipboard?.writeText(link)
-                    .then(() => toast.toast('success', 'Permanent COD refund link copied.'))
+                    .then(() => toast.toast('success', 'Refund link copied. Send it only to the phone or email on the order.'))
                     .catch(() => toast.toast('error', 'Could not copy link.'))
                 }}
               />

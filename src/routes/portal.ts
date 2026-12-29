@@ -1,10 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import logger from '../utils/logger';
-import { getPortalView, PortalError, submitPickupResponse, submitRefundDetails } from '../modules/returns/return-portal';
+import { getPortalView, PortalError, previewUpiName, submitPickupResponse, submitRefundDetails } from '../modules/returns/return-portal';
 
 /**
  * Public customer return portal API (no login). Access is the signed token in
- * the path; changes also need the last 4 digits of the order phone.
+ * the path.
  */
 const router = Router();
 
@@ -31,6 +31,7 @@ const handle =
 
 router.get('/returns/:token', handle((req) => getPortalView(req.params.token)));
 router.post('/returns/:token/pickup', handle((req) => submitPickupResponse(req.params.token, req.body)));
+router.post('/returns/:token/upi-name', handle((req) => previewUpiName(req.params.token, req.body)));
 router.post('/returns/:token/refund-details', handle((req) => submitRefundDetails(req.params.token, req.body)));
 
 export default router;

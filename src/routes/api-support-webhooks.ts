@@ -39,7 +39,7 @@ import {
   summarizeRelatedOrders,
   updateAutomationConfig,
 } from '../modules/support/support-shopify-filter';
-import { orderPortalLink, returnPortalLink } from '../modules/returns/portal-link';
+import { codPortalLinkFor, isOrderContact } from '../modules/returns/portal-link';
 import { sendCodRefundDetailsLink } from '../modules/returns/return-portal';
 import emailAnalyzerService from '../modules/ai/email-analyzer.service';
 import knowledgeLearnerService from '../modules/ai/knowledge-learner.service';
@@ -261,7 +261,7 @@ const handle_get_support_emails = async (req: Request, res: Response): Promise<v
     const enriched = emails.map((t: any) => {
       const codRet = t.order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
       const isCod = /cod|cash/i.test(String(t.order?.paymentMethod || ''));
-      const codPortalLink = isCod && codRet ? orderPortalLink(t.order.id) : null;
+      const codPortalLink = isCod ? codPortalLinkFor(t.order, codRet?.id, t.fromEmail) : null;
       const humanCheck = classifyNeedsHuman(t, automationConfig.minConfidence);
       const decorated = decorateTicketForHelpdesk(t);
       return {
@@ -441,7 +441,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
     ]);
     const codRet = (email as any).order?.returns?.find((r: any) => !r.isExchange && r.returnStatus !== 'CANCELLED') || null;
     const isCod = /cod|cash/i.test(String((email as any).order?.paymentMethod || ''));
-    const codPortalLink = isCod && codRet ? orderPortalLink((email as any).order.id) : null;
+    const codPortalLink = isCod ? codPortalLinkFor((email as any).order, codRet?.id, email.fromEmail) : null;
     const humanCheck = classifyNeedsHuman(email, automationConfig.minConfidence);
     const decorated = decorateTicketForHelpdesk(email);
 
@@ -1190,9 +1190,7 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
 
     const exchangeAlert = detectExchangeDispatchIssue(relatedOrders);
     const codPendingReturn = findCodReturnNeedingDetails(ticket.order);
-    const codPortalLink = codPendingReturn && ticket.order
-      ? (orderPortalLink(ticket.order.id) || returnPortalLink(codPendingReturn.id))
-      : null;
+    const codPortalLink = codPortalLinkFor(ticket.order, codPendingReturn?.id, ticket.fromEmail);
     const q = splitEmailQuotes(ticket.bodyText);
 
     const draft = buildOrderGroundedReply({
@@ -1243,7 +1241,10 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
     const replySubject = thread.subject;
     const nextStatus = closeTicket ? 'RESOLVED' : 'REPLIED';
 
-    const result = await sendCodRefundDetailsLink(codRet.id, {
+    // Someone else writing about this order must not receive its refund form:
+    // it goes to the order's own phone and email, and the ticket stays open.
+    const sentToOrderContact = !isOrderContact(ticket.order, ticket.fromEmail);
+    const result = await sendCodRefundDetailsLink(codRet.id, sentToOrderContact ? {} : {
       sendEmail: async ({ text }) => {
         gmailResult = await supportGmailSyncService.sendThreadEmail({
           to: ticket.fromEmail,
@@ -1327,7 +1328,7 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
       res.status(result.reason?.includes('not configured') ? 503 : 400).json({ success: false, error: result.reason || 'Could not send COD refund form link.', ...result });
       return;
     }
-    res.json({ success: true, returnId: codRet.id, closed: Boolean(result.sent && closeTicket), gmailResult, ...result });
+    res.json({ success: true, returnId: codRet.id, closed: Boolean(result.sent && closeTicket && !sentToOrderContact), sentToOrderContact, gmailResult, ...result });
   } catch (error: any) {
     if (error instanceof SupportGmailSendError) {
       res.status(error.status).json({ success: false, code: error.code, error: error.message });
@@ -1399,9 +1400,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
       }
 
       const codPendingReturn = findCodReturnNeedingDetails(t.order);
-      const codPortalLink = codPendingReturn && t.order
-        ? (orderPortalLink(t.order.id) || returnPortalLink(codPendingReturn.id))
-        : null;
+      const codPortalLink = codPortalLinkFor(t.order, codPendingReturn?.id, t.fromEmail);
       const draft = buildOrderGroundedReply({
         customerName: t.fromName,
         category: nextCategory,

@@ -394,7 +394,7 @@ function CustomerPayoutDetails({ returnId, masked }: { returnId: number; masked:
     <div style={{ border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 12px', fontSize: '13px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
         <span>
-          <strong>Customer payout details:</strong> {d ? d.holder : masked}
+          <strong>Customer payout details:</strong> {d ? d.holder || 'Name not checked' : masked}
         </span>
         {!d && (
           <Button className="button-secondary button-small" loading={reveal.isPending} onClick={() => reveal.mutate()} title="Shows the full details; this is recorded in the audit log">

@@ -272,7 +272,7 @@ Test suites include:
 - `POST /api/returns/:id/reschedule-pickup` — Ask Delhivery to attempt the reverse pickup again (pickup issue only)
 - `POST /api/returns/:id/issue-decision` — Owner decision for a return received with an issue
 - `POST /api/returns/:id/refund-details/reveal` — Show the COD customer's full bank/UPI details (audited)
-- `GET|POST /api/portal/returns/:token[/pickup|/refund-details]` — Public customer return portal (permanent `/r/o.<orderId>.<hmac>` or legacy expiring link + last 4 phone digits), page at `/r/:token`
+- `GET|POST /api/portal/returns/:token[/pickup|/refund-details]` — Public customer return portal (permanent `/r/o.<orderId>.<hmac>` or legacy expiring link), plus `POST .../upi-name` for the UPI holder name; page at `/r/:token`
 
 ### GraphQL, Extensions & Support Desk
 - `POST /graphql` — Authenticated GraphQL endpoint (Orders, Dashboard summaries)

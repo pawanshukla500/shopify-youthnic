@@ -68,6 +68,68 @@
   gap: 16px;
 }
 
+.portal-stack.is-wide {
+  max-width: 1000px;
+}
+
+.portal-columns {
+  display: grid;
+  gap: 16px;
+}
+
+.portal-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Below this the page is one column: overview first, then what to do. */
+@media (min-width: 900px) {
+  .portal-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+@media (max-width: 899px) {
+  .portal-stack.is-wide {
+    max-width: 600px;
+  }
+}
+
+.portal-next {
+  margin: -8px 0 4px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #44403c;
+}
+
+.portal-name-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 0;
+  font-size: 13.5px;
+  color: #166534;
+}
+
+/* Kept in the page so the name is announced; cancels the form gap while empty. */
+.portal-name-check:empty {
+  margin-top: -14px;
+}
+
+.portal-review {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f5f0e8;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #44403c;
+  overflow-wrap: anywhere;
+}
+
 .portal-card {
   background: #ffffff;
   border: 1px solid #e7e0d6;
@@ -154,6 +216,8 @@
 }
 
 .portal-stepper {
+  list-style: none;
+  padding: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
@@ -184,6 +248,24 @@
 
 .portal-step.is-done .portal-step-bar {
   background: #171513;
+}
+
+.portal-step.is-current {
+  color: #171513;
+  font-weight: 700;
+}
+
+.portal-step.is-current .portal-step-bar {
+  background: linear-gradient(90deg, #171513 50%, #e7e0d6 50%);
+}
+
+.portal-step.is-failed {
+  color: #991b1b;
+  font-weight: 700;
+}
+
+.portal-step.is-failed .portal-step-bar {
+  background: #dc2626;
 }
 
 .portal-facts {
@@ -289,7 +371,7 @@
 
 .portal-form input:not([type="radio"]):not([type="checkbox"]),
 .portal-form textarea {
-  font-size: 15px;
+  font-size: 16px;
   background: #ffffff;
   color: #171513;
   border: 1px solid #d6cec2;

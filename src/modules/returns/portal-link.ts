@@ -7,8 +7,8 @@ import { config } from '../../config';
  *    Deterministic (same URL every time it is resent for an order) and long-lived.
  *  - Legacy expiring return link (still accepted): /r/<returnId>.<expiry>.<hmac>
  *
- * The link only reads a masked view; every change also needs the last 4
- * digits of the order phone (return-portal.ts).
+ * Whoever holds the link can send in payout details, so it goes to the order's
+ * own phone and email only (codPortalLinkFor).
  */
 
 export type PortalTokenTarget =
@@ -79,4 +79,25 @@ export function orderPortalLink(orderId: number): string | null {
 export function returnPortalLink(returnId: number): string | null {
   const token = signPortalToken(returnId);
   return token ? `${config.appBaseUrl.replace(/\/+$/, '')}/r/${token}` : null;
+}
+
+/** True when `recipient` is the email or the phone number on the order. */
+export function isOrderContact(
+  order: { customerEmail?: string | null; customerPhone?: string | null } | null | undefined,
+  recipient: string | null | undefined
+): boolean {
+  const to = String(recipient || '').trim().toLowerCase();
+  if (to.includes('@')) return to === String(order?.customerEmail || '').trim().toLowerCase();
+  const digits = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
+  return digits(to).length === 10 && digits(to) === digits(order?.customerPhone);
+}
+
+/** The refund form link for a message to `recipient`, or null unless that is the order's own contact. */
+export function codPortalLinkFor(
+  order: { id: number; customerEmail?: string | null; customerPhone?: string | null } | null | undefined,
+  returnId: number | null | undefined,
+  recipient: string | null | undefined
+): string | null {
+  if (!order || !returnId || !isOrderContact(order, recipient)) return null;
+  return orderPortalLink(order.id) || returnPortalLink(returnId);
 }

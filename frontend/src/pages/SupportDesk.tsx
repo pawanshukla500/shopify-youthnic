@@ -253,6 +253,8 @@ export function SupportDesk() {
     onSuccess: (res) => {
       if (res.alreadyShared) {
         toast.toast('success', `Customer already submitted payout details: ${res.masked || 'on file'}.`)
+      } else if (res.sentToOrderContact) {
+        toast.toast('success', 'This sender is not the email on the order, so the form went to the order’s phone and email. Ticket stays open.')
       } else {
         toast.toast(
           'success',

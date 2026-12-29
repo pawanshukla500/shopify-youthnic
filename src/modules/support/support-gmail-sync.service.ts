@@ -18,7 +18,7 @@ import emailAnalyzerService from '../ai/email-analyzer.service';
 import firebaseLearningStore, { computeExpiryIso, sanitizeFirebaseKey } from '../ai/firebase-learning-store.service';
 import { mapCategoryToTicketType } from '../ai/support-agent-pipeline';
 import firebaseService from '../firebase/firebase.service';
-import { orderPortalLink, returnPortalLink } from '../returns/portal-link';
+import { codPortalLinkFor } from '../returns/portal-link';
 import {
   ACKNOWLEDGEMENT_BODY,
   addTicketNumber,
@@ -445,7 +445,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
 
   const exchangeAlert: ExchangeDispatchAlert | null = detectExchangeDispatchIssue(relatedOrders);
   const codPendingReturn = findCodReturnNeedingDetails(fullOrder);
-  const codPortalLink = codPendingReturn ? (orderPortalLink(fullOrder.id) || returnPortalLink(codPendingReturn.id)) : null;
+  const codPortalLink = codPortalLinkFor(fullOrder, codPendingReturn?.id, input.fromEmail);
   const relatedSummary = summarizeRelatedOrders(relatedOrders);
 
   // The return conversation may only rely on an order this sender owns and clearly means:

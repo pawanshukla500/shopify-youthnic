@@ -477,11 +477,12 @@ describe('Velocity Aggregator Branding, Returns & Store Linkup', () => {
       await notificationEngine.notifyReturnInitiated(fakeOrder, fakeReturn);
 
       expect(spyKwik).toHaveBeenCalledWith(
-        'RETURN_INITIATED',
+        'RETURN_CREATED_PREPAID',
         fakeOrder,
         expect.objectContaining({
           courierName: 'Velocity Reverse',
           waybillNumber: 'REV-VEL-777',
+          returnTrackUrl: 'https://www.velocityshipping.in/track/REV-VEL-777',
         })
       );
       expect(spyResend).toHaveBeenCalledWith(

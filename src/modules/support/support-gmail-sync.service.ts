@@ -1177,8 +1177,7 @@ export class SupportGmailSyncService {
       assistant?.body &&
       !ai.agentTrace?.injectionFlagged &&
       !ai.exchangeAlert?.isCritical &&
-      ticket.sentiment !== 'FRUSTRATED' &&
-      !(await this.humanIsHandling(ticket))
+      ticket.sentiment !== 'FRUSTRATED'
     ) {
       kind = 'ASSISTANT';
       text = composeAutoReply({ name: ticket.fromName, body: assistant.body, ticketId: ticket.id, isNewTicket });
@@ -1207,6 +1206,9 @@ export class SupportGmailSyncService {
     } else {
       return false;
     }
+
+    // No automatic mail of any kind into a conversation a person has taken up.
+    if (await this.humanIsHandling(ticket)) return false;
 
     const thread = threadReplyHeaders(ticket);
     const sendRes = await this.sendThreadEmail({

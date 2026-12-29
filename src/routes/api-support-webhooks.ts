@@ -491,7 +491,7 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
     const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
     const thread = threadReplyHeaders(ticket);
     // Changing the subject of a threaded reply would start a new conversation for the customer.
-    const subject = thread.threadId ? thread.subject : customSubject || thread.subject;
+    const subject = thread.threadId || thread.inReplyTo ? thread.subject : customSubject || thread.subject;
 
     // 1. Dispatch reply directly inside the customer's Gmail thread (never Resend).
     const gmailResult = await supportGmailSyncService.sendThreadEmail({

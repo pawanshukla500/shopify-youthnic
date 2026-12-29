@@ -675,6 +675,13 @@ describe('SupportGmailSyncService', () => {
       expect(createdTickets[0].aiAnalysis.orderMeant).toBe(true);
     });
 
+    it('does not acknowledge into a thread the team started', async () => {
+      gmailThreads.t1 = [{ id: 'staff_wrote_first', labelIds: ['SENT'] }];
+      await receive({ id: 'm1', threadId: 't1', from: priya, subject: 'Re: Hello', body: 'Is order #26YOU7009 gift wrapped?' });
+      expect(createdTickets).toHaveLength(1);
+      expect(sent).toHaveLength(0);
+    });
+
     it('stays quiet once a person has answered from Gmail itself', async () => {
       await receive({ id: 'm1', threadId: 't1', from: priya, body: 'I want to return order #26YOU7009' });
       gmailThreads.t1.push({ id: 'typed_in_gmail', labelIds: ['SENT'] });

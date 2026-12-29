@@ -216,6 +216,7 @@ export function HelpdeskTicketView({
   const trace = ticket.agentTrace || null
   const tags = ticket.tags || []
   const assistantStage = ticket.aiAnalysis?.returnFlow?.stage
+  const isThreadedReply = Boolean(ticket.aiAnalysis?.gmailThreadId || ticket.aiAnalysis?.rfcMessageId)
   const isResolved = ticket.status === 'RESOLVED' || ticket.status === 'CLOSED'
   const awb = order?.shipment?.waybillNumber || ''
   const trackingUrl = awb ? carrierTrackingUrl(order?.shipment?.courier, awb) : null
@@ -598,7 +599,7 @@ export function HelpdeskTicketView({
                     + Tracking link
                   </button>
                 )}
-                {!ticket.aiAnalysis?.gmailThreadId && (
+                {!isThreadedReply && (
                   <button
                     type="button"
                     className="hd-icon-btn"
@@ -657,7 +658,7 @@ export function HelpdeskTicketView({
                   )}
                 </div>
               )}
-              {showSubject && !ticket.aiAnalysis?.gmailThreadId && (
+              {showSubject && !isThreadedReply && (
                 <input
                   aria-label="Reply email subject"
                   className="hd-composer-input"

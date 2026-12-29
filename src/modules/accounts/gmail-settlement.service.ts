@@ -22,7 +22,14 @@ import { config } from '../../config';
 import logger from '../../utils/logger';
 import prisma from '../../database/prisma';
 import { readSpreadsheet } from './spreadsheet';
-import { importGatewaySettlement } from './reconciliation.service';
+import { isExchangeReplacement } from './accounts-helpers';
+import {
+  CORRUPT_METADATA_TRXN_RE,
+  importGatewaySettlement,
+  linkDuplicateDraftOrders,
+  reconcileUnmatchedSettlementOrders,
+  resolveCanonicalPayoutBatchId,
+} from './reconciliation.service';
 
 export const LAST_GMAIL_SYNC_KEY = 'gmail_settlement_last_sync';
 
@@ -94,6 +101,13 @@ export interface GmailSettlementAuditReport {
       deliveredAt: string | null;
     }>;
     batchesMissingUtrCount: number;
+    unmatchedSettlementRowsCount?: number;
+    duplicateDraftOrders?: Array<{
+      orderId: number;
+      shopifyOrderName: string;
+      parentOrderName: string;
+      totalAmount: number;
+    }>;
   };
   lastSync: Record<string, any> | null;
   healthy: boolean;
@@ -703,22 +717,30 @@ export class GmailSettlementService {
                 continue;
               }
 
-              const sheetBatchRef = sheets.find((s) => s.metadata?.payoutRef)?.metadata?.payoutRef;
-              const resolvedBatchId = sheetBatchRef || attPayoutId;
+              const sheetBatchRef = (
+                sheets.find((s) => s.metadata?.payoutRef && String(s.metadata.bankLabel || '').toUpperCase() !== 'GOKWIK') ||
+                sheets.find((s) => s.metadata?.payoutRef)
+              )?.metadata?.payoutRef;
+              const resolvedBatchId = resolveCanonicalPayoutBatchId(att.filename, sheetBatchRef, attPayoutId) || undefined;
+              const altBatchIds = [...new Set([resolvedBatchId, sheetBatchRef, attPayoutId].filter((x): x is string => Boolean(x)))];
 
               if (
                 !options.forceReimport &&
-                resolvedBatchId &&
-                resolvedBatchId !== attPayoutId &&
+                altBatchIds.length > 0 &&
                 (prisma as any).gatewaySettlementBatch?.findUnique
               ) {
-                const existingBySheetRef = await prisma.gatewaySettlementBatch.findUnique({
-                  where: { batchId: resolvedBatchId },
-                  select: { id: true, batchId: true },
-                });
-                if (existingBySheetRef) {
+                let existingAlt: { id: number; batchId: string } | null = null;
+                for (const candidateId of altBatchIds) {
+                  if (candidateId === attPayoutId) continue;
+                  existingAlt = await prisma.gatewaySettlementBatch.findUnique({
+                    where: { batchId: candidateId },
+                    select: { id: true, batchId: true },
+                  });
+                  if (existingAlt) break;
+                }
+                if (existingAlt) {
                   alreadyImportedCount++;
-                  importedBatchIds.push(resolvedBatchId);
+                  importedBatchIds.push(existingAlt.batchId);
                   result.skippedAlreadyImported = (result.skippedAlreadyImported || 0) + 1;
                   continue;
                 }
@@ -842,6 +864,22 @@ export class GmailSettlementService {
               }
             }
           }
+        }
+      }
+
+      if (options.auditMissed) {
+        try {
+          const linkedDrafts = await linkDuplicateDraftOrders();
+          const rematched = await reconcileUnmatchedSettlementOrders();
+          if (linkedDrafts.linked > 0 || rematched.matched > 0) {
+            result.matchedOrdersCount += rematched.matched;
+            logger.info('Gmail settlement post-sync self-healing completed', {
+              duplicateDraftsLinked: linkedDrafts.linked,
+              lateOrdersRematched: rematched.matched,
+            });
+          }
+        } catch (healErr: any) {
+          logger.warn('Gmail settlement post-sync self-healing skipped', { error: healErr.message });
         }
       }
 
@@ -1076,11 +1114,15 @@ export class GmailSettlementService {
         },
         select: {
           id: true,
+          shopifyOrderId: true,
           shopifyOrderName: true,
+          tags: true,
+          paymentMethod: true,
           customerName: true,
           totalAmount: true,
           status: true,
           paymentGateway: true,
+          paymentVerificationSource: true,
           shopifyCreatedAt: true,
           deliveredAt: true,
         },
@@ -1089,7 +1131,11 @@ export class GmailSettlementService {
       });
 
       const easebuzzOrders = unsettled.filter(
-        (o: any) => !o.paymentGateway || !/phonepe/i.test(String(o.paymentGateway))
+        (o: any) =>
+          !isExchangeReplacement(o) &&
+          Number(o.totalAmount || 0) > 0 &&
+          (!o.paymentGateway || !/phonepe/i.test(String(o.paymentGateway))) &&
+          !String(o.paymentVerificationSource || '').startsWith('duplicate_draft_of:')
       );
       report.oms.unsettledPrepaidOrdersCount = easebuzzOrders.length;
       report.oms.unsettledPrepaidOrders = easebuzzOrders.slice(0, 30).map((o: any) => ({
@@ -1111,6 +1157,20 @@ export class GmailSettlementService {
           },
         });
       }
+      if ((prisma as any).gatewaySettlementOrder?.findMany) {
+        const unmatchedRows = await prisma.gatewaySettlementOrder.findMany({
+          where: { status: 'UNMATCHED', orderId: null },
+          select: { merchantTrxnId: true, easebuzzTrxnId: true },
+          take: 250,
+        });
+        report.oms.unmatchedSettlementRowsCount = unmatchedRows.filter((r: any) => {
+          const mt = String(r.merchantTrxnId || '').trim();
+          const et = String(r.easebuzzTrxnId || '').trim();
+          const validMt = Boolean(mt && !CORRUPT_METADATA_TRXN_RE.test(mt));
+          const validEt = Boolean(et && !CORRUPT_METADATA_TRXN_RE.test(et));
+          return validMt || validEt;
+        }).length;
+      }
     } catch (omsErr: any) {
       report.gmail.errors.push(`OMS settlement gap check warning: ${omsErr.message}`);
     }
@@ -1119,7 +1179,8 @@ export class GmailSettlementService {
       report.gmail.missingCount === 0 &&
       report.gmail.errors.length === 0 &&
       report.oms.batchesMissingUtrCount === 0 &&
-      report.oms.unsettledPrepaidOrdersCount === 0;
+      report.oms.unsettledPrepaidOrdersCount === 0 &&
+      (report.oms.unmatchedSettlementRowsCount || 0) === 0;
 
     return report;
   }

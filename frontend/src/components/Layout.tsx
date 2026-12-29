@@ -62,10 +62,11 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     key: 'Finance',
-    label: 'Finance',
-    icon: 'dollar',
+    label: 'Finance & reporting',
+    icon: 'rupee',
     items: [
       { to: '/remittance', label: 'Payments & payouts', icon: 'creditCard' },
+      { to: '/analytics', label: 'Reports', icon: 'trending' },
       { to: '/tools', label: 'Shipping rates', icon: 'tool' },
     ],
   },
@@ -83,7 +84,6 @@ const NAV_GROUPS: NavGroup[] = [
 ]
 
 const BOTTOM_NAV_ITEMS: NavItem[] = [
-  { to: '/analytics', label: 'Reports', icon: 'trending' },
   { to: '/settings', label: 'Configuration', icon: 'settings' },
 ]
 

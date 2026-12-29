@@ -2726,13 +2726,22 @@ class ShopifyService {
           const receipt = captureTx.receipt || {};
           if (typeof receipt === 'object') {
             if (!paymentProvider && receipt.payment_provider) paymentProvider = receipt.payment_provider;
-            if (!paymentProviderPaymentId && (receipt.payment_id || (isPhonePe && captureTx.payment_id))) {
-              paymentProviderPaymentId = receipt.payment_id || captureTx.payment_id;
+            const receiptPaymentId = typeof receipt.payment_id === 'string' ? receipt.payment_id.trim() : '';
+            const receiptNpcId =
+              (typeof receipt.npc_Id === 'string' && receipt.npc_Id.trim()) ||
+              (typeof receipt.npc_id === 'string' && receipt.npc_id.trim()) ||
+              (typeof receipt.easebuzz_payment_id === 'string' && receipt.easebuzz_payment_id.trim()) ||
+              '';
+            // GoKwik C2P capture receipts put KWIK... in receipt.payment_id and Easebuzz E26... in receipt.npc_Id.
+            if (!gokwikPaymentId && (receipt.gokwik_payment_id || /^KWIK/i.test(receiptPaymentId))) {
+              gokwikPaymentId = receipt.gokwik_payment_id || receiptPaymentId;
+            }
+            if (!paymentProviderPaymentId && (receiptNpcId || receiptPaymentId || (isPhonePe && captureTx.payment_id))) {
+              paymentProviderPaymentId = receiptNpcId || receiptPaymentId || captureTx.payment_id;
             }
             if (!paymentAuthorizationKey && receipt.network_transaction_id) {
               paymentAuthorizationKey = String(receipt.network_transaction_id).trim();
             }
-            if (!gokwikPaymentId && receipt.gokwik_payment_id) gokwikPaymentId = receipt.gokwik_payment_id;
             if (!paymentReference && (receipt.payment_reference_id || receipt.transaction_id)) {
               paymentReference = receipt.payment_reference_id || receipt.transaction_id;
             }
@@ -2803,6 +2812,7 @@ class ShopifyService {
       paymentAuthorizationKey: true,
       paymentReference: true,
       paymentInstrument: true,
+      paymentVerificationSource: true,
       refundRrn: true,
       refundArn: true,
       refundSource: true,
@@ -2897,6 +2907,44 @@ class ShopifyService {
         if (changed) {
           mergedTags = Array.from(incomingSet).join(', ');
         }
+      }
+    }
+
+    // Preserve prior duplicate-draft linkage and block newly duplicated draft orders from claiming a parent's payment IDs.
+    const existingVerificationSource = (existingDispatch as any)?.paymentVerificationSource as string | null | undefined;
+    if (existingVerificationSource?.startsWith('duplicate_draft_of:')) {
+      paymentVerificationSource = existingVerificationSource;
+      paymentVerified = true;
+      gokwikPaymentId = null;
+      paymentProviderPaymentId = null;
+      gatewayTransactionId = null;
+      paymentAuthorizationKey = null;
+      paymentReference = null;
+    } else if ((order as any).source_name === 'shopify_draft_order' && (gokwikPaymentId || paymentProviderPaymentId)) {
+      const refOr = [
+        ...(gokwikPaymentId ? [{ gokwikPaymentId }] : []),
+        ...(paymentProviderPaymentId ? [{ paymentProviderPaymentId }] : []),
+      ];
+      const matchingParents =
+        typeof prisma.order?.findMany === 'function'
+          ? await prisma.order.findMany({
+              where: {
+                shopifyOrderId: { not: order.id.toString() },
+                sourceName: { not: 'shopify_draft_order' },
+                OR: refOr,
+              },
+              select: { shopifyOrderName: true },
+              take: 2,
+            })
+          : [];
+      if (matchingParents.length === 1) {
+        paymentVerificationSource = `duplicate_draft_of:${matchingParents[0].shopifyOrderName}`;
+        paymentVerified = true;
+        gokwikPaymentId = null;
+        paymentProviderPaymentId = null;
+        gatewayTransactionId = null;
+        paymentAuthorizationKey = null;
+        paymentReference = null;
       }
     }
 
@@ -3065,11 +3113,19 @@ class ShopifyService {
           paymentGateway,
           paymentAggregator,
           paymentProvider: paymentProvider || (existingDispatch as any)?.paymentProvider || null,
-          paymentProviderPaymentId: paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
+          paymentProviderPaymentId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
-          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
-          paymentReference: paymentReference || (existingDispatch as any)?.paymentReference || null,
+          gatewayTransactionId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          paymentReference: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentReference || (existingDispatch as any)?.paymentReference || null,
           ...(resolvedPaymentInstrument ? { paymentInstrument: resolvedPaymentInstrument } : {}),
           ...(resolvedRefundRrn ? { refundRrn: resolvedRefundRrn } : {}),
           ...(resolvedRefundArn ? { refundArn: resolvedRefundArn } : {}),
@@ -3129,11 +3185,19 @@ class ShopifyService {
           paymentGateway,
           paymentAggregator,
           paymentProvider: paymentProvider || (existingDispatch as any)?.paymentProvider || null,
-          paymentProviderPaymentId: paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
+          paymentProviderPaymentId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentProviderPaymentId || (existingDispatch as any)?.paymentProviderPaymentId || null,
           gokwikPaymentId,
-          gatewayTransactionId: gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
-          paymentAuthorizationKey: paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
-          paymentReference: paymentReference || (existingDispatch as any)?.paymentReference || null,
+          gatewayTransactionId: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : gatewayTransactionId || (existingDispatch as any)?.gatewayTransactionId || null,
+          paymentAuthorizationKey: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentAuthorizationKey || (existingDispatch as any)?.paymentAuthorizationKey || null,
+          paymentReference: paymentVerificationSource?.startsWith('duplicate_draft_of:')
+            ? null
+            : paymentReference || (existingDispatch as any)?.paymentReference || null,
           ...(resolvedPaymentInstrument ? { paymentInstrument: resolvedPaymentInstrument } : {}),
           ...(resolvedRefundRrn ? { refundRrn: resolvedRefundRrn } : {}),
           ...(resolvedRefundArn ? { refundArn: resolvedRefundArn } : {}),

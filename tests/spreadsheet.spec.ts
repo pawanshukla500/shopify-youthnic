@@ -216,4 +216,47 @@ describe('readSpreadsheet', () => {
     expect(headerOnlySheets[0].metadata?.payoutRef).toBeUndefined();
     expect(headerOnlySheets[0].rows[0]['Payout ID']).toBe('PTHEADER99');
   });
+
+  it('splits multi-block Easebuzz split CSVs (GKMERCHANT + GOKWIK) without turning headers into refund rows', async () => {
+    const multiBlockCsv = [
+      '"PAYOUTS - SP059TRI85"',
+      '"Date - 2026-12-28"',
+      '""',
+      '"BANK DETAILS","","","TRANSACTION DETAILS","","","PAYOUT SUMMARY",""',
+      '"Bank","ICICI Bank","","Total Transactions","2","","Total Amount","1000.00"',
+      '"NEFT Ref. No.","HDFCH01499592253","","Settled Transactions","2","","Refunded Amount","485.12"',
+      '"Bank Label","GKMERCHANT","","Refunded Transactions","1","","Total Payable Amount","500.00"',
+      '"SETTLED TRANSACTIONS"',
+      '"#","Easebuzz Trxn ID","Merchant Trxn ID","Transaction Amount","Settlement Amount","Bank label"',
+      '"1","E2612241DF6F1R","KWIK49OGK12O5772804MP","485.12","228.25","GKMERCHANT"',
+      '"SPLIT REFUND TRANSACTIONS"',
+      '"#","Refund ID","Easebuzz Trxn ID","Merchant Trxn ID","Transaction Amount","Refund Amount","Settlement Amount","Bank label"',
+      '"1","ROSLSUS2RB","E2611261BBA8UA","KWIKE5V4UOBC4645932MP","485.12","485.12","485.12","GKMERCHANT"',
+      '"PAYOUTS - SPJ9LLUIK8"',
+      '"Date - 2026-12-28"',
+      '""',
+      '"BANK DETAILS","","","TRANSACTION DETAILS","","","PAYOUT SUMMARY",""',
+      '"Bank","Axis Bank","","Total Transactions","1","","Total Amount","242.56"',
+      '"NEFT Ref. No.","HDFCH01499592254","","Settled Transactions","1","","Total Payable Amount","242.56"',
+      '"Bank Label","GOKWIK"',
+      '"SETTLED TRANSACTIONS"',
+      '"#","Easebuzz Trxn ID","Merchant Trxn ID","Transaction Amount","Settlement Amount","Bank label"',
+      '"1","E2612241DF6F1R","KWIK49OGK12O5772804MP","485.12","242.56","GOKWIK"',
+      '"SPLIT REFUND TRANSACTIONS"',
+      '"#","Refund ID","Easebuzz Trxn ID","Merchant Trxn ID"',
+    ].join('\r\n');
+
+    const sheets = await readSpreadsheet('2026-12-28-PT1SYC2UZB-MID-159037.csv', Buffer.from(multiBlockCsv, 'utf8'));
+    expect(sheets).toHaveLength(3);
+    expect(sheets[0].metadata?.payoutRef).toBe('SP059TRI85');
+    expect(sheets[0].metadata?.bankLabel).toBe('GKMERCHANT');
+    expect(sheets[0].rows).toHaveLength(1);
+    expect(sheets[1].name).toBe('SPLIT REFUND TRANSACTIONS');
+    expect(sheets[1].rows).toHaveLength(1); // Only ROSLSUS2RB — no TRANSACTION DETAILS / Total Transactions garbage rows
+    expect(sheets[1].rows[0]['Merchant Trxn ID']).toBe('KWIKE5V4UOBC4645932MP');
+    expect(sheets[2].metadata?.payoutRef).toBe('SPJ9LLUIK8');
+    expect(sheets[2].metadata?.utr).toBe('HDFCH01499592254');
+    expect(sheets[2].metadata?.bankLabel).toBe('GOKWIK');
+    expect(sheets[2].rows[0]['Settlement UTR']).toBe('HDFCH01499592254');
+  });
 });

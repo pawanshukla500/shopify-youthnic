@@ -115,10 +115,62 @@ function rowsOf(sheets: ParsedSheet[], skipSheet?: RegExp): Array<{ sheet: Parse
     .flatMap((sheet) => sheet.rows.map((row) => ({ sheet, row })));
 }
 
+export function isDuplicateDraftPaymentOrder(order?: { paymentVerificationSource?: string | null } | null): boolean {
+  return Boolean(order?.paymentVerificationSource?.startsWith('duplicate_draft_of:'));
+}
+
+export function isCloneOrDraftPaymentOrder(order: {
+  sourceName?: string | null;
+  paymentMethod?: string | null;
+  shopifyOrderName?: string | null;
+  tags?: string | null;
+  totalAmount?: number | null;
+  paymentVerificationSource?: string | null;
+}): boolean {
+  return (
+    order.sourceName === 'shopify_draft_order' ||
+    order.paymentMethod === 'EXCHANGE' ||
+    isDuplicateDraftPaymentOrder(order) ||
+    /-EX-FWD$/i.test(String(order.shopifyOrderName || '').replace(/^#/, '').trim()) ||
+    /\bEXCHANGE_FORWARD\b/i.test(String(order.tags || '')) ||
+    (typeof order.totalAmount === 'number' && order.totalAmount <= 0)
+  );
+}
+
+/**
+ * Shared canonical payout batch ID resolver so Gmail sync and settlement import
+ * always agree on the same batch key (preferring Easebuzz `PT...` IDs over `SP...` split headers).
+ */
+export function resolveCanonicalPayoutBatchId(
+  fileName: string,
+  sheetPayoutRef?: string | null,
+  fallbackRef?: string | null
+): string | null {
+  const cleanName = fileName.replace(/#[^#]+$/, '');
+  const extractStrictPt = (s?: string | null) =>
+    s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
+  const normalizeRef = (s?: string | null) => {
+    const v = (s || '').trim();
+    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
+  };
+  const metaRef = normalizeRef(sheetPayoutRef);
+  const defRef = normalizeRef(fallbackRef);
+  return (
+    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
+    extractStrictPt(fallbackRef) ||
+    (defRef && /^PT/.test(defRef) ? defRef : null) ||
+    extractStrictPt(cleanName) ||
+    metaRef ||
+    defRef ||
+    null
+  );
+}
+
 /**
  * Order lookup by anything a report may print: order name, Shopify id, or a
- * gateway payment id. A reference that matches more than one order is
- * treated as no match, so a payment is never attached to a guessed order.
+ * gateway payment id. When a manual draft/exchange order copied the parent's
+ * payment IDs, disambiguate to the single non-clone original order; otherwise
+ * return null so a payment is never attached to a guessed order.
  */
 export async function findOrderByReference(reference: string) {
   const raw = (reference || '').trim();
@@ -147,9 +199,18 @@ export async function findOrderByReference(reference: string) {
       ],
     },
     include: { shipment: true },
-    take: 2,
+    take: 20,
   })) || [];
   if (matches.length > 1) {
+    const originals = matches.filter((m) => !isCloneOrDraftPaymentOrder(m as any));
+    if (originals.length === 1) {
+      logger.info('Resolved duplicate payment reference to original non-draft order', {
+        reference: raw,
+        selectedOrder: originals[0].shopifyOrderName,
+        ignoredOrders: matches.filter((m) => m.id !== originals[0].id).map((m) => m.shopifyOrderName),
+      });
+      return originals[0];
+    }
     logger.warn('Reference matches more than one order, not attaching it', { reference: raw });
     return null;
   }
@@ -1225,33 +1286,29 @@ export async function importGatewaySettlement(
     status: string;
   }> = [];
 
-  const sheetMeta = sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0)?.metadata || {};
+  const merchantMetaSheet =
+    sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0 && String(s.metadata.bankLabel || '').toUpperCase() !== 'GOKWIK') ||
+    sheets.find((s) => s.metadata && Object.keys(s.metadata).length > 0);
+  const sheetMeta = merchantMetaSheet?.metadata || {};
   const cleanNameForId = fileName.replace(/#[^#]+$/, '');
-  const extractStrictPt = (s?: string | null) =>
-    s ? s.match(/(?:^|[^A-Za-z0-9])(PT[A-Z0-9]{5,})(?:[^A-Za-z0-9]|$)/)?.[1] || null : null;
-  const normalizeRef = (s?: string | null) => {
-    const v = (s || '').trim();
-    return /^PT[A-Z0-9]{5,}$/i.test(v) ? v.toUpperCase() : v || null;
-  };
-  const metaRef = normalizeRef(sheetMeta.payoutRef);
-  const defaultRef = normalizeRef(defaults.remittanceRef);
-  const strictDefaultRef =
-    (metaRef && /^PT/.test(metaRef) ? metaRef : null) ||
-    extractStrictPt(defaults.remittanceRef) ||
-    (defaultRef && /^PT/.test(defaultRef) ? defaultRef : null) ||
-    extractStrictPt(cleanNameForId) ||
-    metaRef ||
-    defaultRef;
+  const strictDefaultRef = resolveCanonicalPayoutBatchId(fileName, sheetMeta.payoutRef, defaults.remittanceRef);
   const fileDefaultBatchRef = strictDefaultRef || '';
   const fallbackFileBatchId = cleanNameForId.replace(/\.[^.]+$/, '');
 
   let rowCount = 0;
   let skippedState = 0;
   let codRows = 0;
+  let gokwikSplitRows = 0;
   let refundDebitsMatched = 0;
   let totalSettled = 0;
   let sawPhonePeFrom = false;
   for (const { row } of rowsOf(sheets)) {
+    const rowBankLabel = rowVal(row, 'Bank label', 'Bank Label').toUpperCase();
+    // Easebuzz split payouts include GoKwik's commission share (Axis Bank) alongside GKMERCHANT (ICICI).
+    if (rowBankLabel === 'GOKWIK') {
+      gokwikSplitRows++;
+      continue;
+    }
     const orderRef = columns.order ? row[columns.order] : '';
     const txn = columns.transaction ? row[columns.transaction] : '';
     if (!orderRef && !txn) continue;
@@ -1288,8 +1345,11 @@ export async function importGatewaySettlement(
     const at = parsedSettleDate || parsedTxnDate || new Date();
     const rowTxnDate = parsedTxnDate || at;
     const rowSettlementRef = (columns.settlementRef && row[columns.settlementRef]) || '';
+    const useCanonicalPtBatch =
+      Boolean(fileDefaultBatchRef && /^PT/.test(fileDefaultBatchRef)) &&
+      Boolean(sheetMeta.payoutRef && rowSettlementRef === sheetMeta.payoutRef && !/^PT/i.test(rowSettlementRef));
     const rowBatchKey =
-      rowSettlementRef ||
+      (useCanonicalPtBatch ? fileDefaultBatchRef : rowSettlementRef) ||
       fileDefaultBatchRef ||
       (multiBatchFile ? utr || istYmdOf(at) : '') ||
       '';
@@ -1637,6 +1697,7 @@ export async function importGatewaySettlement(
 
   if (skippedState) notes.push(`${skippedState} row(s) were not settled yet (status column) and were skipped.`);
   if (codRows) notes.push(`${codRows} row(s) matched COD orders and were skipped; COD money comes from the Delhivery remittance.`);
+  if (gokwikSplitRows) notes.push(`${gokwikSplitRows} GoKwik commission split row(s) (paid to GoKwik's bank account, not merchant ICICI) were skipped.`);
   if (missingUtr) notes.push(`${missingUtr} order(s) were matched but the file has no UTR for them.`);
 
   const isPhonePeBatch = kind === 'PHONEPE_SETTLEMENT' || hasPhonePeColumns || sawPhonePeFrom;
@@ -1980,6 +2041,145 @@ export async function importCarrierRemittance(
     },
     uploadedBy
   );
+}
+
+export const CORRUPT_METADATA_TRXN_RE =
+  /^(TRANSACTION DETAILS|Total Transactions|Settled Transactions|Refunded Transactions|Bank|IFSC Code|Account Number|NEFT Ref|Payout Type|Bank Label|Loan Repayment|Lending Service|Express Service|Express GST|Total Payable)/i;
+
+/**
+ * Re-match previously UNMATCHED GatewaySettlementOrder rows against orders that
+ * arrived in the OMS later (e.g. delayed Shopify sync) or became uniquely matchable
+ * once duplicate draft clones were excluded. Idempotent via recordPaymentReceived.
+ */
+export async function reconcileUnmatchedSettlementOrders(): Promise<{ checked: number; matched: number; errors: number }> {
+  if (!(prisma as any).gatewaySettlementOrder?.findMany) return { checked: 0, matched: 0, errors: 0 };
+  const rows = await prisma.gatewaySettlementOrder.findMany({
+    where: { status: 'UNMATCHED', orderId: null },
+    take: 250,
+    orderBy: { createdAt: 'desc' },
+  });
+  let matched = 0;
+  let errors = 0;
+  for (const row of rows) {
+    const mt = (row.merchantTrxnId || '').trim();
+    const et = (row.easebuzzTrxnId || '').trim();
+    const validMt = Boolean(mt && !CORRUPT_METADATA_TRXN_RE.test(mt));
+    const validEt = Boolean(et && !CORRUPT_METADATA_TRXN_RE.test(et));
+    if (!validMt && !validEt) continue;
+    const order = (validMt && (await findOrderByReference(mt))) || (validEt && (await findOrderByReference(et))) || null;
+    if (!order || isCloneOrDraftPaymentOrder(order as any)) continue;
+    const isC2P = Boolean((order as any).gokwikPaymentId) || /c2p|prepaid|converted/i.test((order as any).tags || '');
+    if (order.paymentMethod === 'COD' && !isC2P) continue;
+    try {
+      const net = Number(row.netAmount || 0);
+      const fee = Math.round((Number(row.serviceCharge || 0) + Number(row.gst || 0)) * 100) / 100;
+      await recordPaymentReceived(order.id, {
+        receivedAt: row.transactionDate || row.createdAt || new Date(),
+        amount: net,
+        utr: row.bankUtr || null,
+        ref: row.batchId || row.bankUtr || null,
+        source: 'GOKWIK_SETTLEMENT',
+        gatewayFee: fee > 0 ? fee : null,
+      });
+      await prisma.gatewaySettlementOrder.update({
+        where: { id: row.id },
+        data: { orderId: order.id, shopifyOrderName: order.shopifyOrderName, status: 'MATCHED' },
+      });
+      if ((prisma as any).gatewaySettlementBatch?.findUnique) {
+        const batch = await prisma.gatewaySettlementBatch.findUnique({ where: { batchId: row.batchId } });
+        if (batch) {
+          const details = ((batch.details as any) || {}) as Record<string, any>;
+          const ids: number[] = Array.isArray(details.matchedOrderIds) ? details.matchedOrderIds : [];
+          if (!ids.includes(order.id)) {
+            await prisma.gatewaySettlementBatch.update({
+              where: { batchId: row.batchId },
+              data: { details: { ...details, matchedOrderIds: [...ids, order.id] } },
+            });
+          }
+        }
+      }
+      matched++;
+    } catch (err: any) {
+      errors++;
+      logger.warn('Could not rematch GatewaySettlementOrder row', { rowId: row.id, orderId: order.id, error: err.message });
+    }
+  }
+  return { checked: rows.length, matched, errors };
+}
+
+/**
+ * Detect manual Shopify draft/exchange orders that copied a parent GoKwik order's
+ * payment IDs (e.g. #26YOU6084 -> #26YOU5970, #26YOU6156 -> #26YOU6063).
+ * Clears the copied gateway reference columns on the draft clone (keeping additionalDetails
+ * intact) and marks paymentVerificationSource = `duplicate_draft_of:<parent>` so the
+ * single bank settlement stays exclusively on the parent without double-counting.
+ */
+export async function linkDuplicateDraftOrders(): Promise<{ checked: number; linked: number }> {
+  const drafts = await prisma.order.findMany({
+    where: {
+      sourceName: 'shopify_draft_order',
+      paymentReceivedAt: null,
+      paymentReceivedUtr: null,
+      OR: [
+        { gokwikPaymentId: { not: null } },
+        { paymentProviderPaymentId: { not: null } },
+      ],
+    },
+    select: {
+      id: true,
+      shopifyOrderId: true,
+      shopifyOrderName: true,
+      gokwikPaymentId: true,
+      paymentProviderPaymentId: true,
+      paymentVerificationSource: true,
+    },
+    take: 250,
+  });
+  let linked = 0;
+  for (const draft of drafts) {
+    if (isDuplicateDraftPaymentOrder(draft)) continue;
+    const refs = [
+      ...(draft.gokwikPaymentId ? [{ gokwikPaymentId: draft.gokwikPaymentId }] : []),
+      ...(draft.paymentProviderPaymentId ? [{ paymentProviderPaymentId: draft.paymentProviderPaymentId }] : []),
+    ];
+    if (!refs.length) continue;
+    const parents = await prisma.order.findMany({
+      where: {
+        id: { not: draft.id },
+        sourceName: { not: 'shopify_draft_order' },
+        OR: refs,
+      },
+      select: { id: true, shopifyOrderName: true, gokwikPaymentId: true, paymentProviderPaymentId: true },
+      take: 2,
+    });
+    if (parents.length !== 1) continue;
+    const parent = parents[0];
+    await prisma.order.update({
+      where: { id: draft.id },
+      data: {
+        gokwikPaymentId: null,
+        paymentProviderPaymentId: null,
+        paymentReference: null,
+        paymentVerificationSource: `duplicate_draft_of:${parent.shopifyOrderName}`,
+      },
+    });
+    await recordAccountTrailEvent({
+      orderId: draft.id,
+      eventType: 'DUPLICATE_PAYMENT_REF_LINKED',
+      actorType: 'SYSTEM',
+      source: 'ACCOUNTS_MAINTENANCE',
+      status: 'COMPLETED',
+      note: `Draft/replacement order copied payment reference from ${parent.shopifyOrderName}; bank settlement belongs to ${parent.shopifyOrderName} (not double-counted).`,
+      metadata: {
+        parentOrderId: parent.id,
+        parentOrderName: parent.shopifyOrderName,
+        copiedGokwikPaymentId: draft.gokwikPaymentId,
+        copiedPaymentProviderPaymentId: draft.paymentProviderPaymentId,
+      },
+    }).catch(() => null);
+    linked++;
+  }
+  return { checked: drafts.length, linked };
 }
 
 /**

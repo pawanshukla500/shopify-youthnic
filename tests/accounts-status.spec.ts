@@ -59,10 +59,29 @@ describe('accountsStatus', () => {
     expect(status.pending).toContain('Return in progress');
   });
 
-  it('treats cancelled, refunded and RTO orders as not a sale', () => {
+  it('treats cancelled, refunded, RTO, exchange replacement, and duplicate draft orders as not a sale', () => {
     expect(accountsStatus(delivered({ status: 'CANCELLED' }), now).state).toBe('NOT_A_SALE');
     expect(accountsStatus(delivered({ status: 'REFUNDED' }), now).state).toBe('NOT_A_SALE');
     expect(accountsStatus(delivered({ status: 'RTO_DELIVERED' }), now).state).toBe('NOT_A_SALE');
+    for (const ex of [
+      { paymentMethod: 'EXCHANGE' },
+      { shopifyOrderId: 'EX-FWD-123' },
+      { shopifyOrderName: '#26YOU6924-EX-FWD' },
+      { tags: 'EXCHANGE_FORWARD, RETRY' },
+    ]) {
+      const status = accountsStatus(
+        delivered({ paymentReceivedAt: null, paymentReceivedUtr: null, ...ex }),
+        now
+      );
+      expect(status.state).toBe('NOT_A_SALE');
+      expect(status.pending).toEqual([]);
+    }
+    expect(
+      accountsStatus(
+        delivered({ paymentReceivedAt: null, paymentReceivedUtr: null, paymentVerificationSource: 'duplicate_draft_of:#26YOU5970' }),
+        now
+      ).state
+    ).toBe('NOT_A_SALE');
   });
 
   it('lists every open reason for an undelivered, unpaid order', () => {

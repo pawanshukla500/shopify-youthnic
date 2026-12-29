@@ -9,6 +9,7 @@ import {
 } from '../modules/orders/order-tabs';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { readSpreadsheet } from '../modules/accounts/spreadsheet';
+import { isExchangeReplacement } from '../modules/accounts/accounts-helpers';
 import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
 import { recordManualRefund } from '../modules/accounts/manual-refund.service';
 import { config } from '../config';
@@ -76,15 +77,18 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
       }),
     ]);
 
+    // Exclude ₹0 exchange replacement orders from revenue/payment expectations while keeping them in operational queues.
+    const saleOrders = allOrders.filter((o) => !isExchangeReplacement(o));
     const totalOrders = allOrders.length;
-    const totalRevenue = allOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-    const averageOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
+    const saleOrdersCount = saleOrders.length;
+    const totalRevenue = saleOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+    const averageOrderValue = saleOrdersCount > 0 ? totalRevenue / saleOrdersCount : 0;
 
-    // Split COD vs Prepaid
-    const codOrders = allOrders.filter(
+    // Split COD vs Prepaid (real sales only)
+    const codOrders = saleOrders.filter(
       (o) => o.paymentMethod === 'COD' || o.paymentGateway?.toLowerCase().includes('cash')
     );
-    const prepaidOrders = allOrders.filter(
+    const prepaidOrders = saleOrders.filter(
       (o) => o.paymentMethod !== 'COD' && !o.paymentGateway?.toLowerCase().includes('cash')
     );
 
@@ -92,8 +96,8 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const codRevenue = codOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
     const prepaidCount = prepaidOrders.length;
     const prepaidRevenue = prepaidOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-    const prepaidRatio = totalOrders > 0 ? (prepaidCount / totalOrders) * 100 : 0;
-    const codRatio = totalOrders > 0 ? (codCount / totalOrders) * 100 : 0;
+    const prepaidRatio = saleOrdersCount > 0 ? (prepaidCount / saleOrdersCount) * 100 : 0;
+    const codRatio = saleOrdersCount > 0 ? (codCount / saleOrdersCount) * 100 : 0;
 
     const orderIdSet = period === 'all' ? null : new Set(allOrders.map((o) => o.id));
     const periodShipments = orderIdSet ? shipments.filter((s) => orderIdSet.has(s.orderId)) : shipments;
@@ -122,11 +126,12 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const returnRate = totalOrders > 0 ? (totalReturnsCount / totalOrders) * 100 : 0;
 
     // 3-Way Reconciliation
-    // 1. Delhivery COD
-    const codCollected = periodShipments
+    // 1. Delhivery COD (exclude exchange replacements)
+    const saleShipments = periodShipments.filter((s) => !s.order || !isExchangeReplacement(s.order));
+    const codCollected = saleShipments
       .filter((s) => s.paymentMode === 'COD' && s.codCollected)
       .reduce((sum, s) => sum + (s.codAmount || 0), 0);
-    const codRemitted = periodShipments
+    const codRemitted = saleShipments
       .filter((s) => s.paymentMode === 'COD' && s.codRemitted)
       .reduce((sum, s) => sum + (s.codRemittedAmount ?? s.codAmount ?? 0), 0);
     const codPendingRemittance = Math.max(0, codCollected - codRemitted);
@@ -155,8 +160,8 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const phonepeEstFees = phonepeRevenue * 0.018; // approx 1.8% MDR
     const phonepeEstPayout = Math.max(0, phonepeRevenue - phonepeEstFees);
 
-    // 4. Manual / Draft / Direct
-    const otherOrders = allOrders.filter(
+    // 4. Manual / Draft / Direct (real sales only)
+    const otherOrders = saleOrders.filter(
       (o) =>
         !codOrders.includes(o) &&
         !gokwikOrders.includes(o) &&
@@ -167,7 +172,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
 
     // Geographic Analysis
     const stateMap: Record<string, { count: number; revenue: number; cities: Set<string> }> = {};
-    for (const o of allOrders) {
+    for (const o of saleOrders) {
       const state = o.customerState?.trim() || 'Other';
       if (!stateMap[state]) {
         stateMap[state] = { count: 0, revenue: 0, cities: new Set() };
@@ -182,7 +187,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         orders: data.count,
         revenue: data.revenue,
         citiesCount: data.cities.size,
-        percentage: totalOrders > 0 ? (data.count / totalOrders) * 100 : 0,
+        percentage: saleOrdersCount > 0 ? (data.count / saleOrdersCount) * 100 : 0,
       }))
       .sort((a, b) => b.orders - a.orders)
       .slice(0, 6);
@@ -198,7 +203,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const funnel = {
       intake: {
         total: allOrders.filter((o) => tabOf(o) === 'new').length,
-        unverified: allOrders.filter((o) => tabOf(o) === 'new' && !o.paymentVerified).length,
+        unverified: saleOrders.filter((o) => tabOf(o) === 'new' && !o.paymentVerified).length,
       },
       warehouse: {
         dispatchPending: readyToDispatch,
@@ -298,7 +303,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         filterParam: 'tab=new',
       });
     }
-    const unverifiedPrepaid = allOrders.filter(
+    const unverifiedPrepaid = saleOrders.filter(
       (o) => !o.paymentVerified && o.paymentMethod !== 'COD' && o.status === 'NEW'
     );
     if (unverifiedPrepaid.length > 0) {

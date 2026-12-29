@@ -74,7 +74,7 @@ function nextStep(p: OrderNextStepProps): Step {
         tone: 'warn',
         title: 'Back at the warehouse: refund due',
         text: `The parcel came back (RTO). Refund ${formatMoney(order.totalAmount)} to the customer.`,
-        action: { label: 'Refund RTO order', icon: 'dollar', onClick: p.onRtoRefund, loading: p.refundingRto },
+        action: { label: 'Refund RTO order', icon: 'rupee', onClick: p.onRtoRefund, loading: p.refundingRto },
       }
     }
     return {

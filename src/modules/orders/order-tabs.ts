@@ -48,6 +48,8 @@ export interface OrderTabShipment {
 
 export interface OrderTabSnapshot {
   status?: string | null;
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
   paymentMethod?: string | null;
   paymentGateway?: string | null;
   financialStatus?: string | null;
@@ -59,6 +61,7 @@ export interface OrderTabSnapshot {
   paymentReceivedAt?: Date | string | null;
   paymentReceivedUtr?: string | null;
   paymentVerified?: boolean | null;
+  paymentVerificationSource?: string | null;
   accountsClosedAt?: Date | string | null;
 }
 
@@ -117,12 +120,20 @@ export function accountsStatus(order: OrderTabSnapshot, now: Date = new Date()):
   const base = { delivered, paymentReceived, returnWindowClosesAt: closesAt, returnWindowClosed, openReturn };
 
   const status = order.status || '';
+  const bareName = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
+  const isExchangeForward =
+    order.paymentMethod === 'EXCHANGE' ||
+    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
+    /-EX-FWD$/i.test(bareName) ||
+    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD');
   if (
+    isExchangeForward ||
     status === 'CANCELLED' ||
     status === 'REFUNDED' ||
     status === 'RTO_INITIATED' ||
     status === 'RTO_DELIVERED' ||
-    resolveCourierStage(order) === 'rto'
+    resolveCourierStage(order) === 'rto' ||
+    String(order.paymentVerificationSource || '').startsWith('duplicate_draft_of:')
   ) {
     return { ...base, state: 'NOT_A_SALE', pending: [] };
   }

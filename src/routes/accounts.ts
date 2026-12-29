@@ -48,6 +48,7 @@ import {
   getReportRecipients,
   getReportCcRecipients,
   getStateMonthlyAccounting,
+  isExchangeReplacement,
   parseRecipients,
   monthRange,
   previousMonth,
@@ -148,7 +149,10 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
           o.shipment?.status === 'DELIVERED' ||
           Boolean(o.deliveredAt);
         if (!isDelivered) return false;
+        if (isExchangeReplacement(o)) return false;
+        if (!(Number(o.totalAmount || 0) > 0)) return false;
         if (['CANCELLED', 'REFUNDED', 'RTO_DELIVERED'].includes(o.status)) return false;
+        if (String(o.paymentVerificationSource || '').startsWith('duplicate_draft_of:')) return false;
         const remitted = Boolean(
           o.paymentReceivedUtr || o.paymentReceivedAt || o.shipment?.codRemitted
         );

@@ -1249,7 +1249,7 @@ export function OrderDetail() {
                       loading={refundMutation.isPending}
                       onClick={() => refundMutation.mutate()}
                     >
-                      <Icon name="dollar" size={15} />
+                      <Icon name="rupee" size={15} />
                       Issue Shopify Refund ({formatMoney(order.totalAmount, order.currency)})
                     </Button>
                     <span style={{ fontSize: '12px', color: 'var(--muted)', textAlign: 'center' }}>
@@ -1424,7 +1424,7 @@ export function OrderDetail() {
                       )}
                     </span>
                   }
-                  icon="dollar"
+                  icon="rupee"
                   accentColor={
                     order.shipment.shippingCostSource === 'ACTUAL'
                       ? (order.shipment.netBilledCost ?? 0) === 0

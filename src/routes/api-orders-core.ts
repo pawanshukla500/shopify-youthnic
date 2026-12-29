@@ -345,6 +345,7 @@ const handle_post_orders_id_refunds_manual = async (req: AuthenticatedRequest, r
       evidence,
       actor: req.user,
     });
+    invalidateDashboardStatsCache();
 
     // Best-effort customer refund confirmation email with Bank UTR / UPI RRN
     let emailDispatched = false;

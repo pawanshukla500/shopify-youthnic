@@ -494,8 +494,18 @@ export const PACK_FILES = [
   '06-Reconciliation',
 ] as const;
 
+const PACK_BUILDERS = [salesWorkbook, returnsWorkbook, netSalesWorkbook, chargesWorkbook, orderLevelWorkbook, reconciliationWorkbook] as const;
+
+export async function renderPackWorkbook(pack: MonthlyPack, fileNumber: number): Promise<{ name: string; buffer: Buffer }> {
+  if (!Number.isInteger(fileNumber) || fileNumber < 1 || fileNumber > PACK_FILES.length) {
+    throw new Error(`file must be 1-${PACK_FILES.length}`);
+  }
+  const idx = fileNumber - 1;
+  const buffer = await PACK_BUILDERS[idx](pack);
+  return { name: `${PACK_FILES[idx]}-${pack.month}.xlsx`, buffer };
+}
+
 export async function renderPackWorkbooks(pack: MonthlyPack): Promise<Array<{ name: string; buffer: Buffer }>> {
-  const builders = [salesWorkbook, returnsWorkbook, netSalesWorkbook, chargesWorkbook, orderLevelWorkbook, reconciliationWorkbook];
-  const buffers = await Promise.all(builders.map((b) => b(pack)));
+  const buffers = await Promise.all(PACK_BUILDERS.map((b) => b(pack)));
   return PACK_FILES.map((name, i) => ({ name: `${name}-${pack.month}.xlsx`, buffer: buffers[i] }));
 }

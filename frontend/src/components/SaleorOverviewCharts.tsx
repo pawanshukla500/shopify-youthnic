@@ -8,8 +8,18 @@ export interface TrendPoint {
   label: string
   orders: number
   revenue: number
+  qty?: number
   codOrders: number
   prepaidOrders: number
+  deliveredOrders?: number
+  deliveredRevenue?: number
+  deliveredQty?: number
+  openOrders?: number
+  openRevenue?: number
+  openQty?: number
+  excludedOrders?: number
+  excludedRevenue?: number
+  excludedQty?: number
 }
 
 export interface DonutSlice {
@@ -25,9 +35,21 @@ export interface DonutSlice {
 export interface StateBarItem {
   state: string
   orders: number
+  qty?: number
   revenue: number
   citiesCount: number
   percentage: number
+}
+
+export interface MonthlyChartPoint {
+  monthKey: string
+  month: string
+  grossAmount: number
+  receivedPayment: number
+  pendingPayment: number
+  lossAmount: number
+  noOfOrders: number
+  grossQty: number
 }
 
 function compactInr(value: number): string {
@@ -46,24 +68,6 @@ function niceCeil(maxVal: number): number {
   return step * mag
 }
 
-function smoothLinePath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return ''
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`
-  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[Math.max(0, i - 1)]
-    const p1 = points[i]
-    const p2 = points[i + 1]
-    const p3 = points[Math.min(points.length - 1, i + 2)]
-    const cp1x = p1.x + (p2.x - p0.x) / 6
-    const cp1y = p1.y + (p2.y - p0.y) / 6
-    const cp2x = p2.x - (p3.x - p1.x) / 6
-    const cp2y = p2.y - (p3.y - p1.y) / 6
-    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
-  }
-  return d
-}
-
 export function SalesTrendChart({
   data,
   periodLabel,
@@ -73,18 +77,19 @@ export function SalesTrendChart({
   periodLabel: string
   bucketUnit?: 'day' | '2h' | 'month'
 }) {
-  const [mode, setMode] = useState<'revenue' | 'orders'>('revenue')
+  const [mode, setMode] = useState<'revenue' | 'orders' | 'qty'>('revenue')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const totalRevenue = data.reduce((s, p) => s + p.revenue, 0)
   const totalOrders = data.reduce((s, p) => s + p.orders, 0)
+  const totalQty = data.reduce((s, p) => s + (p.qty ?? 0), 0)
   const totalPrepaid = data.reduce((s, p) => s + p.prepaidOrders, 0)
   const totalCod = data.reduce((s, p) => s + p.codOrders, 0)
   const avgBucketRev = data.length > 0 ? totalRevenue / data.length : 0
 
   const W = 680
   const H = 228
-  const padL = 52
+  const padL = 54
   const padR = 16
   const padT = 18
   const padB = 30
@@ -92,47 +97,71 @@ export function SalesTrendChart({
   const plotH = H - padT - padB
   const baseY = padT + plotH
 
-  const hasData = data.length > 0 && (totalRevenue > 0 || totalOrders > 0)
-  const rawMax = Math.max(0, ...data.map((p) => (mode === 'revenue' ? p.revenue : p.orders)))
+  const valueOf = (p: TrendPoint) =>
+    mode === 'revenue' ? p.revenue : mode === 'orders' ? p.orders : (p.qty ?? 0)
+
+  const segmentsOf = (p: TrendPoint) => {
+    const hasSplit =
+      p.deliveredOrders !== undefined || p.openOrders !== undefined || p.excludedOrders !== undefined
+    if (!hasSplit) {
+      return { delivered: valueOf(p), open: 0, excluded: 0 }
+    }
+    if (mode === 'revenue') {
+      return {
+        delivered: p.deliveredRevenue ?? 0,
+        open: p.openRevenue ?? 0,
+        excluded: p.excludedRevenue ?? 0,
+      }
+    }
+    if (mode === 'orders') {
+      return {
+        delivered: p.deliveredOrders ?? 0,
+        open: p.openOrders ?? 0,
+        excluded: p.excludedOrders ?? 0,
+      }
+    }
+    return {
+      delivered: p.deliveredQty ?? 0,
+      open: p.openQty ?? 0,
+      excluded: p.excludedQty ?? 0,
+    }
+  }
+
+  const hasData = data.length > 0 && (totalRevenue > 0 || totalOrders > 0 || totalQty > 0)
+  const rawMax = Math.max(0, ...data.map(valueOf))
   const yMax = niceCeil(rawMax * 1.12)
   const yTicks = [0, 0.25, 0.5, 0.75, 1]
 
-  const xOf = (idx: number) =>
-    data.length <= 1 ? padL + plotW / 2 : padL + (idx / (data.length - 1)) * plotW
   const barSlot = data.length > 0 ? plotW / data.length : plotW
-  const barW = Math.max(6, Math.min(26, barSlot * 0.62))
+  const barW = Math.max(8, Math.min(34, barSlot * 0.62))
   const barCenterX = (idx: number) => padL + barSlot * idx + barSlot / 2
-  const yOf = (val: number) => baseY - (val / yMax) * plotH
 
-  const linePts = data.map((p, i) => ({ x: xOf(i), y: yOf(p.revenue) }))
-  const lineD = smoothLinePath(linePts)
-  const areaD =
-    linePts.length > 1
-      ? `${lineD} L ${linePts[linePts.length - 1].x.toFixed(1)} ${baseY} L ${linePts[0].x.toFixed(1)} ${baseY} Z`
-      : ''
-
-  // Keep X labels sparse so 30-day charts stay crisp
   const maxLabels = 7
   const step = data.length > maxLabels ? Math.ceil(data.length / maxLabels) : 1
   const hovered = hoverIdx !== null ? data[hoverIdx] : null
-  const activeX = hoverIdx !== null ? (mode === 'revenue' ? xOf(hoverIdx) : barCenterX(hoverIdx)) : 0
+  const activeX = hoverIdx !== null ? barCenterX(hoverIdx) : 0
   const activePct = (activeX / W) * 100
 
   return (
-    <section className="dash-card dash-chart-card" aria-label="Sales and orders trend">
+    <section className="dash-card dash-chart-card" aria-label="Sales, orders and unit quantity trend">
       <div className="dash-card-head dash-chart-head">
         <div>
-          <h2 className="dash-card-title">Sales & orders trend</h2>
+          <h2 className="dash-card-title">Sales, orders &amp; quantity trend</h2>
           <p className="dash-card-subtitle">
             {mode === 'revenue' ? (
               <>
                 <strong className="chart-inline-strong">{formatMoney(totalRevenue, 'INR')}</strong>
                 {' '}in {periodLabel} · avg {compactInr(avgBucketRev)}/{bucketUnit}
               </>
-            ) : (
+            ) : mode === 'orders' ? (
               <>
                 <strong className="chart-inline-strong">{totalOrders.toLocaleString('en-IN')}</strong>
-                {' '}orders · {totalPrepaid.toLocaleString('en-IN')} prepaid · {totalCod.toLocaleString('en-IN')} COD
+                {' '}sale orders · {totalPrepaid.toLocaleString('en-IN')} prepaid · {totalCod.toLocaleString('en-IN')} COD
+              </>
+            ) : (
+              <>
+                <strong className="chart-inline-strong">{totalQty.toLocaleString('en-IN')}</strong>
+                {' '}units sold in {periodLabel} across {totalOrders.toLocaleString('en-IN')} orders
               </>
             )}
           </p>
@@ -155,6 +184,14 @@ export function SalesTrendChart({
           >
             Orders
           </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'qty'}
+            className={`chart-seg-btn ${mode === 'qty' ? 'active' : ''}`}
+            onClick={() => setMode('qty')}
+          >
+            Unit Qty
+          </button>
         </div>
       </div>
 
@@ -168,16 +205,8 @@ export function SalesTrendChart({
             viewBox={`0 0 ${W} ${H}`}
             className="chart-svg"
             role="img"
-            aria-label={`${mode === 'revenue' ? 'Revenue' : 'Orders'} trend chart for ${periodLabel}`}
+            aria-label={`${mode === 'revenue' ? 'Revenue' : mode === 'orders' ? 'Orders' : 'Unit quantity'} trend chart for ${periodLabel}`}
           >
-            <defs>
-              <linearGradient id="youthnicRevArea" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--chart-indigo)" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="var(--chart-indigo)" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-
-            {/* Horizontal gridlines + Y labels */}
             {yTicks.map((t) => {
               const val = yMax * t
               const y = baseY - t * plotH
@@ -204,86 +233,57 @@ export function SalesTrendChart({
               )
             })}
 
-            {mode === 'revenue' ? (
-              <>
-                {areaD && <path d={areaD} fill="url(#youthnicRevArea)" />}
-                <path
-                  d={lineD}
-                  fill="none"
-                  stroke="var(--chart-indigo)"
-                  strokeWidth="2.25"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {hoverIdx !== null && (
-                  <line
-                    x1={activeX}
-                    x2={activeX}
-                    y1={padT}
-                    y2={baseY}
-                    stroke="var(--border-strong)"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                  />
-                )}
-                {linePts.map((pt, i) => {
-                  const isActive = hoverIdx === i
-                  return isActive || data.length <= 12 ? (
-                    <circle
-                      key={data[i].date}
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={isActive ? 5 : 2.5}
-                      fill="var(--panel)"
-                      stroke="var(--chart-indigo)"
-                      strokeWidth={isActive ? 2.5 : 1.75}
+            {data.map((pt, i) => {
+              const cx = barCenterX(i)
+              const x = cx - barW / 2
+              const seg = segmentsOf(pt)
+              const delH = (seg.delivered / yMax) * plotH
+              const openH = (seg.open / yMax) * plotH
+              const exclH = (seg.excluded / yMax) * plotH
+              const isActive = hoverIdx === i
+              return (
+                <g key={pt.date} opacity={hoverIdx === null || isActive ? 1 : 0.45}>
+                  {seg.delivered > 0 && (
+                    <rect
+                      x={x}
+                      y={baseY - delH}
+                      width={barW}
+                      height={Math.max(1.5, delH)}
+                      rx={seg.open > 0 || seg.excluded > 0 ? 0 : 3}
+                      fill="var(--chart-emerald)"
                     />
-                  ) : null
-                })}
-              </>
-            ) : (
-              data.map((pt, i) => {
-                const cx = barCenterX(i)
-                const x = cx - barW / 2
-                const prepaidH = (pt.prepaidOrders / yMax) * plotH
-                const codH = (pt.codOrders / yMax) * plotH
-                const isActive = hoverIdx === i
-                return (
-                  <g key={pt.date} opacity={hoverIdx === null || isActive ? 1 : 0.45}>
-                    {pt.codOrders > 0 && (
-                      <rect
-                        x={x}
-                        y={baseY - codH}
-                        width={barW}
-                        height={Math.max(1, codH)}
-                        rx={pt.prepaidOrders > 0 ? 0 : 3}
-                        fill="var(--chart-amber)"
-                      />
-                    )}
-                    {pt.prepaidOrders > 0 && (
-                      <rect
-                        x={x}
-                        y={baseY - codH - prepaidH}
-                        width={barW}
-                        height={Math.max(1, prepaidH)}
-                        rx={3}
-                        fill="var(--chart-indigo)"
-                      />
-                    )}
-                  </g>
-                )
-              })
-            )}
+                  )}
+                  {seg.open > 0 && (
+                    <rect
+                      x={x}
+                      y={baseY - delH - openH}
+                      width={barW}
+                      height={Math.max(1.5, openH)}
+                      rx={seg.excluded > 0 ? 0 : 3}
+                      fill="var(--chart-indigo)"
+                    />
+                  )}
+                  {seg.excluded > 0 && (
+                    <rect
+                      x={x}
+                      y={baseY - delH - openH - exclH}
+                      width={barW}
+                      height={Math.max(1.5, exclH)}
+                      rx={3}
+                      fill="var(--chart-crimson)"
+                    />
+                  )}
+                </g>
+              )
+            })}
 
-            {/* X-axis labels */}
             {data.map((pt, i) => {
               const show = i === 0 || i === data.length - 1 || i % step === 0
               if (!show) return null
-              const x = mode === 'revenue' ? xOf(i) : barCenterX(i)
               return (
                 <text
                   key={`x-${pt.date}`}
-                  x={x}
+                  x={barCenterX(i)}
                   y={H - 8}
                   textAnchor={i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}
                   className="chart-axis-text"
@@ -293,56 +293,221 @@ export function SalesTrendChart({
               )
             })}
 
-            {/* Pointer-only hover hit zones (kept non-focusable inside role="img") */}
-            {data.map((pt, i) => {
-              const x = mode === 'revenue' ? xOf(i) - barSlot / 2 : barCenterX(i) - barSlot / 2
-              return (
-                <rect
-                  key={`hit-${pt.date}`}
-                  x={Math.max(padL, x)}
-                  y={padT}
-                  width={barSlot}
-                  height={plotH}
-                  fill="transparent"
-                  onMouseEnter={() => setHoverIdx(i)}
-                />
-              )
-            })}
+            {data.map((pt, i) => (
+              <rect
+                key={`hit-${pt.date}`}
+                x={Math.max(padL, barCenterX(i) - barSlot / 2)}
+                y={padT}
+                width={barSlot}
+                height={plotH}
+                fill="transparent"
+                onMouseEnter={() => setHoverIdx(i)}
+              />
+            ))}
           </svg>
 
-          {hovered && (
-            <div
-              className="chart-tooltip"
-              style={{
-                left: activePct > 70 ? undefined : `${Math.max(6, activePct + 2)}%`,
-                right: activePct > 70 ? `${Math.max(4, 100 - activePct + 2)}%` : undefined,
-              }}
-            >
-              <div className="chart-tooltip-title">{hovered.label}</div>
-              <div className="chart-tooltip-row">
-                <span>Revenue</span>
-                <strong>{formatMoney(hovered.revenue, 'INR')}</strong>
+          {hovered && (() => {
+            const seg = segmentsOf(hovered)
+            const fmtVal = (v: number) =>
+              mode === 'revenue' ? formatMoney(v, 'INR') : v.toLocaleString('en-IN')
+            return (
+              <div
+                className="chart-tooltip"
+                style={{
+                  left: activePct > 68 ? undefined : `${Math.max(6, activePct + 2)}%`,
+                  right: activePct > 68 ? `${Math.max(4, 100 - activePct + 2)}%` : undefined,
+                }}
+              >
+                <div className="chart-tooltip-title">{hovered.label}</div>
+                <div className="chart-tooltip-row">
+                  <span>Gross sales</span>
+                  <strong>{formatMoney(hovered.revenue, 'INR')}</strong>
+                </div>
+                <div className="chart-tooltip-row">
+                  <span>Orders · Qty</span>
+                  <strong>{hovered.orders.toLocaleString('en-IN')} · {(hovered.qty ?? 0).toLocaleString('en-IN')} units</strong>
+                </div>
+                <div className="chart-tooltip-row">
+                  <span>Net delivered</span>
+                  <strong style={{ color: 'var(--tone-success-fg)' }}>{fmtVal(seg.delivered)}</strong>
+                </div>
+                <div className="chart-tooltip-row">
+                  <span>Open / In-transit</span>
+                  <strong style={{ color: 'var(--tone-info-fg)' }}>{fmtVal(seg.open)}</strong>
+                </div>
+                <div className="chart-tooltip-row">
+                  <span>Cancel + RTO + Return</span>
+                  <strong style={{ color: 'var(--tone-danger-fg)' }}>{fmtVal(seg.excluded)}</strong>
+                </div>
+                <div className="chart-tooltip-split">
+                  <span><i style={{ background: 'var(--chart-indigo)' }} />{hovered.prepaidOrders} Prepaid</span>
+                  <span><i style={{ background: 'var(--chart-amber)' }} />{hovered.codOrders} COD</span>
+                </div>
               </div>
-              <div className="chart-tooltip-row">
-                <span>Orders</span>
-                <strong>{hovered.orders.toLocaleString('en-IN')}</strong>
-              </div>
-              <div className="chart-tooltip-split">
-                <span><i style={{ background: 'var(--chart-indigo)' }} />{hovered.prepaidOrders} Prepaid</span>
-                <span><i style={{ background: 'var(--chart-amber)' }} />{hovered.codOrders} COD</span>
-              </div>
-            </div>
-          )}
+            )
+          })()}
 
-          {mode === 'orders' && (
-            <div className="chart-bottom-legend">
-              <span><i style={{ background: 'var(--chart-indigo)' }} />Prepaid</span>
-              <span><i style={{ background: 'var(--chart-amber)' }} />COD</span>
-            </div>
-          )}
+          <div className="chart-bottom-legend">
+            <span><i style={{ background: 'var(--chart-emerald)' }} />Net delivered</span>
+            <span><i style={{ background: 'var(--chart-indigo)' }} />Open / In-transit</span>
+            <span><i style={{ background: 'var(--chart-crimson)' }} />Cancel + RTO + Return</span>
+          </div>
         </div>
       )}
     </section>
+  )
+}
+
+export function MonthlyFinancialBarChart({ data }: { data: MonthlyChartPoint[] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+
+  if (!data.length) {
+    return (
+      <div className="chart-empty chart-empty-compact">
+        <span>No monthly financial data for the selected filter.</span>
+      </div>
+    )
+  }
+
+  const W = 760
+  const H = 236
+  const padL = 56
+  const padR = 16
+  const padT = 18
+  const padB = 34
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+  const baseY = padT + plotH
+
+  const rawMax = Math.max(
+    0,
+    ...data.flatMap((d) => [d.grossAmount, d.receivedPayment, d.pendingPayment, d.lossAmount])
+  )
+  const yMax = niceCeil(rawMax * 1.12)
+  const yTicks = [0, 0.25, 0.5, 0.75, 1]
+
+  const slotW = plotW / data.length
+  const groupW = Math.min(64, slotW * 0.74)
+  const barW = Math.max(4, (groupW - 6) / 4)
+  const slotCenterX = (idx: number) => padL + slotW * idx + slotW / 2
+  const hOf = (v: number) => (Math.max(0, v) / yMax) * plotH
+  const hovered = hoverIdx !== null ? data[hoverIdx] : null
+  const activePct = hoverIdx !== null ? (slotCenterX(hoverIdx) / W) * 100 : 0
+
+  const shortMonth = (monthKey: string, label: string) => {
+    const parts = label.split(' ')
+    if (parts.length === 2) return `${parts[0].slice(0, 3)} ${parts[1].slice(2)}`
+    return monthKey
+  }
+
+  return (
+    <div className="chart-canvas-wrap" onMouseLeave={() => setHoverIdx(null)}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="chart-svg"
+        role="img"
+        aria-label="Monthly Gross Sales, Bank Received, Pending Payment, and Cancel/RTO/Return comparison chart"
+      >
+        {yTicks.map((t) => {
+          const val = yMax * t
+          const y = baseY - t * plotH
+          return (
+            <g key={t}>
+              <line
+                x1={padL}
+                x2={W - padR}
+                y1={y}
+                y2={y}
+                stroke="var(--chart-grid)"
+                strokeWidth="1"
+                strokeDasharray={t === 0 ? undefined : '3 3'}
+              />
+              <text x={padL - 8} y={y + 4} textAnchor="end" className="chart-axis-text">
+                {compactInr(val)}
+              </text>
+            </g>
+          )
+        })}
+
+        {data.map((pt, i) => {
+          const cx = slotCenterX(i)
+          const gx = cx - groupW / 2
+          const isActive = hoverIdx === i
+          const bars = [
+            { key: 'gross', val: pt.grossAmount, color: 'var(--chart-indigo)' },
+            { key: 'received', val: pt.receivedPayment, color: 'var(--chart-emerald)' },
+            { key: 'pending', val: pt.pendingPayment, color: 'var(--chart-amber)' },
+            { key: 'loss', val: pt.lossAmount, color: 'var(--chart-crimson)' },
+          ]
+          return (
+            <g key={pt.monthKey} opacity={hoverIdx === null || isActive ? 1 : 0.45}>
+              {bars.map((b, bi) => {
+                const bh = hOf(b.val)
+                return b.val > 0 ? (
+                  <rect
+                    key={b.key}
+                    x={gx + bi * (barW + 2)}
+                    y={baseY - bh}
+                    width={barW}
+                    height={Math.max(1.5, bh)}
+                    rx={2}
+                    fill={b.color}
+                  />
+                ) : null
+              })}
+              <text x={cx} y={H - 10} textAnchor="middle" className="chart-axis-text">
+                {shortMonth(pt.monthKey, pt.month)}
+              </text>
+              <rect
+                x={padL + i * slotW}
+                y={padT}
+                width={slotW}
+                height={plotH}
+                fill="transparent"
+                onMouseEnter={() => setHoverIdx(i)}
+              />
+            </g>
+          )
+        })}
+      </svg>
+
+      {hovered && (
+        <div
+          className="chart-tooltip"
+          style={{
+            left: activePct > 68 ? undefined : `${Math.max(6, activePct + 2)}%`,
+            right: activePct > 68 ? `${Math.max(4, 100 - activePct + 2)}%` : undefined,
+          }}
+        >
+          <div className="chart-tooltip-title">
+            {hovered.month} · {hovered.noOfOrders.toLocaleString('en-IN')} orders ({hovered.grossQty.toLocaleString('en-IN')} qty)
+          </div>
+          <div className="chart-tooltip-row">
+            <span>Gross sales</span>
+            <strong>{formatMoney(hovered.grossAmount, 'INR')}</strong>
+          </div>
+          <div className="chart-tooltip-row">
+            <span>Bank received (UTR)</span>
+            <strong style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(hovered.receivedPayment, 'INR')}</strong>
+          </div>
+          <div className="chart-tooltip-row">
+            <span>Pending payment</span>
+            <strong style={{ color: 'var(--tone-warning-fg)' }}>{formatMoney(hovered.pendingPayment, 'INR')}</strong>
+          </div>
+          <div className="chart-tooltip-row">
+            <span>Cancel + RTO + Return</span>
+            <strong style={{ color: 'var(--tone-danger-fg)' }}>{formatMoney(hovered.lossAmount, 'INR')}</strong>
+          </div>
+        </div>
+      )}
+
+      <div className="chart-bottom-legend">
+        <span><i style={{ background: 'var(--chart-indigo)' }} />Gross sales (₹)</span>
+        <span><i style={{ background: 'var(--chart-emerald)' }} />Bank received (₹)</span>
+        <span><i style={{ background: 'var(--chart-amber)' }} />Pending payment (₹)</span>
+        <span><i style={{ background: 'var(--chart-crimson)' }} />Cancel + RTO + Return (₹)</span>
+      </div>
+    </div>
   )
 }
 
@@ -526,7 +691,10 @@ export function TopStatesBarCard({
                   <span className="state-bar-cities">{item.citiesCount} cities</span>
                 </span>
                 <span className="state-bar-metric">
-                  <strong>{item.orders.toLocaleString('en-IN')}</strong>
+                  <strong>
+                    {item.orders.toLocaleString('en-IN')}
+                    {item.qty != null ? ` (${item.qty.toLocaleString('en-IN')} qty)` : ''}
+                  </strong>
                   <span>{formatMoney(item.revenue, 'INR')} · {item.percentage.toFixed(0)}%</span>
                 </span>
               </div>

@@ -115,15 +115,15 @@ describe('AnalyticsService (Executive Reporter, Account Strategist, Report Distr
     expect(report.accountStrategist.repeatCustomerRate).toBe(50);
     expect(report.accountStrategist.topAccounts).toHaveLength(2);
 
-    // Aarav should be a Champion (2 delivered prepaid orders, >3000 spend)
-    const aarav = report.accountStrategist.topAccounts.find((a) => a.phone === '919876543210');
-    expect(aarav?.accountKey).toBe('919876543210');
+    // Aarav should be a Champion (2 delivered prepaid orders, >3000 spend) with normalized 10-digit Indian phone
+    const aarav = report.accountStrategist.topAccounts.find((a) => a.phone === '9876543210');
+    expect(aarav?.accountKey).toBe('9876543210');
     expect(aarav).toBeDefined();
     expect(aarav?.segment).toBe('CHAMPION');
     expect(aarav?.healthScore).toBe('GREEN');
 
-    // Priya should be flagged as AT_RISK due to RTO
-    const priya = report.accountStrategist.topAccounts.find((a) => a.phone === '919876543211');
+    // Priya should be flagged as AT_RISK due to RTO (normalized 10-digit phone)
+    const priya = report.accountStrategist.topAccounts.find((a) => a.phone === '9876543211');
     expect(priya).toBeDefined();
     expect(priya?.segment).toBe('AT_RISK');
     expect(priya?.healthScore).toBe('RED');

@@ -63,7 +63,17 @@ import { financialEventService } from '../modules/accounts/financial-event.servi
 import { generateGstRegister } from '../modules/accounts/gst-register.service';
 import { validateProviderInvoice } from '../modules/accounts/provider-invoice.service';
 import { syncProviderBillsFromGmail } from '../modules/accounts/provider-bill-sync.service';
-import { generateMonthlyPack, getProviderReconciliation, packHoldRecipients, packStatus, sendMonthlyPack } from '../modules/accounts/monthly-pack.service';
+import {
+  buildMonthlyPackData,
+  generateMonthlyPack,
+  generateMonthlyPackFile,
+  getProviderReconciliation,
+  packHoldRecipients,
+  packStatus,
+  sendMonthlyPack,
+} from '../modules/accounts/monthly-pack.service';
+import { isPrepaidOrder } from '../modules/orders/order-tabs';
+import { invalidateDashboardStatsCache } from './api-dashboard';
 
 const router = Router();
 
@@ -177,22 +187,20 @@ router.get('/overview', async (req: AuthenticatedRequest, res: Response): Promis
         return !remitted;
       })
       .map((o) => {
-        const isCod =
-          o.paymentMethod === 'COD' ||
-          /cash|cod/i.test(String(o.paymentGateway || ''));
+        const isCod = !isPrepaidOrder(o);
         const isVel = isVelocityCourier(
           o.shipment?.courier,
           o.shipment?.labelUrl,
           o.shipment?.waybillNumber
         );
-        const gatewayText = `${o.paymentGateway || ''} ${o.salesChannel || ''}`.toLowerCase();
+        const gatewayText = `${o.paymentGateway || ''} ${o.paymentProvider || ''} ${o.salesChannel || ''}`.toLowerCase();
         const provider = isCod
           ? isVel
             ? 'Velocity'
             : 'Delhivery'
           : gatewayText.includes('phonepe')
             ? 'PhonePe'
-            : gatewayText.includes('gokwik') || gatewayText.includes('kwik')
+            : gatewayText.includes('gokwik') || gatewayText.includes('kwik') || gatewayText.includes('easebuzz')
               ? 'GoKwik'
               : 'Other providers';
         const delDate = o.deliveredAt || o.shipment?.trackingUpdatedAt || o.updatedAt;
@@ -318,8 +326,7 @@ router.get('/pack/file', async (req: AuthenticatedRequest, res: Response): Promi
   try {
     const index = parsePositiveInt(req.query.file);
     if (!index || index > 6) throw new Error('file must be 1-6');
-    const { files } = await generateMonthlyPack(requestedMonth(req.query.month));
-    const file = files[index - 1];
+    const file = await generateMonthlyPackFile(requestedMonth(req.query.month), index);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
     res.send(file.buffer);
@@ -331,7 +338,18 @@ router.get('/pack/file', async (req: AuthenticatedRequest, res: Response): Promi
 router.get('/pack/checks', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const month = requestedMonth(req.query.month);
-    const [{ pack }, status, to, cc] = await Promise.all([generateMonthlyPack(month), packStatus(month), getReportRecipients(), getReportCcRecipients()]);
+    const [pack, status, to, cc] = await Promise.all([
+      buildMonthlyPackData(month),
+      packStatus(month),
+      getReportRecipients(),
+      getReportCcRecipients(),
+    ]);
+    const deductedReturns = pack.current.returns.filter((r) => r.deducted);
+    const rtoRows = pack.current.returns.filter((r) => r.kind === 'RTO');
+    const exchangeRows = pack.current.returns.filter((r) => r.kind === 'Exchange');
+    const cancelRows = pack.current.returns.filter((r) => r.kind === 'Cancellation');
+    const sumQty = (rows: Array<{ qty?: number; order?: { items?: Array<{ quantity?: number }> } }>) =>
+      rows.reduce((t, r) => t + (r.qty || (r.order?.items || []).reduce((s, i) => s + (i.quantity || 0), 0)), 0);
     res.json({
       month,
       label: pack.label,
@@ -343,7 +361,14 @@ router.get('/pack/checks', async (req: AuthenticatedRequest, res: Response): Pro
       roll: pack.roll,
       counts: {
         sales: pack.current.sales.length,
-        returns: pack.current.returns.filter((r) => r.deducted).length,
+        salesQty: pack.current.sales.reduce((s, r) => s + (r.qty || 0), 0),
+        returns: deductedReturns.length,
+        returnsQty: deductedReturns.reduce((s, r) => s + (r.qty || 0), 0),
+        rto: rtoRows.length,
+        rtoQty: sumQty(rtoRows),
+        exchanges: exchangeRows.length,
+        exchangesQty: sumQty(exchangeRows),
+        cancellations: cancelRows.length,
         charges: pack.current.charges.filter((c) => c.actual).length,
       },
       status,
@@ -625,6 +650,7 @@ router.post('/import', async (req: AuthenticatedRequest, res: Response): Promise
       logger.warn('Accounts closing after import failed', { error: error.message });
       return null;
     });
+    invalidateDashboardStatsCache();
     res.json({ ...result, closedNow: maintenance?.closed ?? 0 });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -687,6 +713,7 @@ router.post('/gmail/sync', async (req: AuthenticatedRequest, res: Response): Pro
       auditMissed: auditMissed !== undefined ? Boolean(auditMissed) : true,
       unreadOnly: Boolean(unreadOnly),
     });
+    invalidateDashboardStatsCache();
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -711,6 +738,7 @@ router.patch('/remittance/:importId/utr', async (req: AuthenticatedRequest, res:
     const updated = await correctImportUtr(importId, utr, req.user, requestedOrder);
 
     const maintenance = await runAccountsMaintenance().catch(() => ({ closed: 0 }));
+    invalidateDashboardStatsCache();
     res.json({ success: true, import: updated, closedNow: maintenance?.closed ?? 0 });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -772,6 +800,7 @@ router.post('/orders/:id/payment-received', async (req: AuthenticatedRequest, re
       },
     });
     const maintenance = await runAccountsMaintenance();
+    invalidateDashboardStatsCache();
     res.json({ success: true, closedNow: maintenance.closed });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -783,6 +812,7 @@ router.post('/run', async (req: AuthenticatedRequest, res: Response): Promise<vo
     const maintenance = await runAccountsMaintenance();
     const settlements = await syncGatewaySettlements().catch((error) => ({ error: error.message }));
     const estimated = await estimatePendingShippingCosts({ limit: 4 });
+    invalidateDashboardStatsCache();
     logger.info('Accounts run on request', { by: req.user?.email });
     res.json({ ...maintenance, settlements, shippingEstimates: estimated });
   } catch (error: any) {

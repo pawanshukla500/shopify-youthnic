@@ -391,7 +391,7 @@
 /* ─── Asymmetric KPI Bento Strip (Hairline grid, zero nested boxes) ─ */
 .dash-metrics-bar {
   display: grid;
-  grid-template-columns: minmax(220px, 1.65fr) repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   background: var(--line);
   gap: 1px;
   border: 1px solid var(--line);

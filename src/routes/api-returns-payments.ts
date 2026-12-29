@@ -18,6 +18,7 @@ import returnScanService from '../modules/returns/return-scan.service';
 import { backfillStoredRefundDetails, syncPendingRefundDetails } from '../modules/returns/refund-details';
 import { analyticsService } from '../modules/analytics/analytics.service';
 import { parsePositiveInt } from './api-helpers';
+import { invalidateDashboardStatsCache } from './api-dashboard';
 
 // ─── Returns ─────────────────────────────────────────────
 
@@ -127,6 +128,7 @@ const handle_post_orders_id_exchange = async (req: AuthenticatedRequest, res: Re
       });
     });
 
+    invalidateDashboardStatsCache();
     res.json({ success: true, ...result });
   } catch (error: any) {
     logger.error('Failed to create exchange for order', { orderId: req.params.id, error: error.message });
@@ -204,6 +206,7 @@ const handle_post_orders_id_returns = async (req: AuthenticatedRequest, res: Res
       logger.warn('Failed to sync return customer history:', e.message);
     }
 
+    invalidateDashboardStatsCache();
     res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -240,6 +243,7 @@ const handle_post_orders_id_refund = async (req: AuthenticatedRequest, res: Resp
       res.status(400).json({ error: 'Refund could not be processed.' });
       return;
     }
+    invalidateDashboardStatsCache();
     res.json(result);
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -273,6 +277,7 @@ const handle_post_returns_scan = async (req: AuthenticatedRequest, res: Response
       req.user
     );
 
+    invalidateDashboardStatsCache();
     res.json({
       success: true,
       ...result,
@@ -308,6 +313,7 @@ const handle_post_returns_scan_sync = async (req: AuthenticatedRequest, res: Res
   try {
     const lookbackDays = req.body?.lookbackDays ? parseInt(req.body.lookbackDays, 10) : 30;
     const result = await returnScanService.syncReturnScans(lookbackDays);
+    invalidateDashboardStatsCache();
     res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -353,6 +359,7 @@ const handle_post_returns_id_refund = async (req: AuthenticatedRequest, res: Res
       return;
     }
 
+    invalidateDashboardStatsCache();
     res.json({
       success: result.success,
       refundAmount: result.refundAmount,
@@ -436,6 +443,7 @@ const handle_post_returns_id_issue_decision = async (req: AuthenticatedRequest, 
       },
       req.user
     );
+    invalidateDashboardStatsCache();
     res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -784,6 +792,7 @@ const handle_post_cod_mark_collected = async (req: Request, res: Response): Prom
       },
     });
 
+    invalidateDashboardStatsCache();
     res.json({
       success: true,
       waybillNumber,
@@ -864,6 +873,7 @@ const handle_post_cod_remittance = async (req: Request, res: Response): Promise<
       updated++;
     }
 
+    invalidateDashboardStatsCache();
     res.json({ success: true, updated, notFound: missing });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -886,6 +896,7 @@ const handle_post_cod_remittance_import = async (req: Request, res: Response): P
       { utr, remittanceRef, remittedAt },
       (req as any).user?.email
     );
+    invalidateDashboardStatsCache();
     res.json({
       success: true,
       message: `Processed remittance: ${result.matchedCount} shipments marked remitted.`,

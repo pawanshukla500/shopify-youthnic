@@ -593,10 +593,22 @@ export async function zipFiles(files: Array<{ name: string; buffer: Buffer }>): 
 
 export interface GeneratedPack { pack: MonthlyPack; files: Array<{ name: string; buffer: Buffer }>; zip: Buffer; zipName: string }
 
-export async function generateMonthlyPack(month: string, now: Date = new Date()): Promise<GeneratedPack> {
+/** Compute monthly pack checks & roll-forward in memory WITHOUT rendering Excel workbooks or ZIP. */
+export async function buildMonthlyPackData(month: string, now: Date = new Date()): Promise<MonthlyPack> {
   monthRange(month);
   const data = await loadPackData(month);
-  const pack = buildMonthlyPack(data, month, now);
+  return buildMonthlyPack(data, month, now);
+}
+
+/** Generate a single Excel workbook from the monthly pack (1–6) without building the other 5 or ZIP. */
+export async function generateMonthlyPackFile(month: string, fileNumber: number, now: Date = new Date()): Promise<{ name: string; buffer: Buffer }> {
+  const pack = await buildMonthlyPackData(month, now);
+  const { renderPackWorkbook } = await import('./monthly-pack.workbooks');
+  return renderPackWorkbook(pack, fileNumber);
+}
+
+export async function generateMonthlyPack(month: string, now: Date = new Date()): Promise<GeneratedPack> {
+  const pack = await buildMonthlyPackData(month, now);
   const { renderPackWorkbooks } = await import('./monthly-pack.workbooks');
   const files = await renderPackWorkbooks(pack);
   const zip = await zipFiles(files);

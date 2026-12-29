@@ -4,6 +4,7 @@ import orderService from '../modules/orders/order.service';
 import notificationEngine from '../modules/notifications/notification.service';
 import prisma from '../database/prisma';
 import logger from '../utils/logger';
+import { invalidateDashboardStatsCache } from './api-dashboard';
 
 const router = Router();
 
@@ -168,6 +169,7 @@ router.post('/shopify', async (req: Request, res: Response): Promise<void> => {
         logger.info('Unhandled webhook topic', { topic });
     }
 
+    invalidateDashboardStatsCache();
     res.status(200).json({ received: true });
   } catch (error: any) {
     // Let Shopify's retry of this delivery be processed instead of deduplicated.

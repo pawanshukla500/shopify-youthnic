@@ -646,10 +646,41 @@ export interface ShippingPreferences {
   velocityConfigured: boolean
 }
 
+export interface RailReconSummary {
+  orderCount: number
+  totalAmount: number
+  collectibleAmount?: number
+  receivedAmount?: number
+  pendingAmount?: number
+  collectedAmount?: number
+  remittedAmount?: number
+  pendingRemittance?: number
+  inTransitAmount?: number
+  verifiedCount?: number
+  unverifiedCount?: number
+  estimatedFees?: number
+  estimatedPayout?: number
+  estimatedCodFee?: number
+  settlementChannel: string
+  payoutSchedule: string
+}
+
+export interface LifecycleBucketMetric {
+  count: number
+  qty: number
+  amount: number
+}
+
 export interface DashboardStats {
   success: boolean
   timestamp: string
   period?: string
+  excludedCounts?: {
+    exchanges: number
+    exchangeQty: number
+    exchangeReturns?: number
+    duplicateDrafts: number
+  }
   latestSettlement?: {
     batchId: string
     gateway: string
@@ -668,7 +699,35 @@ export interface DashboardStats {
   kpis: {
     totalRevenue: number
     totalOrders: number
+    totalQty?: number
     averageOrderValue: number
+    deliveredRevenue?: number
+    deliveredQty?: number
+    totalDiscounts?: number
+    totalShippingCollected?: number
+    totalTax?: number
+    openCount?: number
+    openQty?: number
+    openRevenue?: number
+    cancelledCount?: number
+    cancelledQty?: number
+    cancelledRevenue?: number
+    rtoCount?: number
+    rtoQty?: number
+    rtoRevenue?: number
+    customerReturnCount?: number
+    customerReturnQty?: number
+    customerReturnRevenue?: number
+    exchangeOrdersCount?: number
+    exchangeQty?: number
+    exchangeReturnsCount?: number
+    expectedCollectible?: number
+    gatewayFeesDeducted?: number
+    bankReceivedAmount?: number
+    bankReceivedPercent?: number
+    pendingDeliveredUnremitted?: number
+    pendingOpenInTransit?: number
+    pendingPaymentTotal?: number
     prepaidCount: number
     prepaidRevenue: number
     prepaidRatio: number
@@ -685,45 +744,20 @@ export interface DashboardStats {
     returnRate: number
     totalEstimatedLogisticsCost?: number
   }
-
+  lifecycle?: {
+    delivered: LifecycleBucketMetric
+    open: LifecycleBucketMetric
+    cancelled: LifecycleBucketMetric
+    rto: LifecycleBucketMetric
+    customerReturn: LifecycleBucketMetric
+    total: LifecycleBucketMetric
+  }
   reconciliation: {
-    delhiveryCod: {
-      orderCount: number
-      totalAmount: number
-      collectedAmount: number
-      remittedAmount: number
-      pendingRemittance: number
-      inTransitAmount: number
-      settlementChannel: string
-      payoutSchedule: string
-      estimatedCodFee: number
-    }
-    gokwikPrepaid: {
-      orderCount: number
-      totalAmount: number
-      verifiedCount: number
-      unverifiedCount: number
-      estimatedFees: number
-      estimatedPayout: number
-      settlementChannel: string
-      payoutSchedule: string
-    }
-    phonepePrepaid: {
-      orderCount: number
-      totalAmount: number
-      verifiedCount: number
-      unverifiedCount: number
-      estimatedFees: number
-      estimatedPayout: number
-      settlementChannel: string
-      payoutSchedule: string
-    }
-    manualPrepaid: {
-      orderCount: number
-      totalAmount: number
-      settlementChannel: string
-      payoutSchedule: string
-    }
+    delhiveryCod: RailReconSummary
+    velocityCod?: RailReconSummary
+    gokwikPrepaid: RailReconSummary
+    phonepePrepaid: RailReconSummary
+    manualPrepaid: RailReconSummary
   }
   funnel: {
     intake: { total: number; unverified: number }
@@ -737,12 +771,23 @@ export interface DashboardStats {
     label: string
     orders: number
     revenue: number
+    qty?: number
     codOrders: number
     prepaidOrders: number
+    deliveredOrders?: number
+    deliveredRevenue?: number
+    deliveredQty?: number
+    openOrders?: number
+    openRevenue?: number
+    openQty?: number
+    excludedOrders?: number
+    excludedRevenue?: number
+    excludedQty?: number
   }>
   topStates: Array<{
     state: string
     orders: number
+    qty?: number
     revenue: number
     citiesCount: number
     percentage: number
@@ -772,6 +817,8 @@ export interface DashboardStats {
     paymentVerified: boolean
     salesChannel: string | null
     itemsCount: number
+    totalQty?: number
+    isExchange?: boolean
     waybillNumber: string | null
     estimatedShippingCost?: number
     shippingZone?: string
@@ -813,11 +860,34 @@ export interface SupportNeedsAttentionResponse {
 export interface MonthlyReportItem {
   month: string
   monthKey: string
+  isMtd?: boolean
   noOfOrders: number
   prepaidCount: number
+  codCount?: number
   prepaidPercent: number
   grossAmount: number
   grossQty: number
+  discounts?: number
+  shippingCollected?: number
+  taxAmount?: number
+  deliveredCount?: number
+  deliveredQty?: number
+  deliveredAmount?: number
+  openCount?: number
+  openQty?: number
+  openAmount?: number
+  cancelledCount?: number
+  cancelledQty?: number
+  cancelledAmount?: number
+  sellerCancelCount?: number
+  rtoCount?: number
+  rtoQty?: number
+  rtoAmount?: number
+  customerReturnCount?: number
+  customerReturnQty?: number
+  customerReturnAmount?: number
+  exchangeCount?: number
+  exchangeQty?: number
   rtoCancelAmount: number
   rtoCancelQty: number
   sellerCancelAmount: number
@@ -826,41 +896,76 @@ export interface MonthlyReportItem {
   forwardSalesQty: number
   shippingCostF: number
   shippingCostR: number
+  actualFreightCoveragePct?: number
   codCollectionFee: number
   paymentGatewayFee: number
+  expectedCollectible?: number
   receivedPayment: number
+  pendingPayment?: number
+  pendingDeliveredUnremitted?: number
+  pendingOpenInTransit?: number
 }
 
 export interface CourierReportItem {
   courierName: string
   totalOrders: number
+  totalQty?: number
+  deliveredOrders?: number
+  inTransitOrders?: number
   totalCost: number
+  forwardFreight?: number
+  rtoFreight?: number
   totalRtoOrders: number
+  customerReturnOrders?: number
   avgPerOrderAmount: number
   rtoPercent: number
+  actualFreightPct?: number
 }
 
 export interface StateReportItem {
   state: string
   orderCount: number
+  totalQty?: number
   percentage: number
   grossRevenue: number
+  netDeliveredRevenue?: number
   prepaidCount: number
   codCount: number
   prepaidPercent: number
   citiesCount: number
   topCities: string[]
   deliveredCount: number
+  openCount?: number
+  cancelledCount?: number
   rtoCount: number
+  customerReturnCount?: number
   rtoRate: number
 }
 
 export interface AnalyticsData {
   success: boolean
   timestamp: string
+  filters?: {
+    startDate: string | null
+    endDate: string | null
+    dateBasis: 'order' | 'delivery'
+    includeEmptyMonths: boolean
+  }
+  excludedCounts?: {
+    exchanges: number
+    exchangeQty: number
+    exchangeReturns?: number
+    duplicateDrafts: number
+  }
   kpis: {
     totalOrders: number
+    totalQty?: number
     totalGrossRevenue: number
+    totalDeliveredOrders?: number
+    totalDeliveredQty?: number
+    totalDeliveredRevenue?: number
+    totalBankReceived?: number
+    totalPendingPayment?: number
     totalPrepaidOrders: number
     totalCodOrders: number
     prepaidRatio: number
@@ -889,6 +994,8 @@ export interface ExecutiveInsights {
   deliverySuccessRate: number
   rtoLossRate: number
   momGrowthRate: number
+  momComparisonType?: 'FULL_MONTH' | 'MTD_VS_PRIOR_MTD' | 'INSUFFICIENT_DATA'
+  momComparisonLabel?: string
   dataQualityScore: number
   totalRefundsDebited: number
   totalGatewayFeeDeducted: number
@@ -903,8 +1010,12 @@ export interface CustomerAccountItem {
   city: string
   state: string
   orderCount: number
+  saleOrderCount?: number
+  saleQty?: number
   deliveredCount: number
   rtoCount: number
+  cancelledCount?: number
+  customerReturnCount?: number
   lifetimeGross: number
   lastOrderDate: string
   healthScore: 'GREEN' | 'YELLOW' | 'RED'
@@ -936,6 +1047,12 @@ export interface AccountStrategistData {
   repeatRevenueShare: number
   rfmSummary: RfmSummary
   topAccounts: CustomerAccountItem[]
+  pagination?: {
+    page: number
+    limit: number
+    totalFiltered: number
+    totalPages: number
+  }
 }
 
 export interface DistributionScheduleItem {
@@ -968,6 +1085,7 @@ export interface DistributionHistoryItem {
   status: string
   resendId: string | null
   errorMessage: string | null
+  htmlPreview?: string | null
   metadata: any
   createdAt: string
   sentAt: string | null

@@ -365,7 +365,7 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
 
   if (advance && next === 'QC_PENDING') {
     try {
-      await notificationEngine.notifyReturnReceived(record.order);
+      await notificationEngine.notifyReturnReceived(record.order, waybill);
     } catch (err: any) {
       logger.warn('Return-received notification failed', { waybill, error: err.message });
     }

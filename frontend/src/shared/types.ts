@@ -1623,6 +1623,8 @@ export interface SupportGmailStatus {
   enabled: boolean
   oauthConfigured: boolean
   connectedEmail: string | null
+  canSend?: boolean
+  scopes?: string[]
   source: 'db' | 'env' | 'none'
   lastWatermarkEpoch: number | null
   lastSyncSummary?: SupportGmailSyncSummary | null

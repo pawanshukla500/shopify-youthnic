@@ -1939,7 +1939,7 @@ class ReturnService {
     });
 
     // Notify customer that return is received
-    await notificationEngine.notifyReturnReceived(returnRecord.order);
+    await notificationEngine.notifyReturnReceived(returnRecord.order, waybillNumber);
 
     // Mark return received and close return on Shopify
     if (returnRecord.order?.shopifyOrderId) {

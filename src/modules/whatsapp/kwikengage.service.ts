@@ -20,7 +20,9 @@ export type KwikEngageTriggerType =
   | 'RTO_INITIATED'
   | 'RETURN_INITIATED'
   | 'RETURN_RECEIVED'
+  | 'COD_REFUND_DETAILS_REQUEST'
   | 'REFUND_PROCESSED'
+  | 'REFUND_RRN_UPDATE'
   | 'SUPPORT_REPLY'
   | 'CUSTOM';
 
@@ -456,6 +458,7 @@ export class KwikEngageService {
     options?: {
       language?: string;
       components?: any[];
+      metaData?: Record<string, any>;
       fallbackText?: string;
       skipSessionFallback?: boolean;
     } | string
@@ -474,6 +477,7 @@ export class KwikEngageService {
     const skipSessionFallback = typeof options === 'object' ? Boolean(options?.skipSessionFallback) : false;
     const language = typeof options === 'object' && options?.language ? options.language : 'en';
     const components = typeof options === 'object' ? options?.components : undefined;
+    const metaData = typeof options === 'object' ? options?.metaData : undefined;
 
     if (!config.kwikengage.apiKey) {
       return {
@@ -500,7 +504,7 @@ export class KwikEngageService {
         templateObj.parameters = parameters;
       }
 
-      const payload = {
+      const payload: Record<string, any> = {
         to: recipient,
         channel: 'whatsapp',
         type: 'template',
@@ -509,6 +513,9 @@ export class KwikEngageService {
           template: templateObj,
         },
       };
+      if (metaData && Object.keys(metaData).length > 0) {
+        payload.meta_data = metaData;
+      }
 
       const response = await this.client.post('', payload, {
         headers: this.getHeaders(),
@@ -583,6 +590,11 @@ export class KwikEngageService {
       ndrReason?: string;
       itemsSummary?: string;
       customText?: string;
+      portalLink?: string;
+      refundAmount?: number;
+      refundSource?: string;
+      refundRrn?: string | null;
+      refundArn?: string | null;
     }
   ): string {
     const customer = order.customerName || 'Valued Customer';
@@ -715,13 +727,33 @@ export class KwikEngageService {
           `Our Quality Check (QC) team is inspecting the items. Once QC is approved, your refund will be processed promptly.`
         );
 
+      case 'COD_REFUND_DETAILS_REQUEST':
+        return (
+          `💳 *Youthnic · COD Refund Details Required*\n\n` +
+          `Hi *${customer}*,\n` +
+          `Your return for Cash on Delivery (COD) order *${orderNo}* (₹${amount}) is being processed.\n\n` +
+          `Please submit your UPI ID or bank account once using this secure link so we can issue your refund after Quality Check:\n` +
+          `${extra?.portalLink || 'https://youthnic.com'}\n\n` +
+          `You can bookmark the same link anytime to track your refund and bank RRN. For your safety, do not send bank details in chat.`
+        );
+
       case 'REFUND_PROCESSED':
+      case 'REFUND_RRN_UPDATE': {
+        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount) : amount;
+        const sourceText = extra?.refundSource || 'your original payment method via GoKwik / Easebuzz';
+        const refLine = extra?.refundRrn
+          ? `\n🔖 *Bank RRN:* \`${extra.refundRrn}\``
+          : extra?.refundArn
+            ? `\n🔖 *Refund ARN:* \`${extra.refundArn}\``
+            : '';
+        const linkLine = extra?.portalLink ? `\n\n🔗 *View Refund Status:* ${extra.portalLink}` : '';
         return (
           `💸 *Refund Processed Successfully*\n\n` +
           `Hi *${customer}*,\n` +
-          `A refund of *₹${amount}* for order *${orderNo}* has been processed to your original payment method via GoKwik / Easebuzz.\n\n` +
-          `The amount will reflect in your account within 2 to 4 business days.`
+          `A refund of *₹${refAmount}* for order *${orderNo}* has been processed to ${sourceText}.${refLine}\n\n` +
+          `The amount will reflect in your account within 2 to 4 business days.${linkLine}`
         );
+      }
 
       case 'SUPPORT_REPLY':
         return (
@@ -762,6 +794,11 @@ export class KwikEngageService {
       ndrReason?: string;
       itemsSummary?: string;
       customText?: string;
+      portalLink?: string;
+      refundAmount?: number;
+      refundSource?: string;
+      refundRrn?: string | null;
+      refundArn?: string | null;
     }
   ): string[] {
     const customer = order.customerName || 'Valued Customer';
@@ -793,13 +830,20 @@ export class KwikEngageService {
         return [customer, orderNo];
 
       case 'TRANSIT_DELAY':
-        return [
-          customer,
-          orderNo,
-          extra?.delayReason || 'Logistics routing transit check',
-          extra?.newEstimatedDelivery || 'Within 2 business days',
-          waybill,
-        ];
+        return config.kwikengage.templates.transitDelay === 'apologies'
+          ? [customer, orderNo]
+          : [
+              customer,
+              orderNo,
+              extra?.delayReason || 'Logistics routing transit check',
+              extra?.newEstimatedDelivery || 'Within 2 business days',
+              waybill,
+            ];
+
+      case 'DISPATCH_DELAY':
+        return config.kwikengage.templates.dispatchDelay === 'apologies'
+          ? [customer, orderNo]
+          : [customer, orderNo, amount, waybill];
 
       case 'NDR_ALERT':
       case 'RTO_INITIATED':
@@ -810,17 +854,100 @@ export class KwikEngageService {
           waybill,
         ];
 
-      case 'REFUND_PROCESSED':
+      case 'RETURN_RECEIVED':
+        return [customer, orderNo, waybill];
+
+      case 'COD_REFUND_DETAILS_REQUEST':
         return [
           customer,
           orderNo,
-          amount,
-          'Original Payment Method (GoKwik / Easebuzz)',
+          extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount,
         ];
+
+      case 'REFUND_RRN_UPDATE': {
+        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount;
+        const refRef = extra?.refundRrn || extra?.refundArn || 'Pending bank confirmation';
+        return [
+          customer,
+          refAmount,
+          orderNo,
+          extra?.refundSource || 'Original Payment Method',
+          refRef,
+        ];
+      }
+
+      case 'REFUND_PROCESSED': {
+        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount;
+        const refRef = extra?.refundRrn
+          ? `RRN: ${extra.refundRrn}`
+          : extra?.refundArn
+            ? `ARN: ${extra.refundArn}`
+            : '';
+        const sourceText = extra?.refundSource || 'Original Payment Method (GoKwik / Easebuzz)';
+        return [
+          customer,
+          orderNo,
+          refAmount,
+          refRef ? `${sourceText} (${refRef})` : sourceText,
+        ];
+      }
 
       default:
         return [customer, orderNo, amount, waybill];
     }
+  }
+
+  /** Extract signed /r/<token> suffix for KwikEngage dynamic URL CTA buttons. */
+  extractPortalToken(link?: string | null): string | null {
+    const m = String(link || '').match(/\/r\/([^/?#\s]+)/);
+    return m ? m[1] : null;
+  }
+
+  /** Build Meta/KwikEngage `components` payload for templates with dynamic URL CTA buttons. */
+  buildTriggerTemplateComponents(
+    trigger: KwikEngageTriggerType,
+    order: {
+      customerName: string;
+      shopifyOrderName: string;
+      totalAmount: number;
+      paymentMethod?: string | null;
+      customerAddress?: string;
+      customerCity?: string;
+      customerState?: string;
+      customerPincode?: string;
+    },
+    extra?: {
+      waybillNumber?: string;
+      courierName?: string;
+      portalLink?: string;
+      refundAmount?: number;
+      refundSource?: string;
+      refundRrn?: string | null;
+      refundArn?: string | null;
+    }
+  ): any[] | undefined {
+    if (trigger !== 'COD_REFUND_DETAILS_REQUEST' && trigger !== 'REFUND_RRN_UPDATE') {
+      return undefined;
+    }
+    const token = this.extractPortalToken(extra?.portalLink);
+    if (!token) return undefined;
+    const bodyParams = this.buildTriggerTemplateParams(trigger, order, extra).map((text) => ({
+      type: 'text',
+      text,
+    }));
+    return [
+      {
+        type: 'button',
+        sub_type: 'url',
+        index: 0,
+        link_tracking: true,
+        parameters: [{ type: 'text', text: token }],
+      },
+      {
+        type: 'body',
+        parameters: bodyParams,
+      },
+    ];
   }
 
   /**
@@ -851,6 +978,11 @@ export class KwikEngageService {
       itemsSummary?: string;
       customText?: string;
       operatorName?: string;
+      portalLink?: string;
+      refundAmount?: number;
+      refundSource?: string;
+      refundRrn?: string | null;
+      refundArn?: string | null;
     }
   ): Promise<KwikEngageSendResult> {
     const message = this.buildTriggerMessage(trigger, order, extra);
@@ -869,7 +1001,9 @@ export class KwikEngageService {
       RTO_INITIATED: 'NDR_ALERT',
       RETURN_INITIATED: 'RETURN_INITIATED',
       RETURN_RECEIVED: 'RETURN_RECEIVED',
+      COD_REFUND_DETAILS_REQUEST: 'CUSTOM',
       REFUND_PROCESSED: 'REFUND_PROCESSED',
+      REFUND_RRN_UPDATE: 'REFUND_PROCESSED',
       SUPPORT_REPLY: 'CUSTOM',
       CUSTOM: 'CUSTOM',
     };
@@ -907,7 +1041,9 @@ export class KwikEngageService {
       RTO_INITIATED: config.kwikengage.templates.rtoInitiated,
       RETURN_INITIATED: config.kwikengage.templates.returnInitiated,
       RETURN_RECEIVED: config.kwikengage.templates.returnReceived,
+      COD_REFUND_DETAILS_REQUEST: config.kwikengage.templates.codRefundForm,
       REFUND_PROCESSED: config.kwikengage.templates.refundProcessed,
+      REFUND_RRN_UPDATE: config.kwikengage.templates.refundRrnUpdate,
       SUPPORT_REPLY: config.kwikengage.templates.supportReply,
     };
 
@@ -916,12 +1052,31 @@ export class KwikEngageService {
 
     if (configuredTemplate) {
       const templateParams = this.buildTriggerTemplateParams(trigger, order, extra);
+      const templateComponents = this.buildTriggerTemplateComponents(trigger, order, extra);
+      const templateMetaData =
+        templateComponents && extra?.portalLink
+          ? { destination_urls: [extra.portalLink] }
+          : undefined;
       result = await this.sendTemplateMessage(
         order.customerPhone,
         configuredTemplate,
         templateParams,
-        { fallbackText: message, skipSessionFallback: true }
+        {
+          fallbackText: message,
+          skipSessionFallback: true,
+          ...(templateComponents ? { components: templateComponents } : {}),
+          ...(templateMetaData ? { metaData: templateMetaData } : {}),
+        }
       );
+      // Fallback from new RRN CTA template to already-approved youthnic_refund_processed while Meta review is pending.
+      if (!result.success && trigger === 'REFUND_RRN_UPDATE' && config.kwikengage.templates.refundProcessed) {
+        result = await this.sendTemplateMessage(
+          order.customerPhone,
+          config.kwikengage.templates.refundProcessed,
+          this.buildTriggerTemplateParams('REFUND_PROCESSED', order, extra),
+          { fallbackText: message, skipSessionFallback: true }
+        );
+      }
       if (!result.success) {
         const templateError = result.error;
         logger.info(`Template '${configuredTemplate}' failed for ${recipient}; attempting session text fallback`, {

@@ -228,6 +228,61 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
 
       const refundParams = kwikengageService.buildTriggerTemplateParams('REFUND_PROCESSED', order);
       expect(refundParams).toEqual(['Pawan Shukla', '#26YOU5752', '1499', 'Original Payment Method (GoKwik / Easebuzz)']);
+
+      const realRefundParams = kwikengageService.buildTriggerTemplateParams('REFUND_PROCESSED', order, {
+        refundAmount: 814,
+        refundSource: 'UPI',
+        refundRrn: '612345678901',
+      });
+      expect(realRefundParams).toEqual(['Pawan Shukla', '#26YOU5752', '814', 'UPI (RRN: 612345678901)']);
+
+      const codRefundParams = kwikengageService.buildTriggerTemplateParams('COD_REFUND_DETAILS_REQUEST', order, {
+        refundAmount: 814,
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      });
+      expect(codRefundParams).toEqual(['Pawan Shukla', '#26YOU5752', '814']);
+      const codComponents = kwikengageService.buildTriggerTemplateComponents('COD_REFUND_DETAILS_REQUEST', order, {
+        refundAmount: 814,
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      });
+      expect(codComponents).toEqual([
+        { type: 'button', sub_type: 'url', index: 0, link_tracking: true, parameters: [{ type: 'text', text: 'o.9.xyz' }] },
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: 'Pawan Shukla' },
+            { type: 'text', text: '#26YOU5752' },
+            { type: 'text', text: '814' },
+          ],
+        },
+      ]);
+      const rrnComponents = kwikengageService.buildTriggerTemplateComponents('REFUND_RRN_UPDATE', order, {
+        refundAmount: 814,
+        refundSource: 'UPI (name@okaxis)',
+        refundRrn: '612345678901',
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      });
+      expect(rrnComponents?.[0]).toEqual({ type: 'button', sub_type: 'url', index: 0, link_tracking: true, parameters: [{ type: 'text', text: 'o.9.xyz' }] });
+      expect(rrnComponents?.[1].parameters.map((p: any) => p.text)).toEqual([
+        'Pawan Shukla',
+        '814',
+        '#26YOU5752',
+        'UPI (name@okaxis)',
+        '612345678901',
+      ]);
+      expect(kwikengageService.buildTriggerMessage('COD_REFUND_DETAILS_REQUEST', order, {
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      })).toContain('Cash on Delivery (COD)');
+      const rrnMsg = kwikengageService.buildTriggerMessage('REFUND_RRN_UPDATE', order, {
+        refundAmount: 814,
+        refundSource: 'UPI (name@okaxis)',
+        refundRrn: '612345678901',
+        portalLink: 'https://shopify.youthnic.shop/r/o.9.xyz',
+      });
+      expect(rrnMsg).toContain('₹814');
+      expect(rrnMsg).toContain('612345678901');
+      expect(rrnMsg).toContain('UPI (name@okaxis)');
+      expect(rrnMsg).not.toContain('GoKwik / Easebuzz');
     });
 
     it('extracts message_id_attr from live KwikEngage v2 template responses', async () => {

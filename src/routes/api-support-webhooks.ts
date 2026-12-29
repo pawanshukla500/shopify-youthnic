@@ -21,7 +21,10 @@ import {
   setSupportCutoverIso,
 } from '../modules/support/support-ticket-master';
 import { mapCategoryToTicketType } from '../modules/ai/support-agent-pipeline';
-import supportGmailSyncService, { ingestSupportEmail } from '../modules/support/support-gmail-sync.service';
+import supportGmailSyncService, {
+  SupportGmailSendError,
+  ingestSupportEmail,
+} from '../modules/support/support-gmail-sync.service';
 import {
   buildOrderGroundedReply,
   classifyNeedsHuman,
@@ -29,6 +32,7 @@ import {
   extractLearningKeywords,
   findCodReturnNeedingDetails,
   getAutomationConfig,
+  isRefundQueryText,
   splitEmailQuotes,
   summarizeRelatedOrders,
   updateAutomationConfig,
@@ -460,7 +464,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
   }
 };
 
-// POST /api/support/emails/:id/reply — Send response from Youthnic <contact@youthnic.com>
+// POST /api/support/emails/:id/reply — Send response directly inside the connected Gmail thread (never Resend)
 const handle_post_support_emails_id_reply = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id, 10);
@@ -481,50 +485,39 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       return;
     }
 
-    // All customer replies send from unified Youthnic <contact@youthnic.com>.
-    const effectiveSender = 'Youthnic <contact@youthnic.com>';
-    const effectiveReplyTo = 'contact@youthnic.com';
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const subject = customSubject || (/^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`);
+    const rfcMessageId = String(prevAi.rfcMessageId || '').trim() || undefined;
+    const gmailThreadId = String(prevAi.gmailThreadId || '').trim() || undefined;
 
-    // 1. Dispatch email via Resend with Gmail thread headers when replying to synced mail.
-    const subject = customSubject || `Re: ${ticket.subject}`;
-    const rfcMessageId = String((ticket.aiAnalysis as any)?.rfcMessageId || '').trim() || undefined;
-    const resendResult = await resendService.sendEmail({
+    // 1. Dispatch reply directly inside the customer's Gmail thread (never Resend).
+    const gmailResult = await supportGmailSyncService.sendThreadEmail({
       to: ticket.fromEmail,
-      templateType: 'SUPPORT_REPLY',
-      fromEmail: effectiveSender,
-      replyTo: effectiveReplyTo,
-      orderId: ticket.orderId,
       subject,
+      text: String(replyText),
+      threadId: gmailThreadId,
       inReplyTo: rfcMessageId,
       references: rfcMessageId,
-      data: {
-        orderName: ticket.shopifyOrderName || ticket.order?.shopifyOrderName || 'Youthnic Order',
-        customerName: ticket.fromName || ticket.order?.customerName || 'Valued Customer',
-        customMessage: replyText,
-        waybillNumber: ticket.order?.shipment?.waybillNumber || undefined,
-        courier: ticket.order?.shipment?.courier || undefined,
-        ticketId: ticket.id,
-        ticketCategory: ticket.category,
-        ticketUrgency: ticket.urgency,
-      },
+      fromName: 'Youthnic',
     });
+    const effectiveSender = `Youthnic <${gmailResult.fromEmail}>`;
 
     // 2. Append outbound message into master ticket thread & update PostgreSQL
-    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
     const prevMessages = buildThreadMessages(ticket);
     const nowIso = new Date().toISOString();
     const operatorEdited = Boolean(ticket.suggestedReply && ticket.suggestedReply.trim() !== String(replyText).trim());
     const nextMessages = [
       ...prevMessages,
       {
-        id: `out-${ticket.id}-${Date.now()}`,
+        id: gmailResult.gmailMessageId || `out-${ticket.id}-${Date.now()}`,
         direction: 'OUTBOUND' as const,
         authorName: (req as AuthenticatedRequest).user?.name || 'Youthnic Operator',
-        authorEmail: 'contact@youthnic.com',
+        authorEmail: gmailResult.fromEmail,
         subject,
-        body: replyText,
+        body: String(replyText),
         createdAt: nowIso,
-        via: 'RESEND' as const,
+        gmailMessageId: gmailResult.gmailMessageId || undefined,
+        via: 'GMAIL' as const,
       },
     ];
 
@@ -532,11 +525,12 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
       where: { id },
       data: {
         status: resolved ? 'RESOLVED' : 'REPLIED',
-        replyText,
+        replyText: String(replyText),
         repliedAt: new Date(nowIso),
         resolvedBy: (req as AuthenticatedRequest).user?.name || 'Operator',
         aiAnalysis: {
           ...prevAi,
+          ...(gmailResult.gmailThreadId ? { gmailThreadId: gmailResult.gmailThreadId } : {}),
           threadMessages: nextMessages as any,
           comments: getTicketComments(ticket) as any,
         },
@@ -639,11 +633,15 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
     res.json({
       success: true,
       ticket: updatedTicket,
-      resendResult,
+      gmailResult,
       learnedPattern: learnedPatternResult,
-      message: `Reply sent from ${effectiveSender} and synced to Firebase Realtime Database.`,
+      message: `Reply sent in Gmail thread from ${effectiveSender} and synced to Firebase Realtime Database.`,
     });
   } catch (error: any) {
+    if (error instanceof SupportGmailSendError) {
+      res.status(error.status).json({ success: false, code: error.code, error: error.message });
+      return;
+    }
     logger.error('Failed to send support reply', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1235,13 +1233,107 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
       res.status(400).json({ success: false, error: 'No eligible COD return found for this ticket.' });
       return;
     }
-    const result = await sendCodRefundDetailsLink(codRet.id);
+    const closeTicket = req.body?.closeTicket !== false;
+    let gmailResult: Awaited<ReturnType<typeof supportGmailSyncService.sendThreadEmail>> | null = null;
+    const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
+    const replySubject = /^re:/i.test(ticket.subject) ? ticket.subject : `Re: ${ticket.subject}`;
+    const rfcMessageId = String(prevAi.rfcMessageId || '').trim() || undefined;
+    const existingThreadId = String(prevAi.gmailThreadId || '').trim() || undefined;
+    const nextStatus = closeTicket ? 'RESOLVED' : 'REPLIED';
+
+    const result = await sendCodRefundDetailsLink(codRet.id, {
+      sendEmail: async ({ text }) => {
+        gmailResult = await supportGmailSyncService.sendThreadEmail({
+          to: ticket.fromEmail,
+          subject: replySubject,
+          text,
+          threadId: existingThreadId,
+          inReplyTo: rfcMessageId,
+          references: rfcMessageId,
+          fromName: 'Youthnic',
+        });
+        const nowIso = new Date().toISOString();
+        const nextMessages = [
+          ...buildThreadMessages(ticket),
+          {
+            id: gmailResult.gmailMessageId || `cod-${ticket.id}-${Date.now()}`,
+            direction: 'OUTBOUND' as const,
+            authorName: (req as AuthenticatedRequest).user?.name || 'Youthnic Operator',
+            authorEmail: gmailResult.fromEmail,
+            subject: replySubject,
+            body: text,
+            createdAt: nowIso,
+            gmailMessageId: gmailResult.gmailMessageId || undefined,
+            via: 'GMAIL' as const,
+          },
+        ];
+        await prisma.inboundEmail.update({
+          where: { id },
+          data: {
+            status: nextStatus,
+            category: 'REFUND_STATUS',
+            replyText: text,
+            repliedAt: new Date(nowIso),
+            resolvedBy: (req as AuthenticatedRequest).user?.name || 'Operator',
+            aiAnalysis: {
+              ...prevAi,
+              ticketType: 'Refund',
+              ...(gmailResult.gmailThreadId ? { gmailThreadId: gmailResult.gmailThreadId } : {}),
+              threadMessages: nextMessages as any,
+              comments: getTicketComments(ticket) as any,
+            },
+          },
+        });
+        if (closeTicket && ticket.orderId) {
+          await prisma.order
+            .update({
+              where: { id: ticket.orderId },
+              data: { hasUrgentSupport: false, supportFlag: null },
+            })
+            .catch(() => {});
+        }
+        await firebaseService
+          .syncCustomerHistory(ticket.fromEmail, {
+            type: 'OUTBOUND_EMAIL',
+            channel: 'EMAIL',
+            title: replySubject,
+            description: text.substring(0, 200),
+            timestamp: nowIso,
+            sender: `Youthnic <${gmailResult.fromEmail}>`,
+            recipient: ticket.fromEmail,
+            orderId: ticket.orderId || undefined,
+            shopifyOrderName: ticket.shopifyOrderName || undefined,
+            status: nextStatus,
+          })
+          .catch(() => {});
+        await firebaseLearningStore
+          .saveTicketMemory30d({
+            ticketId: ticket.id,
+            customerKey: sanitizeFirebaseKey(ticket.fromEmail),
+            customerIdentifier: ticket.fromEmail,
+            shopifyOrderName: ticket.shopifyOrderName || null,
+            issueSummary: prevAi.issueSummary || ticket.flagReason || ticket.subject,
+            category: 'REFUND_STATUS',
+            ticketType: 'Refund',
+            urgency: ticket.urgency,
+            sentiment: ticket.sentiment,
+            modelUsed: prevAi.agentTrace?.modelUsed || 'operator',
+            resolutionOutcome: nextStatus,
+            learnedLessons: ['COD refund form sent via Gmail thread and WhatsApp; closed from Support Desk'],
+          })
+          .catch(() => {});
+      },
+    });
     if (!result.sent && !result.alreadyShared) {
       res.status(result.reason?.includes('not configured') ? 503 : 400).json({ success: false, error: result.reason || 'Could not send COD refund form link.', ...result });
       return;
     }
-    res.json({ success: true, returnId: codRet.id, ...result });
+    res.json({ success: true, returnId: codRet.id, closed: Boolean(result.sent && closeTicket), gmailResult, ...result });
   } catch (error: any) {
+    if (error instanceof SupportGmailSendError) {
+      res.status(error.status).json({ success: false, code: error.code, error: error.message });
+      return;
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 };
@@ -1299,7 +1391,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
         nextUrgency = 'URGENT';
         exchangeCritical++;
       } else if (
-        /\b(refund|paise|wapas|nhi\s*aaya|nahi\s*aaya|upi|bank\s+details|rrn|amount\s+not\s+received)\b/i.test(customerLower) ||
+        isRefundQueryText(customerLower) ||
         (priorAskedRefundOrPayout && claimedSentReply)
       ) {
         nextCategory = 'REFUND_STATUS';
@@ -1322,15 +1414,26 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
       });
 
       const { exchangeAlert: _staleExchangeAlert, ...restPrevAi } = (t.aiAnalysis as Record<string, any>) || {};
+      const nextSummary = exchangeAlert?.isCritical
+        ? exchangeAlert.reason
+        : codPendingReturn && nextCategory === 'REFUND_STATUS'
+          ? `COD refund payout pending for ${t.order?.shopifyOrderName || t.shopifyOrderName || 'order'} — send UPI/bank form link so refund issues after QC.`
+          : restPrevAi.issueSummary;
       await prisma.inboundEmail.update({
         where: { id: t.id },
         data: {
           category: nextCategory,
           urgency: nextUrgency,
-          flagReason: exchangeAlert?.isCritical ? exchangeAlert.reason : t.flagReason,
+          flagReason: exchangeAlert?.isCritical
+            ? exchangeAlert.reason
+            : codPendingReturn && nextCategory === 'REFUND_STATUS'
+              ? `COD refund payout pending — share secure UPI/bank form`
+              : t.flagReason,
           suggestedReply: draft,
           aiAnalysis: {
             ...restPrevAi,
+            issueSummary: nextSummary,
+            ticketType: mapCategoryToTicketType(nextCategory),
             relatedOrders: summarizeRelatedOrders(relatedOrders) as any,
             ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
             codRefundNeeded: Boolean(codPendingReturn),

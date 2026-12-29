@@ -1,8 +1,8 @@
 # KwikEngage WhatsApp Integration Documentation & Runbook
 
-**Branch:** `kwikengage`  
+**Branch:** `main` (deployed via PR #145 & PR #147)  
 **Repository:** `shopify-youthnic`  
-**Last Verified:** October 18, 2026  
+**Last Verified:** December 29, 2026  
 
 ---
 
@@ -365,17 +365,10 @@ Hi {{1}}, we have initiated the exchange for your Youthnic order {{2}}. Item SKU
 
 ---
 
-## 7. Git Branch & Merge Guidance
+## 7. Production Status & Operational Notes (Verified 2026-12-29)
 
-- All modifications have been isolated on branch: **`kwikengage`**.
-- Branch **`main`** is untouched and completely clean.
-- Unit and integration tests: **19/19 passing** (`tests/kwikengage-and-gokwik.spec.ts`).
-- TypeScript check: **0 errors** (`npx tsc --noEmit`).
-
-### Recommended Action:
-You can safely merge `kwikengage` into `main` whenever ready:
-```bash
-git checkout main
-git merge kwikengage
-git push origin main
-```
+- **Branch & deploy:** Merged to `main` via **PR #145 (`f38c137`)** and **PR #147 (`eb429cf`, deploy `52487366607` ✓)**.
+- **Approved `UTILITY` / `GREEN` templates:** **13/13 live** (all verified `HTTP 201` on `+919426279142`, including 1-CTA `youthnic_cod_refund_form`, `youthnic_refund_rrn_update`, `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, and 2-CTA `youthnic_exchange_created`).
+- **Click Tracker (`https://tlpn.io/{{1}}`) contract:** Always pass `link_tracking: true` on each URL button component plus `meta_data.destination_urls` in button-index order (`[returnTrackUrl]` or `[returnTrackUrl, exchangeTrackUrl]`).
+- **Unit tests:** **37/37 passing** in `tests/kwikengage-and-gokwik.spec.ts` (`tsc --noEmit` clean).
+- **Operator reminders:** Top up the KwikEngage wallet (last seen: `₹ 425.85 | Low Balance`) and rotate `KWIKENGAGE_API_KEY` (present in earlier git history prior to PR #145 redaction).

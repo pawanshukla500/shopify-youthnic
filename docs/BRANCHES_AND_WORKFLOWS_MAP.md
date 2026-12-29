@@ -92,7 +92,7 @@ The system is organized into five major integrated domains:
   - `src/modules/velocity/velocity.service.ts`: Multi-carrier aggregator integrating Bluedart, Ekart, Amazon Shipping, and Shadowfax.
   - Automated COD remittance polling, bank UTR mapping, and carrier fee ledger sync.
   - `4x6 Thermal GST Tax Invoice`: Formatted for thermal label printers (4x6 inch) with registered GSTIN `24AERPB8666E1ZB`.
-  - Standardized customer tracking URLs (`https://youthnic.com/track?awb=...`).
+  - Standardized customer tracking URLs via `getTrackingUrl()` (`https://www.velocityshipping.in/track/<AWB>` for Velocity, `https://www.delhivery.com/track/package/<AWB>` for Delhivery; public email redirect at `/api/communications/track/:id`).
 
 #### `feat/delhivery-delay-watchlist` & `delhivery`
 - **Status:** Secondary courier / Watchlist monitoring
@@ -141,3 +141,23 @@ The system is organized into five major integrated domains:
    - Keep Delhivery direct shipments separate from Velocity aggregator shipments (which may use underlying Bluedart/Ekart/Delhivery legs).
 6. **Graphify Rule:**
    - Always keep the knowledge graph updated after modifying code using `graphify update .`.
+
+---
+
+## 4. Recent Merged PRs (PR #131 – PR #147, Updated 2026-12-29)
+
+| PR | Commit | Area / Summary |
+| :--- | :--- | :--- |
+| `#131` | `d2e74d3` | VMS Packing Video tab & pickup-gated Shopify `<OrderID>-EX-FWD` exchanges |
+| `#132` | `522006c` | Durable Firebase label storage, Velocity/OMSguru refetch & 4x6 fallback barcodes |
+| `#133` | `db5e2a6` | Auto-move paid Prepaid, `#CONFIRMED`, and `COD_CONFIRMED` orders from New → Dispatch (`*/5` sync) |
+| `#134` | `5db63d5` | Figma-driven Dashboard redesign & brand logo parity |
+| `#135` | `dde0934` | Compact Figma-driven Orders & Order Detail (all 6 tabs) redesign |
+| — | `fadd386`–`0455d30` | Public `/api/communications/track/:id` redirect, rebuilt templates & unified `Youthnic <contact@youthnic.com>` sender |
+| `#136`–`#140` | `cef8d22`–`6780515` | Support Gmail sync, Connect Gmail OAuth, Shopify-only filter, HTML escaping & multi-order `EX-FWD` escalation |
+| `#141` | `8c6e676` | Permanent order-wise COD portal link (`/r/o.<orderId>.<hmac>`), RRN receipt & quote stripping |
+| `#142` | `5b53d92` | Saleor-style UI/UX, Inter font, Overview charts, `POST /graphql`, `/extensions/:slug`, Brandfetch logos & `/remittance` |
+| `#143`–`#144` | `20cf835`–`597acfb` | Return Portal fix, compact `44px` Frappe Helpdesk 2-panel shell, Gmail chat box, Muse 3-agent pipeline & 30d Firebase memory |
+| `#145` | `f38c137` | Two-way Gmail-thread replies (`gmail.send`), `Send COD form & close`, and 10/10 live `UTILITY` WhatsApp templates |
+| `#146` | `e9d0e56` | Exchange & duplicate-draft exclusion from expected payments/revenue, **`Finance & reporting`** nav + `₹` icons across INR screens, Easebuzz split CSV healing |
+| `#147` | `eb429cf` | 3 new approved `UTILITY` WhatsApp templates (`youthnic_return_created_prepaid`, `youthnic_return_created_cod`, 2-CTA `youthnic_exchange_created`), verified live `HTTP 201` on `+919426279142` |

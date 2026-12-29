@@ -95,8 +95,8 @@ if (!claimed.count) throw new Error('A refund for this order is already in progr
 ```
 Return refunds claim the return atomically (`refundStatus` NONE/FAILED → PENDING). Shopify refunds carry an idempotency key (`oms-return-<id>`, `oms-order-<id>`) written into the refund note, so a retry after a lost response adopts the earlier refund.
 
-### 3.3 Customer Payout Details
-COD customers share a UPI ID or bank account on the return portal (`/r/:token`, see `docs/HANDOFF.md` item 16). Details are AES-256-GCM encrypted (`CustomerRefundDetails`, `REFUND_DETAILS_KEY`), shown masked, revealed to staff only through the audited Reveal button in the manual refund modal, and the encrypted copy is deleted once the payout is recorded.
+### 3.3 Customer Payout Details (Updated 2026-12-29)
+COD customers share a UPI ID or bank account once on the permanent order-wise return portal **`/r/o.<orderId>.<hmac>`** (`signOrderPortalToken` in `src/modules/returns/portal-link.ts`; legacy expiring return tokens remain accepted; see `docs/HANDOFF.md` item 16 and PR #141/#143/#145). Details are AES-256-GCM encrypted (`CustomerRefundDetails`, `REFUND_DETAILS_KEY`), shown masked, revealed to staff only through the audited Reveal button in `ManualRefundModal`, and deleted once the payout is recorded. Once paid, the same permanent link displays the bank RRN/ARN receipt. From Support Desk, operators can insert `+ COD link` / `+ Tracking link` or click **`Send COD form & close`** directly in the Gmail thread (`gmail.send`).
 
 ### 3.4 Proof of Payment Validation
 A manual refund payload must supply at least one proof of remittance:
@@ -108,6 +108,15 @@ if (!hasUtr && !hasEvidence) {
   throw new Error('Payment proof is required. Please provide either a Payment Reference Number (Bank UTR / Txn ID) or upload a payout screenshot.');
 }
 ```
+
+### 3.5 Approved WhatsApp Templates (KwikEngage `UTILITY` / `GREEN`)
+- Return created (Prepaid): `youthnic_return_created_prepaid` (Meta `4179473279012617`, `Track Return` CTA)
+- Return created (COD): `youthnic_return_created_cod` (Meta `1718387083333191`, `Track Return` CTA, mentions post-pickup refund form)
+- Exchange created: `youthnic_exchange_created` (Meta `2008153870143877`, 2 CTAs: `Track Return` + `Track Exchange`)
+- Return received at hub: `youthnic_return_received` (Meta `1151878771186612`)
+- COD refund form: `youthnic_cod_refund_form` (Meta `1198887202836312`, `Add Refund Details` CTA)
+- Refund processed / RRN update: `youthnic_refund_processed` and `youthnic_refund_rrn_update` (Meta `2078178042869542`, `View Refund Status` CTA)
+- Full payload docs: `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.
 
 ---
 

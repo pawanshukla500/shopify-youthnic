@@ -63,3 +63,23 @@ Rules:
 Docs that say something the code no longer does are bugs. Fix them in the same pull request.
 
 **When the graph can't answer.** Graphify comes first, but it is not a gate. If the CLI isn't available yet, or a query doesn't locate the answer (for example a file added since the last graph build), use a targeted search and read the source directly.
+
+## Current Architecture Quick-Map (Verified 2026-12-29)
+
+- **Stack:** Backend `Node.js 20 + Express + TypeScript + Prisma 5.22 + PostgreSQL 17` (`src/`, port 3000, side-effect `import './app';` in `src/index.ts`). Frontend `React 18.3.1 + Vite 6 + TypeScript + Tailwind CSS v4 + React Query 5 + React Router 7` (`frontend/`, port 5173, prod build in `frontend/dist`).
+- **Key mounts (`src/app.ts`):** Public `/api/portal` (MUST stay above `/api` auth mount), `/webhooks/*` (Shopify HMAC, Delhivery, Velocity), authenticated `/api/extensions`, `/api/accounts`, `/api`, and `POST /graphql`.
+- **Frontend routes (`frontend/src/App.tsx`):** `/` (Home), `/orders`, `/orders/:id`, `/returns`, `/tracking`, `/products`, `/support` (compact `44px` Frappe Helpdesk 2-panel shell), `/communications`, `/remittance` (`/accounts` redirects here), `/analytics` (also `/reports`, nested under **`Finance & reporting`** with `₹` rupee icon), `/tools`, `/workflows`, `/extensions/:slug` (`meta-ads`, `google-ads`, `search-console`), `/settings`, and public `/r/:token` (`ReturnPortal`).
+- **Critical business invariants:**
+  - **Exchange replacements (`-EX-FWD`, `paymentMethod === 'EXCHANGE'`, `EX-FWD-*`, `EXCHANGE_FORWARD` tag):** ₹0, `NOT_A_SALE`. Keep them in operational queues (Dispatch/Transit/NDR/Delivered), but ALWAYS exclude them (`isExchangeReplacement`) from expected payments, `deliveredUnremitted`, `unsettledPrepaidOrders`, revenue, AOV, and COD/prepaid splits. Never refund an exchange.
+  - **Duplicate draft orders (`paymentVerificationSource: 'duplicate_draft_of:#...'`):** Clear copied gateway/payment IDs (`gokwikPaymentId`, `paymentProviderPaymentId`, `gatewayTransactionId`, `paymentAuthorizationKey`, `paymentReference`) so bank settlements remain solely on the parent order.
+  - **GSTIN & accounting:** Always `24AERPB8666E1ZB` (never placeholders). Monthly pack runs on the 12th (`09:00 IST`). `AdditionalShipment` must remain in `prisma/schema.prisma` (production DB has rows).
+  - **Single-refund invariant:** All 5 refund entry points use `refund-guard.ts` DB row lock (`Order.refundLockedAt`) and idempotency keys (`oms-order-<id>`, `oms-return-<id>`).
+  - **Outbound email & Support Desk:** All Resend transactional mail uses unified `Youthnic <contact@youthnic.com>` (`syncWhatsApp: false` prevents duplicate WhatsApp). Support Desk replies send **directly in the customer's Gmail thread (`gmail.send` scope, never Resend)**, backed by `support-agent-pipeline.ts` (Muse) and 30-day Firestore/RTDB learning memory (`firebase-learning-store.service.ts`).
+  - **KwikEngage WhatsApp (13/13 `UTILITY` / `GREEN` approved):** `youthnic_order_confirmed`, `youthnic_order_dispatched`, `youthnic_out_for_delivery`, `youthnic_order_delivered`, `youthnic_ndr_reschedule`, `apologies` (delays), `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, `youthnic_exchange_created` (2 CTAs), `youthnic_return_received`, `youthnic_cod_refund_form`, `youthnic_refund_processed`, `youthnic_refund_rrn_update`. Click Tracker buttons (`https://tlpn.io/{{1}}`) require `link_tracking: true` + `meta_data.destination_urls`. See `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.
+  - **INR icons only:** Use `icon="rupee"` (`₹`), never `icon="dollar"`, on Youthnic money cards/nav.
+- **Verification & Windows PowerShell 5.1 gotchas:**
+  - Verified CI baseline (PR #147, run `52486558348`): **90 Vitest files / 953 tests passed**.
+  - On Windows PowerShell 5.1, do not use `&&` / `||` (use `;` and check `$LASTEXITCODE`). If `npx.cmd` is not on PATH, invoke `node node_modules\vitest\vitest.mjs run`, `node node_modules\typescript\bin\tsc --noEmit`, and (in `frontend/`) `node node_modules\typescript\bin\tsc -b; node node_modules\vite\bin\vite.js build`.
+  - Keep `CRON_ENABLED=false` locally when using pulled production secrets (`npm run env:pull`). Never print or commit `.env`, API keys, tokens, or `firebase-service-account.json`.
+  - **PR workflow:** CodeAnt AI reviews every PR automatically (`@codeant-ai review` to re-run). Fix valid findings, resolve every review thread, wait for `PR Validation` CI green, squash-merge, and verify `Production Build & Deploy to Hostinger VPS`.
+  - Full state, recent PRs (#1–#147), and pending operator actions live in `docs/HANDOFF.md`.

@@ -356,3 +356,11 @@ export function isUpiReadyForPreview(upiId: string): boolean {
   const handle = upiId.slice(upiId.indexOf('@') + 1)
   return !GPAY_UPI_HANDLES.some((full) => full.startsWith(handle) && full !== handle)
 }
+
+/** Client-side UPI validation message shown on blur/submit; empty when complete or blank. */
+export function upiFormatError(upiId: string): string {
+  if (!upiId || isUpiReadyForPreview(upiId)) return ''
+  return UPI_PATTERN.test(upiId)
+    ? 'Finish the Google Pay handle, like @okhdfcbank or @okaxis.'
+    : 'Enter a valid UPI ID, like name@okaxis.'
+}

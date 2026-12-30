@@ -42,7 +42,7 @@ import {
   submitRefundDetails,
   validatePickupDate,
 } from '../src/modules/returns/return-portal';
-import { UPI_PATTERN, isUpiReadyForPreview } from '../frontend/src/shared/lib';
+import { UPI_PATTERN, isUpiReadyForPreview, upiFormatError } from '../frontend/src/shared/lib';
 import returnService, { withCustomerContact } from '../src/modules/returns/return.service';
 
 const KEY = randomBytes(32);
@@ -135,10 +135,13 @@ describe('refund details validation and encryption', () => {
       expect(isUpiReadyForPreview(partial), partial).toBe(false);
       expect(() => normalizeUpiId(partial), partial).toThrow(/valid UPI ID/);
     }
-    // Incomplete Google Pay handle prefixes wait for more characters before preview lookup.
-    for (const typingGpay of ['riya@oka', 'riya@okh', 'riya@okhdfc', 'riya@oks']) {
+    // Incomplete Google Pay handle prefixes block preview & submit and show a targeted completion error on blur/submit.
+    for (const typingGpay of ['riya@oka', 'riya@okh', 'name@okhdfc', 'riya@oks']) {
       expect(isUpiReadyForPreview(typingGpay), typingGpay).toBe(false);
+      expect(upiFormatError(typingGpay), typingGpay).toMatch(/Finish the Google Pay handle/i);
     }
+    expect(upiFormatError('riya@ok')).toMatch(/valid UPI ID/i);
+    expect(upiFormatError('')).toBe('');
     for (const valid of [
       'name@okhdfcbank',
       'name@okaxis',
@@ -153,6 +156,7 @@ describe('refund details validation and encryption', () => {
     ]) {
       expect(UPI_PATTERN.test(valid), valid).toBe(true);
       expect(isUpiReadyForPreview(valid), valid).toBe(true);
+      expect(upiFormatError(valid), valid).toBe('');
       expect(normalizeUpiId(valid), valid).toBe(valid);
     }
   });
@@ -352,7 +356,11 @@ describe('UPI name lookup', () => {
   it('allows transient lookup timeouts, stops previews at the preview limit, and fails closed on save when verification limit is exhausted', async () => {
     configure();
     open();
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('timeout'));
+    // Seed a verified preview inside this test so the cache assertion below is self-contained.
+    const post = vi.spyOn(axios, 'post').mockResolvedValueOnce(answer({ is_valid: true, vpa_holder_name: 'CACHED USER' }));
+    expect(await previewUpiName(token(), { upiId: 'cached@okaxis' })).toEqual({ name: 'CACHED USER' });
+
+    post.mockRejectedValue(new Error('timeout'));
     expect(await previewUpiName(token(), { upiId: 'down@okaxis' })).toEqual({ name: null });
     await submitRefundDetails(token(), { method: 'UPI', upiId: 'down@okaxis' });
     expect(stored()).toMatchObject({ upiId: 'down@okaxis', holder: '' });
@@ -365,7 +373,7 @@ describe('UPI name lookup', () => {
       where: { id: 7, portalUpiLookups: { lt: UPI_LOOKUP_LIMIT } },
       data: { portalUpiLookups: { increment: 1 } },
     });
-    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(3);
     await expect(submitRefundDetails(token(), { method: 'UPI', upiId: 'eleventh@okaxis' })).rejects.toMatchObject({
       status: 429,
       message: expect.stringMatching(/UPI verification limit reached/i),
@@ -373,11 +381,11 @@ describe('UPI name lookup', () => {
     expect(prismaStub.customerRefundDetails.create).not.toHaveBeenCalled();
 
     // A UPI already verified in preview can still be saved from cache even if the quota is exhausted.
-    await submitRefundDetails(token(), { method: 'UPI', upiId: 'riya@okaxis' });
+    await submitRefundDetails(token(), { method: 'UPI', upiId: 'cached@okaxis' });
     expect(prismaStub.customerRefundDetails.create).toHaveBeenCalledTimes(1);
     expect(decryptRefundDetails(prismaStub.customerRefundDetails.create.mock.calls[0][0].data.encrypted, KEY)).toMatchObject({
-      upiId: 'riya@okaxis',
-      holder: 'RIYA SHAH',
+      upiId: 'cached@okaxis',
+      holder: 'CACHED USER',
     });
   });
 

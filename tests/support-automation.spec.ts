@@ -514,9 +514,24 @@ describe('reviewed examples', () => {
       replyIndex: 10,
     });
     expect(teamOpp!.draftReply).toBe('[message containing an address, not stored]');
-    // Already-redacted [address]/[pincode] tokens from the order itself should keep the redacted reply usable.
+    // Already-redacted [address]/[pincode] tokens (even with "pincode" label) keep the redacted reply usable,
+    // while a foreign pincode (not on the order) still hides the reply.
     expect(example!.finalReply).toContain('[address]');
     expect(example!.finalReply).not.toBe('[message containing an address, not stored]');
+    const labelledOwn = buildSupportExample({
+      ticket,
+      order,
+      finalReply: 'Delivering to 14 Rose Lane, pincode 141001.',
+      replyIndex: 11,
+    });
+    expect(labelledOwn!.finalReply).toBe('Delivering to [address], pincode [pincode].');
+    const foreignPin = buildSupportExample({
+      ticket,
+      order,
+      finalReply: 'Updated to Palm Grove, pincode 400001.',
+      replyIndex: 12,
+    });
+    expect(foreignPin!.finalReply).toBe('[message containing an address, not stored]');
     const nearby = buildSupportExample({
       ticket: { ...ticket, bodyText: 'Deliver near Palm Grove' },
       order,

@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import { Button, FormField, Icon, LoadingState, Modal, useDocumentTitle } from '../components/UI'
-import { UPI_PATTERN, isUpiReadyForPreview } from '../shared/lib'
+import { isUpiReadyForPreview, upiFormatError } from '../shared/lib'
 import './ReturnPortal.css'
 
 /** What GET /api/portal/returns/:token returns (src/modules/returns/return-portal.ts buildPortalView). */
@@ -490,11 +490,11 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
   const [ifsc, setIfsc] = useState('')
   const { busy, error, done, run } = useSubmit(onSaved)
 
-  const upiValid = UPI_PATTERN.test(upiId)
-  const upi = useUpiName(token, method === 'UPI' && isUpiReadyForPreview(upiId) ? upiId : '')
+  const upiValid = isUpiReadyForPreview(upiId)
+  const upi = useUpiName(token, method === 'UPI' && upiValid ? upiId : '')
   // Said once they leave the field, not while they are still typing.
   const [upiLeft, setUpiLeft] = useState(false)
-  const upiError = upi.error || (upiLeft && upiId && !upiValid ? 'Enter the UPI ID like name@okaxis.' : '')
+  const upiError = upi.error || (upiLeft ? upiFormatError(upiId) : '')
   const ready =
     method === 'UPI'
       ? upiValid && !upi.checking && !upi.error

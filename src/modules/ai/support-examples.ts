@@ -89,10 +89,14 @@ export function buildSupportExample(input: {
   const draft = String(ticket.suggestedReply || '');
   // A reply can repeat a place the customer typed, which is not on the order and so not redacted.
   // So a hidden message hides its replies too.
+  const orderPin = String(order?.customerPincode || '').replace(/\s+/g, '');
+  const hasForeignPincode = (text: string) =>
+    (text.match(/\b\d{3}\s?\d{3}\b/g) || []).some((pin) => pin.replace(/\s+/g, '') !== orderPin);
   const redactReply = (text: string) => {
     const out = redactSupportText(text, order, ticket.fromName);
-    // Ignore already-redacted [address]/[pincode] tokens so only unredacted typed places trigger hiding.
-    return hasAddress || TYPED_ADDRESS.test(out.replace(/\[(?:address|pincode)\]/g, '')) ? HIDDEN_MESSAGE : out;
+    // Ignore already-redacted [address]/[pincode] tokens (and their immediate labels) while still catching foreign pincodes or typed places.
+    const withoutRedacted = out.replace(/(?:\b(?:address|pin\s?code)\s*[:=-]?\s*)?\[(?:address|pincode)\]/gi, '');
+    return hasAddress || hasForeignPincode(text) || TYPED_ADDRESS.test(withoutRedacted) ? HIDDEN_MESSAGE : out;
   };
   const aiIntent = ai.aiIntent || ticket.category;
   return {

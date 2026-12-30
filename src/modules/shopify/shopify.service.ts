@@ -10,6 +10,7 @@ import { OrderStatus } from '@prisma/client';
 import { shopifyTokenProvider } from './token.provider';
 import { mapReturnReason, selectReturnFulfillmentLines } from '../returns/return-reasons';
 import {
+  DISPATCH_SLA_HOURS,
   DISPATCH_THIS_TAG,
   appendOrderTagString,
   hasDispatchThisTag,
@@ -17,6 +18,7 @@ import {
   isCodConfirmed,
   isConfirmationTagToken,
   isHighRtoCancel,
+  isPrepaidOrder,
   mapShopifyShipmentStatus,
   orderStatusFromLiveTracking,
   orderTagTokens,
@@ -3129,7 +3131,8 @@ class ShopifyService {
     }
 
     const orderCreatedAt = new Date(order.created_at);
-    const expectedDispatchAt = new Date(orderCreatedAt.getTime() + 24 * 3600 * 1000);
+    const slaHours = DISPATCH_SLA_HOURS[isPrepaidOrder(tagInput) ? 'PREPAID' : 'COD'];
+    const expectedDispatchAt = new Date(orderCreatedAt.getTime() + slaHours * 3600 * 1000);
     const activeFulfillments = ((order as any).fulfillments || []).filter((f: any) => f.status !== 'cancelled');
     const hasActiveWaybill = activeFulfillments.some(
       (f: any) => f.tracking_number || (f.tracking_numbers && f.tracking_numbers.length > 0)

@@ -41,7 +41,11 @@ import {
   isPrepaidOrder,
   prioritizeOrdersForDispatch,
   type OrderTab,
+  DISPATCH_SLA_CLOSED_STATUSES,
+  DISPATCH_SLA_HOURS,
+  dispatchSla,
 } from './order-tabs';
+import { classifyDeliveryFailure } from '../tracking/delivery-failure';
 
 export {
   DISPATCH_THIS_TAG,
@@ -2446,19 +2450,10 @@ await prisma.syncLog.create({
     const andConditions: any[] = [];
 
     if (filter === 'DELAYED_DISPATCH') {
-      const twentyFourHoursAgo = new Date(Date.now() - 24 * 3600 * 1000);
+      // Superset only: dispatchSla decides after mapping (label printed but not picked up is still late).
       andConditions.push({
-        OR: [
-          { dispatchDelayed: true },
-          { expectedDispatchAt: { lte: new Date() } },
-          { shopifyCreatedAt: { lte: twentyFourHoursAgo } },
-        ],
-      });
-      andConditions.push({
-        OR: [
-          { shipment: null },
-          { shipment: { waybillNumber: null } },
-        ],
+        shopifyCreatedAt: { lte: new Date(Date.now() - DISPATCH_SLA_HOURS.PREPAID * 3600 * 1000) },
+        status: { notIn: [...DISPATCH_SLA_CLOSED_STATUSES] },
       });
     } else if (filter === 'NDR') {
       andConditions.push({
@@ -2599,7 +2594,7 @@ await prisma.syncLog.create({
       mapped = mapped.filter((order) => classifyOrderTab(order) === classifyTab);
     }
     if (filter === 'DELAYED_DISPATCH') {
-      mapped = mapped.filter((order) => classifyOrderTab(order) === 'dispatch' && order.isDispatchOverdue);
+      mapped = mapped.filter((order) => order.isDispatchOverdue);
     } else if (filter === 'PREPAID_DISPATCH') {
       mapped = mapped.filter((order) => classifyOrderTab(order) === 'dispatch' && isPrepaidOrder(order));
     } else if (filter === 'NDR') {
@@ -2811,7 +2806,6 @@ await prisma.syncLog.create({
       codAmount: order.paymentMethod === 'COD' ? order.totalAmount : 0,
     });
 
-    const hoursSincePlaced = (Date.now() - new Date(order.shopifyCreatedAt).getTime()) / (1000 * 60 * 60);
     const hasWaybill = Boolean(order.shipment?.waybillNumber);
     // If order already has an assigned AWB or is fulfilled, clear stale MANIFEST_REVIEW
     if (publicOrder.supportFlag === 'MANIFEST_REVIEW' && (hasWaybill || order.fulfillmentStatus === 'fulfilled')) {
@@ -2824,10 +2818,7 @@ await prisma.syncLog.create({
         );
     }
     const operationalTab = classifyOrderTab(order);
-    // SLA applies only to orders that are actually waiting for a label.
-    const isDispatchOverdue = operationalTab === 'dispatch' && !hasWaybill && hoursSincePlaced > 24;
-    const dispatchOverdueHours = isDispatchOverdue ? Math.round(hoursSincePlaced - 24) : 0;
-    const expectedDispatchAt = order.expectedDispatchAt || new Date(new Date(order.shopifyCreatedAt).getTime() + 24 * 3600 * 1000);
+    const sla = dispatchSla(order);
 
     const hasNdrException = isActiveNdrOrder(order);
     const ndrSummary = hasNdrException ? extractOrderNdrSummary(order) : { reason: null, attempts: 0 };
@@ -2864,9 +2855,11 @@ await prisma.syncLog.create({
       estimatedShippingCost: rate.totalAmount,
       shippingZone: rate.zone,
       shippingZoneCode: rate.zoneCode,
-      isDispatchOverdue,
-      dispatchOverdueHours,
-      expectedDispatchAt,
+      isDispatchOverdue: sla.overdue,
+      dispatchOverdueHours: sla.overdueHours,
+      expectedDispatchAt: sla.dueAt,
+      dispatchSlaHours: sla.hours,
+      deliveryFailure: classifyDeliveryFailure(order),
       hasNdrException: Boolean(hasNdrException),
       ndrReason: ndrSummary.reason,
       ndrAttempts: ndrSummary.attempts,

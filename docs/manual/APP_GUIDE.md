@@ -61,6 +61,8 @@ Shopify order → OMS intake (New Order) → confirm → Ready to Dispatch
 
 Your morning page. Period tabs (7/30 days/all) change every number.
 
+- **Dispatch SLA strip**: a **prepaid** order (and an exchange replacement) must be packed and with the courier within **24h** of being received, a **confirmed COD** order within **48h**. Each card shows how many are late and how many are still to be picked up; click to open the late list. A printed label does not stop the clock, only courier pickup does.
+- **Leakage after dispatch** (under the pipeline): failed deliveries and RTOs, their value, top reasons and whose side they are on; click for the full report (3.5a).
 - **5 KPI cards**: Net Delivered Sales · Total Sale Orders (with exclusion badge for exchanges/duplicate drafts) · Cancel · RTO · Customer Return · **Payment Received (Bank/UTR)** · **Pending Payment (Due)**.
 - **Order Lifecycle Reconciliation bar** proves the funnel adds up: Delivered + Open/Transit/NDR + Cancel + RTO + Return = Total Sale Orders.
 - **Trend chart** with Revenue ₹ / Orders / Unit Qty modes and stacked lifecycle breakdown.
@@ -131,6 +133,13 @@ Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Recor
 ### 3.5 Tracking — `05-tracking.png`
 
 Paste an AWB or order name. Live Delhivery/Velocity status, 5-stage transit stepper (Manifested → Picked Up → In Transit → Out for Delivery → Delivered), NDR alerts, full scan-events timeline, POD images.
+
+### 3.5a Delivery leakage (Fulfillment → Delivery leakage)
+
+Every shipped order with an open failed delivery (NDR) or an RTO: the courier's reason, the **side** it falls on, attempts, whether we shipped it late, amount and billed freight. Filter by side, export to CSV.
+
+- **Refresh reasons from Velocity** pulls the latest reason and scans onto the orders. It changes no order status and messages nobody.
+- **Sides** are read automatically: *Courier* (lost, damaged, not attempted, pincode not serviced, or "customer not reachable" with no out-for-delivery scan), *Our side* (wrong or badly packed item, address not checked), *Customer* (refused, cash not ready, asked for later, not reachable after going out), *Not clear* (no reason given). Change the side in the row if you know better.
 
 ### 3.6 Products — `06-products.png`
 
@@ -237,8 +246,9 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 1. Orders page → **Sync NDRs** (or open the NDR triage card / `02-orders-tab-ndr.png` view).
 2. Open the order → **Shipment** tab → NDR actions, or the row's NDR modal.
-3. Pick the resolution the customer confirmed (WhatsApp `youthnic_ndr_reschedule` is sent automatically): **reschedule delivery**, **edit address/phone**, **re-attempt**, or accept return.
-4. Follow until *Delivered* or the parcel shows RTO. RTO parcels: do **not** refund automatically — prepaid waits for the parcel back, COD simply closes (money never collected).
+3. Check the reason and side on **Delivery leakage**; raise *Courier* cases with Velocity/Delhivery.
+4. Pick the resolution the customer confirmed (WhatsApp `youthnic_ndr_reschedule` is sent automatically): **reschedule delivery**, **edit address/phone**, **re-attempt**, or accept return.
+5. Follow until *Delivered* or the parcel shows RTO. RTO parcels: do **not** refund automatically — prepaid waits for the parcel back, COD simply closes (money never collected).
 
 ### SOP 3 — Returns
 

@@ -270,6 +270,10 @@ model Shipment {
   expectedDeliveryDate DateTime? // Delhivery ExpectedDeliveryDate / PromisedDeliveryDate
   trackingHistory      Json? // Full tracking timeline
 
+  // Failed delivery (NDR / RTO): the courier's stated reason and the team's fault-side override.
+  failureReason String?
+  faultSide     String? // COURIER | OURS | CUSTOMER | UNKNOWN; null = read from the reason
+
   // Label
   labelUrl String? // External Delhivery PDF label URL (kept for fallback)
 

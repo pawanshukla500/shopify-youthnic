@@ -1,0 +1,47 @@
+.leak-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.leak-actions select,
+.leak-why select {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.leak-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+@media (max-width: 1020px) {
+  .leak-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.leak-sides { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+
+.leak-sides button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.leak-sides button strong { color: var(--ink); font-size: 16px; font-variant-numeric: tabular-nums; }
+.leak-sides button:hover { border-color: var(--border-strong); }
+.leak-sides button[aria-pressed='true'] { border-color: var(--blue); background: var(--tone-info-bg); }
+.leak-sides button:focus-visible,
+.leak-actions select:focus-visible,
+.leak-why select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+.leak-causes { margin: 0 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+.leak-causes strong { color: var(--ink); }
+
+.leak-why { min-width: 200px; max-width: 280px; }

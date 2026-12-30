@@ -344,3 +344,6 @@ export function downloadSafeCsv(fileName: string, headers: string[], rows: Array
   document.body.removeChild(link)
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+/** Whose miss a failed delivery was. */
+export const FAULT_SIDE_LABEL = { COURIER: 'Courier', OURS: 'Our side', CUSTOMER: 'Customer', UNKNOWN: 'Not clear' } as const

@@ -61,6 +61,8 @@ Shopify ऑर्डर → OMS intake (New Order) → confirm → Ready to Disp
 
 सुबह का पहला पेज। Period tabs (7/30 दिन/all) से सारे नंबर बदलते हैं।
 
+- **Dispatch SLA पट्टी**: **Prepaid** order (और exchange replacement) मिलने के **24 घंटे** में, और **confirmed COD** order **48 घंटे** में pack होकर कूरियर के पास होना चाहिए। हर कार्ड बताता है कितने late हैं और कितने अभी pickup नहीं हुए; क्लिक करके late list खोलें। Label print होने से घड़ी नहीं रुकती, कूरियर pickup से रुकती है।
+- **Leakage after dispatch** (pipeline के नीचे): failed delivery और RTO, उनकी कीमत, मुख्य कारण और गलती किस तरफ़ की; पूरी रिपोर्ट के लिए क्लिक करें (3.5a)।
 - **5 KPI कार्ड**: Net Delivered Sales · Total Sale Orders (exchanges/duplicate drafts अलग दिखते हैं) · Cancel · RTO · Customer Return · **Payment Received (Bank/UTR)** · **Pending Payment (Due)**।
 - **Order Lifecycle Reconciliation bar** साबित करती है कि गिनती मिलती है: Delivered + Open/Transit/NDR + Cancel + RTO + Return = Total Sale Orders।
 - **Trend chart** — Revenue ₹ / Orders / Unit Qty modes।
@@ -131,6 +133,13 @@ RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **R
 ### 3.5 Tracking — `05-tracking.png`
 
 AWB या order name पड़ें। लाइव Delhivery/Velocity status, 5-step stepper (Manifested → Picked Up → In Transit → Out for Delivery → Delivered), NDR alerts, पूरा scan timeline, POD images।
+
+### 3.5a Delivery leakage (Fulfillment → Delivery leakage)
+
+हर भेजा हुआ order जिसकी delivery fail (NDR) है या RTO हुआ: कूरियर का कारण, गलती किस **side** की, कितने attempts, हमने late भेजा या नहीं, amount और freight। Side से filter करें, CSV export करें।
+
+- **Refresh reasons from Velocity** ताज़ा कारण और scans order पर सेव करता है। इससे कोई order status नहीं बदलता और किसी को message नहीं जाता।
+- **Side** अपने-आप तय होती है: *Courier* (खोया, damaged, attempt नहीं किया, pincode service नहीं, या out-for-delivery scan के बिना "customer not reachable"), *Our side* (गलत या खराब packing, address check नहीं किया), *Customer* (मना किया, cash तैयार नहीं, बाद में देने को कहा, delivery पर निकलने के बाद भी नहीं मिला), *Not clear* (कारण नहीं दिया)। आपको सही पता हो तो row में side बदल दें।
 
 ### 3.6 Products — `06-products.png`
 
@@ -237,8 +246,9 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 
 1. Orders पेज → **Sync NDRs** (या NDR triage कार्ड / `02-orders-tab-ndr.png` व्यू)।
 2. ऑर्डर खोलें → **Shipment** tab → NDR actions (या row का NDR modal)।
-3. जो कस्टमर ने कहा वह resolution चुनें (WhatsApp `youthnic_ndr_reschedule` अपने-आप जाता है): **reschedule**, **address/phone बदलें**, **re-attempt**, या return स्वीकार करें।
-4. *Delivered* या RTO तक फॉलो करें। RTO पर अपने-आप refund **न करें** — prepaid का पार्सल वापस आए तभी आगे बढ़ें; COD बस बंद हो जाता है (पैसा लिया ही नहीं गया)।
+3. **Delivery leakage** पर कारण और side देखें; *Courier* वाले मामले Velocity/Delhivery के सामने उठाएँ।
+4. जो कस्टमर ने कहा वह resolution चुनें (WhatsApp `youthnic_ndr_reschedule` अपने-आप जाता है): **reschedule**, **address/phone बदलें**, **re-attempt**, या return स्वीकार करें।
+5. *Delivered* या RTO तक फॉलो करें। RTO पर अपने-आप refund **न करें** — prepaid का पार्सल वापस आए तभी आगे बढ़ें; COD बस बंद हो जाता है (पैसा लिया ही नहीं गया)।
 
 ### SOP 3 — Returns
 

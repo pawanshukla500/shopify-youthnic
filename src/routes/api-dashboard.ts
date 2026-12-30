@@ -2,9 +2,11 @@ import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import {
   classifyOrderTab,
+  DISPATCH_SLA_CLOSED_STATUSES,
   isActiveNdrOrder,
   isPrepaidOrder,
   resolveCourierStage,
+  summarizeDispatchSla,
 } from '../modules/orders/order-tabs';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { isDuplicateDraft, isExchangeReplacement, isRealSaleOrder } from '../modules/accounts/accounts-helpers';
@@ -180,14 +182,17 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const readyToDispatch = allOrders.filter((o) => tabOf(o) === 'dispatch').length;
     const prepaidPendingDispatch = allOrders.filter((o) => tabOf(o) === 'dispatch' && isPrepaidOrder(o));
     const readyToShip = allOrders.filter((o) => tabOf(o) === 'ready').length;
-    const delayedDispatchOrders = allOrders.filter((o) => {
-      if (tabOf(o) !== 'dispatch') return false;
-      if (o.dispatchDelayed) return true;
-      if (o.expectedDispatchAt) return new Date(o.expectedDispatchAt) < now;
-      const orderAgeHours = (now.getTime() - new Date(o.shopifyCreatedAt).getTime()) / (1000 * 60 * 60);
-      return orderAgeHours > 24;
-    });
-    const delayedDispatchCount = delayedDispatchOrders.length;
+    // Lateness is about what is waiting right now, so it ignores the period picker.
+    const slaSummary = summarizeDispatchSla(
+      hasRangeFilter
+        ? await prisma.order.findMany({
+            where: { status: { notIn: [...DISPATCH_SLA_CLOSED_STATUSES] as any } },
+            include: { shipment: true, returns: true },
+          })
+        : allOrders,
+      now
+    );
+    const delayedDispatchCount = slaSummary.prepaid.late + slaSummary.cod.late;
     const ndrExceptions = allOrders.filter((o) => isActiveNdrOrder(o)).length;
     // Exclude exchanges and cancelled returns from customer return totals; report exchanges separately.
     const customerReturns = periodReturns.filter(
@@ -484,6 +489,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         readyToDispatch,
         prepaidPendingDispatchCount: prepaidPendingDispatch.length,
         delayedDispatchCount,
+        dispatchSla: slaSummary,
         activeShipments,
         deliveredCount,
         ndrExceptions,

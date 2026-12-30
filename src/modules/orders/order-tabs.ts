@@ -56,6 +56,8 @@ export interface OrderTabSnapshot {
   tags?: string | null;
   shipment?: OrderTabShipment | null;
   returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
+  /** When the order was received; the dispatch SLA counts from here. */
+  shopifyCreatedAt?: Date | string | null;
   // Accounts reconciliation (see accountsStatus)
   deliveredAt?: Date | string | null;
   paymentReceivedAt?: Date | string | null;
@@ -653,6 +655,68 @@ export function classifyOrderTab(order: OrderTabSnapshot): OperationalTab {
 
   if (isApprovedForDispatch(order)) return 'dispatch';
   return 'new';
+}
+
+// ─── Dispatch SLA ──────────────────────────────────────────
+
+/** Hours from order received until the packed parcel must be with the courier. */
+export const DISPATCH_SLA_HOURS = { PREPAID: 24, COD: 48 } as const;
+
+/** Order statuses that can never be waiting for dispatch: a cheap database pre-filter. */
+export const DISPATCH_SLA_CLOSED_STATUSES = [
+  'DELIVERED',
+  'CANCELLED',
+  'REFUNDED',
+  ...RETURN_ORDER_STATUSES,
+] as const;
+
+export interface DispatchSla {
+  kind: keyof typeof DISPATCH_SLA_HOURS;
+  hours: number;
+  dueAt: Date | null;
+  /** Approved and not picked up yet: no label ('dispatch') or label printed ('ready'). */
+  pending: boolean;
+  overdue: boolean;
+  overdueHours: number;
+}
+
+/**
+ * Prepaid (and exchange replacements) get 24h, confirmed COD gets 48h. An
+ * unconfirmed COD order has no clock running until it is confirmed, and the
+ * clock stops only when the courier has the parcel, not when a label is printed.
+ */
+export function dispatchSla(order: OrderTabSnapshot, now: Date = new Date()): DispatchSla {
+  const kind = isPrepaidOrder(order) ? 'PREPAID' : 'COD';
+  const hours = DISPATCH_SLA_HOURS[kind];
+  const received = toDate(order.shopifyCreatedAt);
+  const dueAt = received ? new Date(received.getTime() + hours * 3_600_000) : null;
+  const tab = classifyOrderTab(order);
+  const pending = tab === 'dispatch' || tab === 'ready';
+  const lateMs = pending && dueAt ? now.getTime() - dueAt.getTime() : 0;
+  return {
+    kind,
+    hours,
+    dueAt,
+    pending,
+    overdue: lateMs > 0,
+    overdueHours: lateMs > 0 ? Math.round(lateMs / 3_600_000) : 0,
+  };
+}
+
+/** Orders still to reach the courier, split by SLA. `waiting` includes the late ones. */
+export function summarizeDispatchSla(orders: OrderTabSnapshot[], now: Date = new Date()) {
+  const summary = {
+    prepaid: { hours: DISPATCH_SLA_HOURS.PREPAID, waiting: 0, late: 0 },
+    cod: { hours: DISPATCH_SLA_HOURS.COD, waiting: 0, late: 0 },
+  };
+  for (const order of orders) {
+    const sla = dispatchSla(order, now);
+    if (!sla.pending) continue;
+    const bucket = sla.kind === 'PREPAID' ? summary.prepaid : summary.cod;
+    bucket.waiting += 1;
+    if (sla.overdue) bucket.late += 1;
+  }
+  return summary;
 }
 
 export function isOperationalTab(tab?: string | null): tab is OperationalTab {

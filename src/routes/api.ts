@@ -7,6 +7,7 @@ import { registerDelhiveryRoutes } from './api-delhivery';
 import { registerSettingsRoutes } from './api-settings';
 import { registerProductsCommsRoutes } from './api-products-comms';
 import { registerSupportWebhooksRoutes } from './api-support-webhooks';
+import { registerLeakageRoutes } from './api-leakage';
 
 const router = Router();
 
@@ -20,5 +21,6 @@ registerDelhiveryRoutes(router);
 registerSettingsRoutes(router);
 registerProductsCommsRoutes(router);
 registerSupportWebhooksRoutes(router);
+registerLeakageRoutes(router);
 
 export default router;

@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-30 (bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
+> **Last Verified**: 2026-12-30 (dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -320,6 +320,15 @@ cmd.exe /c "cd frontend && npm run build"
 - Added `docs/manual/APP_GUIDE.md` (English) and `docs/manual/APP_GUIDE_HI.md` (हिंदी): page-by-page reference for all 16 staff pages + the customer return portal, and 7 SOPs (daily order processing, NDR, returns, refunds, revenue/settlement check, support desk, automated comms), invariants and troubleshooting. Text only — committed.
 - Screenshots are **not** in the repo: 49 full-page captures of the live app (real customer data — every staff page, all 9 order queues, the 5 extra Order Detail tabs, all 6 report tabs, Support Desk ticket/Rules/Gmail views, the customer return portal, plus mobile 375px and dark-theme passes of the five most-used pages) live in `../../app-screenshots/` next to the repository, with a local `index.html` gallery and `manifest.json`. Never commit that folder. `app-screenshots/tour.py` + `fixup.py` + `tabs.py` + `ticket.py` + `modes2.py` (Playwright, persistent Chrome profile) regenerate them read-only against `https://shopify.youthnic.shop`. Note: production order rows no longer render `<a>` links — open an order by clicking the row (`modes2.py` does this).
 - Knowledge graph fully rebuilt the same day (`python scripts/build_graphify.py`, 4178 nodes).
+
+### 2026-12-30 — Dispatch SLA (24h / 48h) and delivery leakage report
+- **SLA:** prepaid and exchange replacements 24h, confirmed COD 48h, counted from order received until the courier picks the parcel up (a printed label does not stop it). Shown on Home, Orders and Order Detail; `dispatchSla` in `order-tabs.ts` is the only rule. Before this, every order had 24h and the clock stopped at label.
+- **Delivery leakage** (`/leakage`, `GET /api/leakage`): open NDRs and RTOs with the courier's reason, fault side (courier / our side / customer / not clear), late hand-over, value and freight; manual side override (`PATCH /api/leakage/:orderId`); strip under the Home pipeline.
+- **Velocity reasons:** saved on `Shipment.failureReason` by tracking sync and webhooks; **Refresh reasons from Velocity** (`POST /api/leakage/refresh`) reads the shipment list (`ndr_reason` / `rto_reason`) and then scans, without changing statuses. Velocity's docs do not show these fields in a response, so confirm on live data that reasons arrive.
+- **Schema:** two new nullable columns on `Shipment` (`failureReason`, `faultSide`), applied by the deploy's `prisma db push`.
+- **Verified locally:** 96 Vitest files / 1057 tests, both type checks, frontend build; PostgreSQL run with made-up orders and a fake courier; Home, Orders, Order Detail and report checked in Chromium. Not run against live Velocity.
+
+---
 
 ## 6. Pending Operator Actions
 

@@ -19,6 +19,7 @@ const Workflows = lazyPage(() => import('./pages/Workflows'), 'Workflows')
 const OrderDetail = lazyPage(() => import('./pages/OrderDetail'), 'OrderDetail')
 const Returns = lazyPage(() => import('./pages/Returns'), 'Returns')
 const Tracking = lazyPage(() => import('./pages/Tracking'), 'Tracking')
+const Leakage = lazyPage(() => import('./pages/Leakage'), 'Leakage')
 const Tools = lazyPage(() => import('./pages/Tools'), 'Tools')
 const Analytics = lazyPage(() => import('./pages/Analytics'), 'Analytics')
 const Settings = lazyPage(() => import('./pages/Settings'), 'Settings')
@@ -82,6 +83,7 @@ export function App() {
                       <Route path="/reports" element={<Analytics />} />
                       <Route path="/returns" element={<Returns />} />
                       <Route path="/tracking" element={<Tracking />} />
+                      <Route path="/leakage" element={<Leakage />} />
                       <Route path="/ledger" element={<Navigate to="/tools" replace />} />
                       <Route path="/tools" element={<Tools />} />
                       <Route path="/accounts" element={<Navigate to="/remittance" replace />} />

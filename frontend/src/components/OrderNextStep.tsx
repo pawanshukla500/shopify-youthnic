@@ -1,5 +1,5 @@
 import { accountsStatus, classifyOrderTab, isActiveNdrOrder, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
-import { formatMoney, shortDate, isVelocityCourier } from '../shared/lib'
+import { formatMoney, shortDate, isVelocityCourier, FAULT_SIDE_LABEL } from '../shared/lib'
 import type { Order } from '../shared/types'
 import { Button, Icon, type IconName } from './UI'
 
@@ -57,6 +57,9 @@ function nextStep(p: OrderNextStepProps): Step {
     ? 'Velocity'
     : 'Delhivery'
 
+  const failure = order.deliveryFailure
+  const why = failure ? ` Why: ${failure.causeLabel} (${FAULT_SIDE_LABEL[failure.side].toLowerCase()}).` : ''
+
   if (order.status === 'CANCELLED') {
     return { tone: 'neutral', title: 'Cancelled', text: 'This order was cancelled. Nothing to ship or collect.' }
   }
@@ -64,7 +67,7 @@ function nextStep(p: OrderNextStepProps): Step {
     return {
       tone: 'danger',
       title: 'Delivery failed: action needed',
-      text: `${courierName} reported "${order.ndrReason || shipment?.trackingStatus || 'delivery attempt failed'}"${shipment?.trackingLocation ? ` at ${shipment.trackingLocation}` : ''}. Ask for a re-attempt or send it back.`,
+      text: `${courierName} reported "${order.ndrReason || shipment?.trackingStatus || 'delivery attempt failed'}"${shipment?.trackingLocation ? ` at ${shipment.trackingLocation}` : ''}. Ask for a re-attempt or send it back.${why}`,
       action: { label: 'Resolve NDR', icon: 'alert', onClick: p.onResolveNdr },
     }
   }
@@ -73,22 +76,22 @@ function nextStep(p: OrderNextStepProps): Step {
       return {
         tone: 'warn',
         title: 'Back at the warehouse: refund due',
-        text: `The parcel came back (RTO). Refund ${formatMoney(order.totalAmount)} to the customer.`,
+        text: `The parcel came back (RTO). Refund ${formatMoney(order.totalAmount)} to the customer.${why}`,
         action: { label: 'Refund RTO order', icon: 'rupee', onClick: p.onRtoRefund, loading: p.refundingRto },
       }
     }
     return {
       tone: 'neutral',
       title: 'Back at the warehouse (RTO)',
-      text: order.paymentMethod === 'EXCHANGE'
+      text: (order.paymentMethod === 'EXCHANGE'
         ? 'Exchange replacement order (₹0): nothing to refund.'
         : order.paymentMethod === 'COD'
         ? 'COD order: no payment was taken, so nothing to refund.'
-        : 'Refunded.',
+        : 'Refunded.') + why,
     }
   }
   if (order.status === 'RTO_INITIATED') {
-    return { tone: 'warn', title: 'Coming back to the warehouse (RTO)', text: `${courierName} is returning the parcel. Nothing to do until it arrives.` }
+    return { tone: 'warn', title: 'Coming back to the warehouse (RTO)', text: `${courierName} is returning the parcel. Nothing to do until it arrives.${why}` }
   }
   if (order.status.startsWith('RETURN')) {
     return { tone: 'info', title: 'Customer return in progress', text: 'Scan the parcel on the Returns page when it reaches the warehouse.' }
@@ -99,7 +102,7 @@ function nextStep(p: OrderNextStepProps): Step {
 
   if (p.isDispatchNeeded) {
     const isExchangeOrder = order.paymentMethod === 'EXCHANGE'
-    const overdue = order.isDispatchOverdue ? ` Dispatch is ${order.dispatchOverdueHours || 0}h past the 24h target.` : ''
+    const overdue = order.isDispatchOverdue ? ` Dispatch is ${order.dispatchOverdueHours || 0}h past the ${order.dispatchSlaHours}h target.` : ''
     return {
       tone: order.isDispatchOverdue ? 'danger' : 'info',
       title: isExchangeOrder
@@ -134,10 +137,11 @@ function nextStep(p: OrderNextStepProps): Step {
     }
   }
   if (tab === 'ready') {
+    const late = order.isDispatchOverdue ? ` Pickup is ${order.dispatchOverdueHours || 0}h past the ${order.dispatchSlaHours}h dispatch target.` : ''
     return {
-      tone: 'info',
+      tone: order.isDispatchOverdue ? 'danger' : 'info',
       title: 'Label ready: waiting for pickup',
-      text: `AWB ${shipment?.waybillNumber}. Print the label, pack the parcel and hand it to the courier partner.`,
+      text: `AWB ${shipment?.waybillNumber}. Print the label, pack the parcel and hand it to the courier partner.${late}`,
       action: { label: 'Print label', icon: 'download', onClick: p.onPrintLabel },
     }
   }

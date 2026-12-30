@@ -531,12 +531,7 @@ export function Orders() {
     } else if (channelFilter === 'PREPAID_PENDING' || channelFilter === 'NEEDS_DISPATCH') {
       list = list.filter((o) => isDispatchNeeded(o))
     } else if (channelFilter === 'DELAYED_DISPATCH') {
-      list = list.filter(
-        (o) =>
-          o.isDispatchOverdue ||
-          o.dispatchDelayed ||
-          (['NEW', 'DISPATCH_PENDING'].includes(o.status) && (o.dispatchOverdueHours ?? 0) > 0)
-      )
+      list = list.filter((o) => o.isDispatchOverdue)
     } else if (channelFilter === 'NDR') {
       list = list.filter((o) => isActiveNdrOrder(o))
     } else if (channelFilter === 'COD') {
@@ -667,11 +662,7 @@ export function Orders() {
       if (isDispatchNeeded(o)) {
         needsDispatchCount++
       }
-      if (
-        o.isDispatchOverdue ||
-        o.dispatchDelayed ||
-        (['NEW', 'DISPATCH_PENDING'].includes(o.status) && (o.dispatchOverdueHours ?? 0) > 0)
-      ) {
+      if (o.isDispatchOverdue) {
         delayedDispatchCount++
       }
       if (isActiveNdrOrder(o)) {
@@ -1385,7 +1376,7 @@ export function Orders() {
             className={`orders-triage-card is-danger ${channelFilter === 'DELAYED_DISPATCH' ? 'is-active' : ''}`}
             aria-pressed={channelFilter === 'DELAYED_DISPATCH'}
             onClick={() => setChannelFilter(channelFilter === 'DELAYED_DISPATCH' ? 'ALL' : 'DELAYED_DISPATCH')}
-            title="Orders past the 24-hour dispatch SLA"
+            title="Orders past the dispatch SLA: prepaid 24h, confirmed COD 48h"
           >
             <span className="orders-triage-icon is-danger" aria-hidden="true"><Icon name="clock" size={14} /></span>
             <span className="orders-triage-body">
@@ -1393,7 +1384,7 @@ export function Orders() {
                 <span className="orders-triage-label">SLA overdue</span>
                 <strong>{metrics.delayedDispatchCount} {metrics.delayedDispatchCount === 1 ? 'order' : 'orders'}</strong>
               </span>
-              <small>&gt;24h dispatch SLA</small>
+              <small>Prepaid 24h · COD 48h</small>
             </span>
           </button>
         )}
@@ -1426,7 +1417,7 @@ export function Orders() {
           </span>
           <span className="sla-strip-text">
             <strong>{metrics.delayedDispatchCount} order{metrics.delayedDispatchCount > 1 ? 's' : ''} overdue for dispatch</strong>
-            {' '}: past the 24h SLA without AWB generation. Expedite to protect delivery timelines.
+            {' '}: not with the courier within 24h (prepaid) or 48h (COD). Expedite to protect delivery timelines.
           </span>
           <button
             type="button"
@@ -1681,7 +1672,7 @@ export function Orders() {
                               </button>
                             )}
                             {order.isDispatchOverdue && (
-                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (>24h SLA). Expedite shipping.`}>
+                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (${order.dispatchSlaHours}h SLA). Expedite shipping.`}>
                                 +{order.dispatchOverdueHours}h
                               </span>
                             )}

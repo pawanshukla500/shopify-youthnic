@@ -10,9 +10,10 @@ import {
   dispatchOrder,
   getDashboardStats,
   getGatewayBatchDetail,
+  getLeakage,
   getOrders,
 } from '../shared/api'
-import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
+import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier, FAULT_SIDE_LABEL } from '../shared/lib'
 import { hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isHighRtoCancel } from '../../../src/modules/orders/order-tabs'
 import { NdrResolutionModal } from '../components/NdrResolutionModal'
 import { useAuth } from '../context/AuthContext'
@@ -92,6 +93,8 @@ export function Dashboard() {
     placeholderData: keepPreviousData,
     refetchInterval: 60_000,
   })
+
+  const leakage = useQuery({ queryKey: ['leakage', period], queryFn: () => getLeakage(period), retry: false }).data?.summary
 
   // Queue modal query (only runs while queueModal is open)
   const queueQuery = useQuery<Order[]>({
@@ -298,7 +301,6 @@ export function Dashboard() {
 
   const readyToDispatch = kpis?.readyToDispatch ?? 0
   const prepaidPendingCount = kpis?.prepaidPendingDispatchCount ?? 0
-  const delayedCount = kpis?.delayedDispatchCount ?? 0
   const ndrExceptions = kpis?.ndrExceptions ?? 0
   const totalOrders = kpis?.totalOrders ?? 0
   const fmtCount = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-IN')
@@ -569,12 +571,8 @@ export function Dashboard() {
                 <span className="dash-triage-num">{fmtCount(readyToDispatch)}</span>
                 <span className="dash-triage-title">Manifest pending</span>
               </div>
-              <span className={`dash-triage-desc ${delayedCount > 0 ? 'is-urgent amber' : readyToDispatch === 0 ? 'is-urgent green' : ''}`}>
-                {readyToDispatch === 0
-                  ? 'All confirmed orders manifested'
-                  : delayedCount > 0
-                  ? `${fmtCount(delayedCount)} past 24h SLA`
-                  : 'Confirmed orders awaiting AWB'}
+              <span className={`dash-triage-desc ${readyToDispatch === 0 ? 'is-urgent green' : ''}`}>
+                {readyToDispatch === 0 ? 'All confirmed orders manifested' : 'Confirmed orders awaiting AWB'}
               </span>
             </div>
           </div>
@@ -629,6 +627,25 @@ export function Dashboard() {
           <span className="dash-triage-cta">Review</span>
         </button>
       </section>
+
+      {kpis?.dispatchSla && (
+        <section className="dash-sla" aria-label="Dispatch SLA">
+          <div className="dash-sla-head">
+            <strong>Dispatch SLA</strong>
+            <span>Packed and with the courier, counted from order received. All open orders.</span>
+          </div>
+          {(['prepaid', 'cod'] as const).map((key) => {
+            const sla = kpis.dispatchSla![key]
+            return (
+              <Link key={key} to="/orders?filter=DELAYED_DISPATCH" className={`dash-sla-item ${sla.late > 0 ? 'is-late' : ''}`}>
+                <span>{key === 'prepaid' ? 'Prepaid' : 'COD confirmed'} · {sla.hours}h</span>
+                <strong>{fmtCount(sla.late)} late</strong>
+                <small>{fmtCount(sla.waiting)} not yet picked up</small>
+              </Link>
+            )
+          })}
+        </section>
+      )}
 
       {/* ─── 3. Crisp 5-Card KPI Strip (Zero Truncation) ────────── */}
       <section className="dash-metrics-bar" aria-label="Key business metrics">
@@ -1060,6 +1077,25 @@ export function Dashboard() {
             </div>
           </button>
         </div>
+
+        {leakage && (
+          <Link className="dash-leak" to={period === 'all' ? '/leakage' : `/leakage?period=${period}`}>
+            <span className="dash-leak-title">
+              <strong>Leakage after dispatch</strong>
+              <small>
+                {leakage.byCause.length
+                  ? leakage.byCause.slice(0, 3).map((c) => `${c.label} ${c.count}`).join(' · ')
+                  : 'No failed or returned parcels'}
+              </small>
+            </span>
+            <span><small>Failed + RTO</small><strong>{fmtCount(leakage.total)}</strong></span>
+            <span><small>Value</small><strong>{formatMoney(leakage.value, 'INR')}</strong></span>
+            {(['COURIER', 'OURS', 'CUSTOMER', 'UNKNOWN'] as const).map((side) => (
+              <span key={side}><small>{FAULT_SIDE_LABEL[side]}</small><strong>{fmtCount(leakage.bySide[side].count)}</strong></span>
+            ))}
+            <span className="dash-leak-cta">Open report</span>
+          </Link>
+        )}
       </section>
 
       {/* ─── 5. Two-Column Split: Carriers & Money Reconciliation ─ */}

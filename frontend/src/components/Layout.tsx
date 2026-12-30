@@ -66,6 +66,7 @@ const NAV_GROUPS: NavGroup[] = [
     icon: 'rupee',
     items: [
       { to: '/remittance', label: 'Payments & payouts', icon: 'creditCard' },
+      { to: '/accounts', label: 'Accounts & Tally', icon: 'rupee' },
       { to: '/analytics', label: 'Reports', icon: 'trending' },
       { to: '/tools', label: 'Shipping rates', icon: 'tool' },
     ],

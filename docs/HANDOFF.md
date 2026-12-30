@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-29 (Reports & Overview Phase 1 P0 + Phase 2 & 3 overhaul: real unit qty, Net Delivered Sales, zero-pollution Exchange tracking, 4-rail bank reconciliation, Monthly P&L filters/chart/CSV, Tab 2–6 upgrades, Pack decoupling, GraphQL parity; 93 Vitest files / 1,013 tests)  
+> **Last Verified**: 2026-12-30 (Accounts & Tally ERP bugfixes + re-enabled `/accounts` under `Finance & reporting`: fixed GST Register duplicate drafts, Financial Events real-sale & C2P detection, Monthly Closing exchange/duplicate voucher guards, freight upload date regex; 94 Vitest files / 1,019 tests)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -305,6 +305,17 @@ cmd.exe /c "cd frontend && npm run build"
   - **Tab 4 (Customer LTV) & Tab 5 (Distribution):** Normalized Indian mobile numbers, all 6 RFM segment cards (`Champions`, `Loyal`, `Potential`, `New`, `At Risk`, `Cannot Lose`), non-cancelled/RTO LTV & repeat counts, server-side search/segment filter/pagination + full cohort CSV export, removed `/agency-account-strategist` header leak; honest `NOT_SCHEDULED`/`MANUAL` distribution cards (**no daily/weekly automated email crons**), working CSV log export, HTML-escaped notes, forwarded `senderEmail`, wired HTML preview modal, removed `STGCRM` branding and hardcoded `management@youthnic.com`.
   - **Tab 6 (Account Team Report), Remittances & GraphQL:** Decoupled `GET /api/accounts/pack/checks` (`buildMonthlyPackData`) and `GET /api/accounts/pack/file` (`renderPackWorkbook`) from building all 6 Excel workbooks & ZIP; surfaced Unit Qty (`salesQty`, `returnsQty`, `rtoQty`, `exchangesQty`); kept Account Team Report email flow unchanged and kept `Accounts.tsx` hidden (`/accounts` -> `/remittance`); added 4-rail server-computed pending unremitted summary strip on `/remittance`; aligned GraphQL `dashboardSummary` with IST `dashboardPeriodRange` + `isRealSaleOrder` + `isPrepaidOrder`.
 - **Verification:** `prisma generate`, backend `tsc --noEmit` & `tsc`, frontend `tsc -b` & `vite build`, and full Vitest suite (`93` files / `1,013` tests passed). Live PostgreSQL spot-check and browser rendering checks remain for staging/post-deploy verification.
+
+### 2026-12-30 — Accounts & Tally Bugfixes + `/accounts` Re-Enabled under `Finance & reporting`
+- **Backend Accounting Accuracy Fixes (`src/modules/accounts/gst-register.service.ts`, `financial-event.service.ts`, `monthly-closing.service.ts`, `accounts-report.service.ts`, `src/routes/accounts.ts`):**
+  - `buildGstRegister` now filters via `isRealSaleOrder()` (excluding both `-EX-FWD` exchanges and `duplicate_draft_of:*` clones from sales and returns).
+  - `financialEventService.syncFinancialEvents` skips `!isRealSaleOrder(order)` and uses `!isPrepaidOrder(order)` so C2P converted orders are not misclassified as `DELHIVERY_COD`.
+  - `monthlyClosingService.closeMonth` skips `!isRealSaleOrder(order)` when posting sales invoices and excludes `isExchange: true` / non-real-sale returns when posting credit notes.
+  - Fixed broken double-escaped date regex `/^\\d{4}-\\d{2}-\\d{2}$/` -> `/^\d{4}-\d{2}-\d{2}$/` on `POST /api/accounts/freight/upload`, and wired `invalidateDashboardStatsCache()` into `/closing/close` and `/freight/upload`.
+  - Added `totalQty` per state and in `totals` on `buildStateAccountingSummary`.
+- **`Accounts.tsx` Cleanup & Navigation (`frontend/src/pages/Accounts.tsx`, `frontend/src/App.tsx`, `frontend/src/components/Layout.tsx`, `frontend/src/shared/api-accounts.ts`):**
+  - Removed duplicate `MonthlyReportsTab` (linking to Reports `/analytics` for the 12th Monthly Pack), removed unused `runNow`/`remittedAt`/`recipients` state, added `Orders (Qty)` + `<tfoot>` totals to Settlement Bridge & Tally Ledger Matrix, replaced `var(--border)` with `var(--line)`, added `role="tablist"` / `aria-selected` / `aria-pressed`, exported named `Accounts`, and mounted `/accounts` under **Finance & reporting → Accounts & Tally**.
+- **Verification:** backend `tsc --noEmit` & `tsc`, frontend `tsc -b` & `vite build` (231 modules), and full Vitest suite (**94/94 files, 1,019/1,019 tests passed**, incl. new `tests/accounts-tally-fixes.spec.ts`).
 
 ---
 

@@ -147,6 +147,7 @@ export interface StateAccountingRow {
   state: string
   gstStateCode?: string
   orderCount: number
+  totalQty?: number
   openingBalance?: number
   grossSales: number
   taxableSales?: number
@@ -182,6 +183,7 @@ export interface StateAccountingRow {
 
 export interface StateAccountingTotals {
   totalOrders: number
+  totalQty?: number
   openingBalance?: number
   grossSales: number
   taxableSales?: number

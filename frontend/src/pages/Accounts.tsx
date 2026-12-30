@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   apiError,
@@ -23,14 +24,7 @@ import {
   syncProviderBills,
   syncGmailSettlements,
   downloadGstRegister,
-  getPackChecks,
-  downloadPack,
-  downloadPackFile,
-  sendPack,
-  PACK_FILE_NAMES,
   importAccountsFile,
-  runAccountsNow,
-  saveAccountsRecipients,
   type AccountsImportKind,
   type AccountsImportResult,
   type ProviderCode,
@@ -56,8 +50,7 @@ function defaultMonth(): string {
   return `${year}-${String(month).padStart(2, '0')}`
 }
 
-
-type AccountsTab = 'reports' | 'sales' | 'charges' | 'payments' | 'tally'
+type AccountsTab = 'sales' | 'charges' | 'payments' | 'tally'
 
 const UPLOADS: Array<{
   kind: AccountsImportKind
@@ -99,7 +92,6 @@ function UploadCard({ upload, onDone }: { upload: (typeof UPLOADS)[number]; onDo
   const [file, setFile] = useState<File | null>(null)
   const [utr, setUtr] = useState('')
   const [remittanceRef, setRemittanceRef] = useState('')
-  const [remittedAt, setRemittedAt] = useState('')
   const [result, setResult] = useState<AccountsImportResult | null>(null)
 
   const mutation = useMutation({
@@ -108,7 +100,7 @@ function UploadCard({ upload, onDone }: { upload: (typeof UPLOADS)[number]; onDo
       return importAccountsFile(
         upload.kind,
         file,
-        upload.withRemittanceFields ? { utr: utr.trim() || undefined, remittanceRef: remittanceRef.trim() || undefined, remittedAt: remittedAt || undefined } : undefined
+        upload.withRemittanceFields ? { utr: utr.trim() || undefined, remittanceRef: remittanceRef.trim() || undefined } : undefined
       )
     },
     onSuccess: (data) => {
@@ -346,135 +338,12 @@ function ProviderBillsTab({ month }: { month: string }) {
   )
 }
 
-const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Net sales (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
-
-/** The monthly accounts pack: checks, downloads (same as the 12th email) and send. */
-function MonthlyReportsTab({ month }: { month: string }) {
-  const toast = useToast()
-  const queryClient = useQueryClient()
-  const checks = useQuery({ queryKey: ['pack-checks', month], queryFn: () => getPackChecks(month), staleTime: 60_000 })
-  const zip = useMutation({
-    mutationFn: () => downloadPack(month),
-    onError: (error) => toast.toast('error', apiError(error)),
-  })
-  const file = useMutation({
-    mutationFn: (n: number) => downloadPackFile(month, n),
-    onError: (error) => toast.toast('error', apiError(error)),
-  })
-  const send = useMutation({
-    mutationFn: (force: boolean) => sendPack(month, force),
-    onSuccess: (r) => {
-      toast.toast(r.held ? 'error' : 'success', r.held
-        ? `Checks failed: pack held and sent to ${r.sentTo.join(', ')} for review.`
-        : `Pack sent to ${r.sentTo.join(', ')}${r.ccTo.length ? ` (CC ${r.ccTo.join(', ')})` : ''}.`)
-      queryClient.invalidateQueries({ queryKey: ['pack-checks', month] })
-    },
-    onError: (error) => toast.toast('error', apiError(error)),
-  })
-  const d = checks.data
-  const confirmSend = () => {
-    if (!d) return
-    const failed = d.checks.filter((c) => !c.passed).length
-    const msg = failed
-      ? `${failed} check(s) failed for ${d.label}. Send to the accounts team anyway (marked "sent with failed checks")?`
-      : `Send the ${d.label} pack to ${d.recipients.to.join(', ')}${d.recipients.cc.length ? ` (CC ${d.recipients.cc.join(', ')})` : ''}?`
-    if (window.confirm(msg)) send.mutate(failed > 0)
-  }
-  const roll = d ? [
-    ['Opening outstanding', d.roll.opening], ['+ Sales', d.roll.sales], ['− Returns', d.roll.returns],
-    ['− Deductions from payouts', d.roll.deductions], ['− Payments received (net of refunds)', d.roll.receipts], ['= Closing outstanding', d.roll.closing],
-  ] as Array<[string, number]> : []
-
-  return (
-    <div style={{ display: 'grid', gap: '16px' }}>
-      <Panel>
-        <PanelHeading
-          eyebrow={`Accounts pack · ${month}`}
-          title={d ? (d.passed ? 'All checks passed' : `${d.checks.filter((c) => !c.passed).length} check(s) failed`) : 'Checking the month…'}
-          action={
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <Button className="button-secondary" loading={zip.isPending} onClick={() => zip.mutate()}>
-                <Icon name="download" size={14} />
-                Download ZIP
-              </Button>
-              <Button className="button-primary" loading={send.isPending} disabled={!d} onClick={confirmSend}>
-                <Icon name="mail" size={14} />
-                Send to accounts team
-              </Button>
-            </div>
-          }
-        />
-        {checks.isLoading && <LoadingState label="Building the six reports and running the checks…" />}
-        {checks.isError && <ErrorBox message={apiError(checks.error)} />}
-        {d && (
-          <>
-            <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '6px', fontSize: '13px' }}>
-              {d.checks.map((c) => (
-                <li key={c.id} style={{ display: 'flex', gap: '8px' }}>
-                  <strong style={{ color: c.passed ? 'var(--tone-success-fg)' : 'var(--tone-danger-fg)', minWidth: '38px' }}>{c.passed ? 'PASS' : 'FAIL'}</strong>
-                  <span>{c.name}<span style={{ color: 'var(--muted)' }}> · {c.detail}</span></span>
-                </li>
-              ))}
-            </ul>
-            {d.warnings.length > 0 && (
-              <ul style={{ margin: '12px 0 0', paddingLeft: '18px', fontSize: '12px', color: 'var(--muted)' }}>
-                {d.warnings.map((w) => <li key={w}>{w}</li>)}
-              </ul>
-            )}
-            <p style={{ margin: '12px 0 0', fontSize: '12px', color: 'var(--muted)' }}>
-              {d.status.sent
-                ? `Sent to the accounts team on ${formatDate(d.status.sent.sentAt)} (${d.status.sent.to.join(', ')})${d.status.sent.forced ? ', with failed checks' : ''}.`
-                : d.status.held
-                  ? `Held on ${formatDate(d.status.held.heldAt)}: sent to ${d.status.held.to.join(', ')} for review, not to the accounts team.`
-                  : `Not sent yet. Goes out automatically on the ${d.reportDay}th at 09:00 IST to ${d.recipients.to.join(', ')}${d.recipients.cc.length ? ` (CC ${d.recipients.cc.join(', ')})` : ''}; if a check fails it is held and sent to ${d.recipients.hold.join(', ')} only.`}
-            </p>
-          </>
-        )}
-      </Panel>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
-        <Panel>
-          <PanelHeading eyebrow="Reports" title="Download one report" />
-          <div style={{ display: 'grid', gap: '8px' }}>
-            {PACK_FILE_NAMES.map((name, i) => (
-              <div key={name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-                <span>{String(i + 1).padStart(2, '0')} · {PACK_FILE_LABELS[i]}</span>
-                <Button className="button-secondary button-small" loading={file.isPending && file.variables === i + 1} onClick={() => file.mutate(i + 1)}>
-                  <Icon name="download" size={13} />
-                  .xlsx
-                </Button>
-              </div>
-            ))}
-          </div>
-        </Panel>
-        <Panel>
-          <PanelHeading eyebrow="Reconciliation" title="Roll-forward" />
-          {d ? (
-            <table className="data-table">
-              <tbody>
-                {roll.map(([label, value]) => (
-                  <tr key={label}>
-                    <td style={{ fontWeight: label.startsWith('=') ? 700 : 400 }}>{label}</td>
-                    <td className="amount-cell" style={{ fontWeight: label.startsWith('=') ? 700 : 400 }}>{formatMoney(value)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p style={{ fontSize: '13px', color: 'var(--muted)' }}>Waiting for the checks.</p>
-          )}
-        </Panel>
-      </div>
-    </div>
-  )
-}
-
-export default function AccountsPage() {
-  useDocumentTitle('Payments & Accounts (Tally ERP)')
+export function Accounts() {
+  useDocumentTitle('Accounts & Tally ERP')
   const toast = useToast()
   const queryClient = useQueryClient()
   const [month, setMonth] = useState(defaultMonth)
-  const [activeTab, setActiveTab] = useState<AccountsTab>('reports')
+  const [activeTab, setActiveTab] = useState<AccountsTab>('sales')
   const [matrixView, setMatrixView] = useState<'bridge' | 'ledger' | 'expenses' | 'contribution'>('bridge')
   const [stateFilter, setStateFilter] = useState<string>('')
 
@@ -523,16 +392,6 @@ export default function AccountsPage() {
     queryFn: getFreightBills,
     enabled: activeTab === 'charges',
   })
-
-  const [recipients, setRecipients] = useState('')
-  const [ccRecipients, setCcRecipients] = useState('')
-
-  useEffect(() => {
-    if (stateAccounting.data?.recipients) {
-      setRecipients(stateAccounting.data.recipients.to.join(', '))
-      setCcRecipients(stateAccounting.data.recipients.cc.join(', '))
-    }
-  }, [stateAccounting.data?.recipients])
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['accounts-overview'] })
@@ -592,18 +451,9 @@ export default function AccountsPage() {
   })
 
   const email = useMutation({
-    mutationFn: () => emailAccountsReport(month, recipients, ccRecipients),
+    mutationFn: () => emailAccountsReport(month),
     onSuccess: (data) => {
       toast.toast('success', `Tally report emailed to ${data.sentTo.join(', ')}${data.ccTo?.length ? ` (CC: ${data.ccTo.join(', ')})` : ''}.`)
-      refresh()
-    },
-    onError: (error) => toast.toast('error', apiError(error)),
-  })
-
-  const saveRecipientsMutation = useMutation({
-    mutationFn: () => saveAccountsRecipients(recipients, ccRecipients),
-    onSuccess: (data) => {
-      toast.toast('success', `Recipients updated: To: ${data.recipients.join(', ')} · CC: ${data.ccRecipients?.join(', ') || 'None'}`)
       refresh()
     },
     onError: (error) => toast.toast('error', apiError(error)),
@@ -618,28 +468,22 @@ export default function AccountsPage() {
     onError: (error) => toast.toast('error', apiError(error)),
   })
 
-  const runNow = useMutation({
-    mutationFn: runAccountsNow,
-    onSuccess: (data) => {
-      toast.toast('success', `${data.closed} order(s) moved to Payment Received · ${data.shippingEstimates} shipping estimate(s) fetched.`)
-      refresh()
-    },
-    onError: (error) => toast.toast('error', apiError(error)),
-  })
-
   const stateData = stateAccounting.data
   const tbData = trialBalanceQuery.data
 
-  const tabs: Array<{ key: AccountsTab; label: string; icon: any }> = [
-    { key: 'reports', label: 'Monthly Reports', icon: 'download' },
-    { key: 'sales', label: 'Sales & Returns', icon: 'table' },
-    { key: 'charges', label: 'Charges & Bills', icon: 'truck' },
-    { key: 'payments', label: 'Payments', icon: 'check-circle' },
-    { key: 'tally', label: 'Tally & Ledger', icon: 'file-text' },
+  const tabs: Array<{ key: AccountsTab; label: string }> = [
+    { key: 'sales', label: 'Sales & Settlement Bridge' },
+    { key: 'charges', label: 'Charges & Provider Bills' },
+    { key: 'payments', label: 'Bank & Reconcile' },
+    { key: 'tally', label: 'Tally & Ledger' },
   ]
 
   const tiles = stateData ? [
-    { label: 'Orders placed', value: stateData.totals.totalOrders, tone: 'var(--ink)' },
+    {
+      label: 'Orders & units',
+      value: `${stateData.totals.totalOrders.toLocaleString('en-IN')}${stateData.totals.totalQty !== undefined ? ` · ${stateData.totals.totalQty.toLocaleString('en-IN')} qty` : ''}`,
+      tone: 'var(--ink)',
+    },
     { label: 'Opening balance (B/F)', value: formatMoney(stateData.totals.openingBalance || 0), tone: 'var(--muted-light)' },
     { label: 'Gross sales in period', value: formatMoney(stateData.totals.grossSales), tone: 'var(--ink)' },
     { label: 'Returns deducted', value: `-${formatMoney(stateData.totals.returnsDeducted)}`, tone: 'var(--tone-danger-fg)' },
@@ -652,12 +496,18 @@ export default function AccountsPage() {
     <>
       <PageIntro
         eyebrow="Financial Operations & Tally ERP"
-        title="Accounts"
-        description="Monthly reports for the accounts team, charges and provider bills, payments, and Tally."
+        title="Accounts & Tally"
+        description="State-wise settlement bridge, provider monthly tax bills, bank statement verification, and TallyPrime XML exports."
         action={
-          <FormField label="Accounting month">
-            <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
-          </FormField>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <Link to="/analytics" className="button button-secondary" style={{ textDecoration: 'none' }}>
+              <Icon name="mail" size={14} />
+              Monthly Pack (12th Email)
+            </Link>
+            <FormField label="Accounting month">
+              <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+            </FormField>
+          </div>
         }
       />
 
@@ -676,10 +526,13 @@ export default function AccountsPage() {
       )}
 
       {/* Tab Navigation */}
-      <div style={{ display: 'flex', gap: '4px', borderBottom: '2px solid var(--line)', marginBottom: '20px', overflowX: 'auto' }}>
+      <div role="tablist" aria-label="Accounts sections" style={{ display: 'flex', gap: '4px', borderBottom: '2px solid var(--line)', marginBottom: '20px', overflowX: 'auto' }}>
         {tabs.map((t) => (
           <button
             key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.key}
             onClick={() => setActiveTab(t.key)}
             style={{
               padding: '10px 16px',
@@ -699,34 +552,16 @@ export default function AccountsPage() {
         ))}
       </div>
 
-      {activeTab === 'reports' && (
-        <div style={{ display: 'grid', gap: '16px' }}>
-          <MonthlyReportsTab month={month} />
-          <Panel>
-            <PanelHeading eyebrow="Recipients" title="Who gets the pack on the 12th" />
-            <FormField label="To" hint="Accounts team">
-              <input value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="accounts2@vbexports.co.in" />
-            </FormField>
-            <FormField label="CC" hint="Comma-separated">
-              <input value={ccRecipients} onChange={(e) => setCcRecipients(e.target.value)} placeholder="returnorders@vbexports.co.in, vaibhav@vbexports.co.in" />
-            </FormField>
-            <Button className="button-secondary button-small" style={{ marginTop: '8px' }} loading={saveRecipientsMutation.isPending} onClick={() => saveRecipientsMutation.mutate()}>
-              Save recipients
-            </Button>
-          </Panel>
-        </div>
-      )}
-
       {activeTab === 'sales' && (overview.isLoading || stateAccounting.isLoading) && <LoadingState label="Loading accounting ledger…" />}
       {activeTab === 'sales' && (overview.isError || stateAccounting.isError) && <ErrorBox message={apiError(overview.error || stateAccounting.error)} />}
 
       {/* TAB 1: State-Wise Matrix & Settlement Bridge */}
       {activeTab === 'sales' && stateData && (
         <Panel className="table-panel" style={{ marginBottom: '20px', border: '1px solid var(--tone-info-border)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--border)', flexWrap: 'wrap', gap: '12px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--line)', flexWrap: 'wrap', gap: '12px' }}>
             <div>
               <div style={{ fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', fontWeight: 600 }}>
-                Reconciliation & Financial Operations ({stateData.label})
+                Reconciliation &amp; Financial Operations ({stateData.label})
               </div>
               <h3 style={{ margin: '4px 0 0', fontSize: '18px', fontWeight: 700, color: 'var(--ink)' }}>
                 {matrixView === 'bridge' && 'State-Wise Settlement Bridge (Actual Bank & Payout Reconcile)'}
@@ -736,78 +571,40 @@ export default function AccountsPage() {
               </h3>
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', background: 'var(--surface-elevated)', padding: '2px', borderRadius: '6px' }}>
-                <button
-                  type="button"
-                  onClick={() => setMatrixView('bridge')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '4px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: matrixView === 'bridge' ? 700 : 500,
-                    background: matrixView === 'bridge' ? 'var(--blue)' : 'transparent',
-                    color: matrixView === 'bridge' ? '#ffffff' : 'var(--muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Settlement Bridge (View A)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMatrixView('ledger')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '4px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: matrixView === 'ledger' ? 700 : 500,
-                    background: matrixView === 'ledger' ? 'var(--blue)' : 'transparent',
-                    color: matrixView === 'ledger' ? '#ffffff' : 'var(--muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Tally Ledger Matrix
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMatrixView('expenses')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '4px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: matrixView === 'expenses' ? 700 : 500,
-                    background: matrixView === 'expenses' ? 'var(--blue)' : 'transparent',
-                    color: matrixView === 'expenses' ? '#ffffff' : 'var(--muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Expenses (View B)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMatrixView('contribution')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '4px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: matrixView === 'contribution' ? 700 : 500,
-                    background: matrixView === 'contribution' ? 'var(--blue)' : 'transparent',
-                    color: matrixView === 'contribution' ? '#ffffff' : 'var(--muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Contribution (View C)
-                </button>
+              <div role="group" aria-label="Accounting matrix view" style={{ display: 'flex', background: 'var(--surface-elevated)', padding: '2px', borderRadius: '6px' }}>
+                {([
+                  ['bridge', 'Settlement Bridge (View A)'],
+                  ['ledger', 'Tally Ledger Matrix'],
+                  ['expenses', 'Expenses (View B)'],
+                  ['contribution', 'Contribution (View C)'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={matrixView === key}
+                    onClick={() => setMatrixView(key)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: matrixView === key ? 700 : 500,
+                      background: matrixView === key ? 'var(--blue)' : 'transparent',
+                      color: matrixView === key ? '#ffffff' : 'var(--muted)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               <input
                 type="text"
+                aria-label="Filter states"
                 placeholder="Filter by state..."
                 value={stateFilter}
                 onChange={(e) => setStateFilter(e.target.value)}
-                style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '4px', border: '1px solid var(--border)', width: '150px' }}
+                style={{ padding: '6px 10px', fontSize: '12px', borderRadius: '4px', border: '1px solid var(--line)', width: '150px' }}
               />
             </div>
           </div>
@@ -823,7 +620,7 @@ export default function AccountsPage() {
                   <tr>
                     <th>State</th>
                     <th style={{ textAlign: 'center' }}>POS</th>
-                    <th style={{ textAlign: 'center' }}>Orders</th>
+                    <th style={{ textAlign: 'center' }}>Orders (Qty)</th>
                     <th style={{ textAlign: 'right' }}>Opening (B/F)</th>
                     <th style={{ textAlign: 'right' }}>Gross Sales</th>
                     <th style={{ textAlign: 'right' }}>Cancelled</th>
@@ -848,7 +645,10 @@ export default function AccountsPage() {
                         <tr key={s.state}>
                           <td><strong>{s.state}</strong></td>
                           <td style={{ textAlign: 'center', fontSize: '12px', color: 'var(--muted)' }}>{s.gstStateCode || '—'}</td>
-                          <td style={{ textAlign: 'center' }}>{s.orderCount}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            {s.orderCount}
+                            {s.totalQty !== undefined && <span style={{ color: 'var(--muted)', fontSize: '11.5px' }}> ({s.totalQty})</span>}
+                          </td>
                           <td className="amount-cell" style={{ color: 'var(--muted)' }}>{formatMoney(s.openingOutstanding || s.openingBalance || 0)}</td>
                           <td className="amount-cell">{formatMoney(s.grossOrderSales || s.grossSales)}</td>
                           <td className="amount-cell" style={{ color: (s.cancelledOrders || 0) > 0 ? 'var(--tone-warning-fg)' : 'inherit' }}>
@@ -883,6 +683,29 @@ export default function AccountsPage() {
                       );
                     })}
                 </tbody>
+                {!stateFilter && (
+                  <tfoot>
+                    <tr style={{ background: 'var(--panel)', fontWeight: 700, borderTop: '2px solid var(--line)' }}>
+                      <td colSpan={2}>TOTAL ({stateData.states.length} states)</td>
+                      <td style={{ textAlign: 'center' }}>
+                        {stateData.totals.totalOrders}
+                        {stateData.totals.totalQty !== undefined && <span style={{ color: 'var(--muted)', fontSize: '11.5px' }}> ({stateData.totals.totalQty})</span>}
+                      </td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.openingOutstanding ?? stateData.totals.openingBalance ?? 0)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.grossOrderSales ?? stateData.totals.grossSales)}</td>
+                      <td className="amount-cell">{(stateData.totals.cancelledOrders || 0) > 0 ? ('-' + formatMoney(stateData.totals.cancelledOrders || 0)) : '₹0.00'}</td>
+                      <td className="amount-cell">{(stateData.totals.rtoAdjustments || 0) > 0 ? ('-' + formatMoney(stateData.totals.rtoAdjustments || 0)) : '₹0.00'}</td>
+                      <td className="amount-cell">{(stateData.totals.customerReturns ?? stateData.totals.returnsDeducted) > 0 ? ('-' + formatMoney(stateData.totals.customerReturns ?? stateData.totals.returnsDeducted)) : '₹0.00'}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.expectedGrossSettlement || 0)}</td>
+                      <td className="amount-cell">-{formatMoney((stateData.totals.gokwikEasebuzzFeeDeducted || 0) + (stateData.totals.phonepeFeeDeducted || 0))}</td>
+                      <td className="amount-cell">-{formatMoney(stateData.totals.codSettlementDeductions || 0)}</td>
+                      <td className="amount-cell" style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(stateData.totals.netExpectedBankSettlement || 0)}</td>
+                      <td className="amount-cell" style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(stateData.totals.verifiedPaymentReceived ?? stateData.totals.paymentReceived)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.outstandingSettlement ?? stateData.totals.closingBalance ?? stateData.totals.outstanding)}</td>
+                      <td>—</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           )}
@@ -895,7 +718,7 @@ export default function AccountsPage() {
                   <tr>
                     <th>State</th>
                     <th style={{ textAlign: 'center' }}>GST POS</th>
-                    <th style={{ textAlign: 'center' }}>Orders</th>
+                    <th style={{ textAlign: 'center' }}>Orders (Qty)</th>
                     <th style={{ textAlign: 'right' }}>Opening (B/F)</th>
                     <th style={{ textAlign: 'right' }}>Gross Sales</th>
                     <th style={{ textAlign: 'right' }}>Taxable</th>
@@ -916,7 +739,10 @@ export default function AccountsPage() {
                         <tr key={s.state}>
                           <td><strong>{s.state}</strong></td>
                           <td style={{ textAlign: 'center', fontSize: '12px', color: 'var(--muted)' }}>{s.gstStateCode || '—'}</td>
-                          <td style={{ textAlign: 'center' }}>{s.orderCount}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            {s.orderCount}
+                            {s.totalQty !== undefined && <span style={{ color: 'var(--muted)', fontSize: '11.5px' }}> ({s.totalQty})</span>}
+                          </td>
                           <td className="amount-cell" style={{ color: 'var(--muted)' }}>{formatMoney(s.openingBalance || 0)}</td>
                           <td className="amount-cell">{formatMoney(s.grossSales)}</td>
                           <td className="amount-cell">{formatMoney(s.taxableSales || 0)}</td>
@@ -936,6 +762,26 @@ export default function AccountsPage() {
                       );
                     })}
                 </tbody>
+                {!stateFilter && (
+                  <tfoot>
+                    <tr style={{ background: 'var(--panel)', fontWeight: 700, borderTop: '2px solid var(--line)' }}>
+                      <td colSpan={2}>TOTAL ({stateData.states.length} states)</td>
+                      <td style={{ textAlign: 'center' }}>
+                        {stateData.totals.totalOrders}
+                        {stateData.totals.totalQty !== undefined && <span style={{ color: 'var(--muted)', fontSize: '11.5px' }}> ({stateData.totals.totalQty})</span>}
+                      </td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.openingBalance || 0)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.grossSales)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.taxableSales || 0)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.gstAmount || 0)}</td>
+                      <td className="amount-cell">{stateData.totals.returnsDeducted > 0 ? ('-' + formatMoney(stateData.totals.returnsDeducted)) : '₹0.00'}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.netSales)}</td>
+                      <td className="amount-cell" style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(stateData.totals.paymentReceived)}</td>
+                      <td className="amount-cell">{formatMoney(stateData.totals.closingBalance ?? stateData.totals.outstanding)}</td>
+                      <td>—</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           )}
@@ -1402,7 +1248,12 @@ export default function AccountsPage() {
 
       {activeTab === 'payments' && (
         <div style={{ display: 'grid', gap: '16px', marginTop: '16px' }}>
-          <h2 style={{ fontSize: '16px', margin: '8px 0 0' }}>Bring in payments, settlements &amp; shipping charges</h2>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '8px' }}>
+            <h2 style={{ fontSize: '16px', margin: 0 }}>Bring in payments, settlements &amp; shipping charges</h2>
+            <Link to="/remittance" className="button button-secondary button-small" style={{ textDecoration: 'none' }}>
+              Open Payments &amp; Payouts Queue →
+            </Link>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
             {UPLOADS.map((upload) => (
               <UploadCard key={upload.kind} upload={upload} onDone={refresh} />
@@ -1424,3 +1275,5 @@ export default function AccountsPage() {
     </>
   )
 }
+
+export default Accounts

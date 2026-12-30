@@ -16,7 +16,7 @@ import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import { ledgerService } from './ledger.service';
 import { tallyIntegrationService } from './tally-integration.service';
-import { monthRange, previousMonth } from './accounts-helpers';
+import { isRealSaleOrder, monthRange, previousMonth } from './accounts-helpers';
 import { emailMonthlyReport } from './accounts-report.service';
 
 export interface MonthlyClosingReport {
@@ -66,6 +66,7 @@ export class MonthlyClosingService {
     });
 
     for (const order of periodOrders) {
+      if (!isRealSaleOrder(order)) continue;
       try {
         await ledgerService.postSalesInvoice({
           orderId: order.id,
@@ -78,15 +79,28 @@ export class MonthlyClosingService {
       }
     }
 
-    // 2. Ensure all returns processed in this period have credit note vouchers posted
+    // 2. Ensure all returns processed in this period have credit note vouchers posted (exchanges are never credit notes)
     const periodReturns = await prisma.return.findMany({
       where: {
         receivedAt: { gte: start, lt: end },
         returnStatus: { not: 'CANCELLED' },
+        isExchange: false,
+      },
+      include: {
+        order: {
+          select: {
+            shopifyOrderId: true,
+            shopifyOrderName: true,
+            paymentMethod: true,
+            tags: true,
+            paymentVerificationSource: true,
+          },
+        },
       },
     });
 
     for (const ret of periodReturns) {
+      if (ret.isExchange || (ret.order && !isRealSaleOrder(ret.order))) continue;
       try {
         await ledgerService.postCustomerReturnCreditNote({
           returnId: ret.id,

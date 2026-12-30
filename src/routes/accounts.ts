@@ -892,6 +892,7 @@ router.post('/closing/close', async (req: AuthenticatedRequest, res: Response): 
     const period = String(req.body?.period || previousMonth()).trim();
     const isProvisional = Boolean(req.body?.isProvisional);
     const result = await monthlyClosingService.closeMonth(period, req.user?.email || 'SYSTEM', isProvisional);
+    invalidateDashboardStatsCache();
     res.json(result);
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -1023,7 +1024,7 @@ router.post('/freight/upload', async (req: AuthenticatedRequest, res: Response):
       return;
     }
     const invNum = invoiceNumber.trim();
-    if (typeof rawDate !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(rawDate)) {
+    if (typeof rawDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
       res.status(400).json({ error: 'invoiceDate must use YYYY-MM-DD.' });
       return;
     }
@@ -1053,6 +1054,7 @@ router.post('/freight/upload', async (req: AuthenticatedRequest, res: Response):
       : freightEngineService.parseDelhiveryChargesRows(rows, invNum, invDate);
 
     const summary = await freightEngineService.processFreightInvoice(parsedCarrier, invNum, invDate, records);
+    invalidateDashboardStatsCache();
     res.json(summary);
   } catch (error: any) {
     res.status(400).json({ error: error.message });

@@ -4,7 +4,7 @@
 > **Sign-in**: Google account (Firebase) — the same account you use for the OMS.
 > **Last updated**: 2026-12-30 · Hindi version: [`APP_GUIDE_HI.md`](APP_GUIDE_HI.md)
 >
-> **Screenshots**: 49 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
+> **Screenshots**: 49 full-page captures with real data live in the folder **`../../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
 
 ---
 
@@ -70,7 +70,7 @@ Your morning page. Period tabs (7/30 days/all) change every number.
 
 **Daily use**: check Pending Payment, glance at the reconciliation bar, then go to Orders.
 
-![Home dashboard](../../app-screenshots/01-home.png)
+![Home dashboard](../../../app-screenshots/01-home.png)
 
 ### 3.2 Orders — `02-orders*.png`
 
@@ -97,7 +97,7 @@ Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB log
 - Select rows → **floating bulk bar**: bulk **Dispatch**, **Download labels**, **Download Labels + Invoices** (printed strictly Label → Invoice per order), cancel.
 - `#CONFIRMED` and `#DISPATCH_THIS` chips show approval state; payment logos (GoKwik/PhonePe/Delhivery/Velocity) show the channel.
 
-![Orders page](../../app-screenshots/02-orders.png)
+![Orders page](../../../app-screenshots/02-orders.png)
 
 ### 3.3 Order Detail — `03-order-detail.png`
 
@@ -114,7 +114,7 @@ Six tabs:
 
 Tab screenshots: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-payments.png` · `03-order-detail-tab-returns.png` · `03-order-detail-tab-details.png` · `03-order-detail-tab-packing-video.png`
 
-![Order detail](../../app-screenshots/03-order-detail.png)
+![Order detail](../../../app-screenshots/03-order-detail.png)
 
 ### 3.4 Returns — `04-returns.png`
 
@@ -126,7 +126,7 @@ Three segments only:
 
 Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
 
-![Returns](../../app-screenshots/04-returns.png)
+![Returns](../../../app-screenshots/04-returns.png)
 
 ### 3.5 Tracking — `05-tracking.png`
 
@@ -150,7 +150,7 @@ Compact two-panel helpdesk on `contact@youthnic.com` Gmail.
 
 More screenshots: ticket view `07-support-ticket.png` · Rules tab `07-support-rules.png` · Gmail tab `07-support-gmail.png`
 
-![Support desk](../../app-screenshots/07-support.png)
+![Support desk](../../../app-screenshots/07-support.png)
 
 ### 3.8 Communications — `08-communications.png`
 
@@ -164,7 +164,7 @@ Where COD money gets reconciled:
 - **4-rail pending summary strip**: GoKwik Prepaid · PhonePe Prepaid · Delhivery COD · Velocity COD — UTR-verified received vs pending.
 - Settlement imports (Easebuzz CSV/Gmail, PhonePe) and the Delhivery COD reconciliation ledger (Tools page) live close by.
 
-![Remittance](../../app-screenshots/09-remittance.png)
+![Remittance](../../../app-screenshots/09-remittance.png)
 
 ### 3.10 Reports / Analytics (Finance & reporting) — `10-analytics.png`
 
@@ -181,7 +181,7 @@ GST register (`/api/accounts/gst-register?month=`) and Tally exports are availab
 
 Tab screenshots: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
-![Analytics](../../app-screenshots/10-analytics.png)
+![Analytics](../../../app-screenshots/10-analytics.png)
 
 ### 3.11 Tools — `11-tools.png`
 
@@ -214,7 +214,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 > The link is the only credential — send it **only** to the order's own phone/email. Staff **Copy customer link** is unrestricted: paste it only into that customer's chat.
 
-![Return portal](../../app-screenshots/17-return-portal.png)
+![Return portal](../../../app-screenshots/17-return-portal.png)
 
 ---
 

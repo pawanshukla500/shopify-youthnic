@@ -4,7 +4,7 @@
 > **लॉगिन**: Google अकाउंट (Firebase) — वही अकाउंट जो आप OMS के लिए इस्तेमाल करते हैं।
 > **आख़िरी अपडेट**: 30-12-2026 · English संस्करण: [`APP_GUIDE.md`](APP_GUIDE.md)
 >
-> **स्क्रीनशॉट**: असली डेटा के 49 फ़ुल-पेज स्क्रीनशॉट **`../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
+> **स्क्रीनशॉट**: असली डेटा के 49 फ़ुल-पेज स्क्रीनशॉट **`../../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
 
 ---
 
@@ -70,7 +70,7 @@ Shopify ऑर्डर → OMS intake (New Order) → confirm → Ready to Disp
 
 **रोज़ का इस्तेमाल**: Pending Payment देखें, reconciliation bar पर नज़र, फिर Orders पर जाएँ।
 
-![Home dashboard](../../app-screenshots/01-home.png)
+![Home dashboard](../../../app-screenshots/01-home.png)
 
 ### 3.2 Orders — `02-orders*.png`
 
@@ -97,7 +97,7 @@ Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics
 - Rows select करें → **floating bulk bar**: bulk **Dispatch**, **Download labels**, **Download Labels + Invoices** (हर ऑर्डर का पहले Label → फिर Invoice), cancel।
 - `#CONFIRMED` और `#DISPATCH_THIS` chips approval दिखाते हैं; payment logos (GoKwik/PhonePe/Delhivery/Velocity) channel बताते हैं।
 
-![Orders page](../../app-screenshots/02-orders.png)
+![Orders page](../../../app-screenshots/02-orders.png)
 
 ### 3.3 Order Detail — `03-order-detail.png`
 
@@ -114,7 +114,7 @@ Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics
 
 Tabs के स्क्रीनशॉट: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-payments.png` · `03-order-detail-tab-returns.png` · `03-order-detail-tab-details.png` · `03-order-detail-tab-packing-video.png`
 
-![Order detail](../../app-screenshots/03-order-detail.png)
+![Order detail](../../../app-screenshots/03-order-detail.png)
 
 ### 3.4 Returns — `04-returns.png`
 
@@ -126,7 +126,7 @@ Tabs के स्क्रीनशॉट: `03-order-detail-tab-shipment.png` �
 
 RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **Record COD Refund** (masked bank/UPI details + audited **Reveal**)।
 
-![Returns](../../app-screenshots/04-returns.png)
+![Returns](../../../app-screenshots/04-returns.png)
 
 ### 3.5 Tracking — `05-tracking.png`
 
@@ -150,7 +150,7 @@ Shopify का कैटलॉग OMS में: titles, variants/SKU, images �
 
 और स्क्रीनशॉट: ticket view `07-support-ticket.png` · Rules tab `07-support-rules.png` · Gmail tab `07-support-gmail.png`
 
-![Support desk](../../app-screenshots/07-support.png)
+![Support desk](../../../app-screenshots/07-support.png)
 
 ### 3.8 Communications — `08-communications.png`
 
@@ -164,7 +164,7 @@ COD पैसों का हिसाब:
 - **4-rail pending summary strip**: GoKwik Prepaid · PhonePe Prepaid · Delhivery COD · Velocity COD — UTR-verified received vs pending।
 - Settlement import (Easebuzz CSV/Gmail, PhonePe) और Delhivery COD ledger (Tools पेज) पास में ही हैं।
 
-![Remittance](../../app-screenshots/09-remittance.png)
+![Remittance](../../../app-screenshots/09-remittance.png)
 
 ### 3.10 Reports / Analytics (Finance & reporting) — `10-analytics.png`
 
@@ -181,7 +181,7 @@ GST register और Tally export भी इसी पेज से।
 
 Tabs के स्क्रीनशॉट: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
-![Analytics](../../app-screenshots/10-analytics.png)
+![Analytics](../../../app-screenshots/10-analytics.png)
 
 ### 3.11 Tools — `11-tools.png`
 
@@ -214,7 +214,7 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 
 > Link ही एकमात्र credential है — इसे **सिर्फ़ उसी ऑर्डर के phone/email** पर भेजें। Staff वाला **Copy customer link** unrestricted है: सिर्फ़ उसी कस्टमर की chat में paste करें।
 
-![Return portal](../../app-screenshots/17-return-portal.png)
+![Return portal](../../../app-screenshots/17-return-portal.png)
 
 ---
 

@@ -91,14 +91,15 @@ describe("a courier's itemised bill", () => {
     ],
   }] as any;
   const ours = [
-    { category: 'Forward', provider: 'VELOCITY', total: 999, actual: true },
+    { category: 'Forward', provider: 'VELOCITY', total: 999, actual: true, reference: 'AWB1', date: IST('2027-01-05') },
     { category: 'Gateway', provider: 'EASEBUZZ', total: 5, actual: true },
   ] as ChargeLine[];
 
   it('replaces our entries and lists what does not match parcel by parcel', () => {
     const { charges, checks } = applyBillLines(ours, { orders, invoices }, '2027-01');
     expect(charges.map((c) => c.total)).toEqual([5, 70.8, 30, 40]);
-    expect(charges[1]).toMatchObject({ orderNo: '#1001', reference: 'AWB1', taxable: 60, gst: 10.8, actual: true });
+    expect(charges[1]).toMatchObject({ orderNo: '#1001', reference: 'AWB1', taxable: 60, gst: 10.8, actual: true, date: IST('2027-01-05') });
+    expect(charges[3].date).toEqual(IST('2027-02-01')); // no event of ours: the bill date
     expect(checks.get('VELOCITY')).toEqual({
       matched: 2,
       notFound: [{ reference: 'AWB9', ref: '#9999', total: 40 }],

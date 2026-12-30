@@ -254,6 +254,8 @@ export function applyBillLines(charges: ChargeLine[], data: Pick<PackData, 'orde
   for (const provider of PROVIDER_CODES) {
     const itemised = data.invoices.filter((i: any) => i.provider === provider && i.period === month && Array.isArray(i.lines) && i.lines.length);
     if (!itemised.length) continue;
+    // Keep the day each parcel was shipped or returned, where we have it; the bill date otherwise.
+    const dates = new Map(out.filter((c) => c.provider === provider).map((c) => [String(c.reference).split(' ').pop()!, c.date]));
     out = out.filter((c) => c.provider !== provider);
     const check: BillOrderCheck = { matched: 0, notFound: [], differs: [] };
     const parcels = new Map<string, { ref: string; billed: number; previous: number }>();
@@ -262,7 +264,7 @@ export function applyBillLines(charges: ChargeLine[], data: Pick<PackData, 'orde
         const orderNo = byAwb.get(line.awb)?.orderNo || byName.get(bareOrderRef(line.ref || ''));
         out.push({
           category: line.kind, provider, orderNo: orderNo || line.ref || '—', reference: line.awb || invoice.invoiceNumber,
-          date: invoice.invoiceDate, taxable: money(line.total - line.gst)!, gst: money(line.gst)!, total: money(line.total)!,
+          date: dates.get(line.awb) || invoice.invoiceDate, taxable: money(line.total - line.gst)!, gst: money(line.gst)!, total: money(line.total)!,
           actual: true, basis: `Bill ${invoice.invoiceNumber}`,
         });
         if (!line.awb) continue;

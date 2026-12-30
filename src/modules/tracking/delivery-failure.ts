@@ -64,15 +64,18 @@ const PICKED_UP = /picked[\s_-]*up|in[\s_-]*transit/i;
 
 type Scan = ReturnType<typeof scans>[number];
 
+/** Scans of the outward journey: what happened on the way back does not explain why it was sent back. */
+function forwardLeg(rows: Scan[]): Scan[] {
+  const rtoAt = rows.filter((r) => r.at && RTO_SCAN.test(r.text)).pop()?.at;
+  return rtoAt ? rows.filter((r) => !r.at || r.at <= rtoAt) : rows;
+}
+
 function evidence(shipment: any, rows: Scan[]): { cause: FailureCause; reason: string | null } {
   const stored = String(shipment?.failureReason || '').trim();
   const storedCause = causeIn(stored);
   if (storedCause) return { cause: storedCause, reason: stored };
 
-  // What happened on the way back does not explain why it was sent back.
-  const rtoAt = rows.filter((r) => r.at && RTO_SCAN.test(r.text)).pop()?.at;
-  for (const row of rows) {
-    if (rtoAt && row.at && row.at > rtoAt) continue;
+  for (const row of forwardLeg(rows)) {
     const cause = causeIn(row.text);
     if (cause) return { cause, reason: row.text };
   }
@@ -128,7 +131,7 @@ export function classifyDeliveryFailure(order: any): DeliveryFailure | null {
   const shipment = order.shipment;
   const rows = scans(shipment);
   const { cause, reason } = evidence(shipment, rows);
-  const auto = sideFor(cause, rows);
+  const auto = sideFor(cause, forwardLeg(rows));
   const manual = FAULT_SIDES.find((side) => side === shipment.faultSide);
 
   // Rows are newest first, so the last match is the first pickup scan.

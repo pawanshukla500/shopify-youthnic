@@ -34,6 +34,10 @@
   cursor: pointer;
 }
 
+@media (max-width: 768px) {
+  .leak-sides button { min-height: 44px; }
+}
+
 .leak-sides button strong { color: var(--ink); font-size: 16px; font-variant-numeric: tabular-nums; }
 .leak-sides button:hover { border-color: var(--border-strong); }
 .leak-sides button[aria-pressed='true'] { border-color: var(--blue); background: var(--tone-info-bg); }

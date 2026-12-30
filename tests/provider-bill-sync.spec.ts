@@ -267,5 +267,13 @@ describe('syncProviderBillsFromGmail', () => {
       ['900000000002', 'RTO', -5.9],
       ['', 'Other', 2.36],
     ]);
+
+    // A second fetch where storage fails keeps the files stored the first time.
+    prismaStub.providerInvoice.findUnique.mockResolvedValue({ documents: [{ path: 'bills/x', fileName: 'x.pdf' }] });
+    firebaseStub.uploadPrivateBuffer.mockRejectedValue(new Error('storage down'));
+    prismaStub.providerInvoice.upsert.mockClear();
+    const again = await syncProviderBillsFromGmail({});
+    expect(again.errors.join(' ')).toContain('was not stored in Firebase');
+    expect(prismaStub.providerInvoice.upsert.mock.calls.every(([args]) => !('documents' in args.update))).toBe(true);
   });
 });

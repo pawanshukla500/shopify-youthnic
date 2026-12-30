@@ -400,7 +400,7 @@ function ProviderBillsTab({ month }: { month: string }) {
                           <Icon name="close" size={13} />
                         </button>
                         {inv.files?.map((name, index) => (
-                          <button key={name} type="button" className="bill-file-link" title={name} onClick={() => openFile(inv.id, index)}>
+                          <button key={name} type="button" className="bill-file-link" title={name} aria-label={`Open ${name}`} onClick={() => openFile(inv.id, index)}>
                             {name.toLowerCase().endsWith('.xlsx') ? 'Excel' : 'PDF'}
                           </button>
                         ))}

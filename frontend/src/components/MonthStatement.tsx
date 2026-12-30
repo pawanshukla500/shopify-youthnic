@@ -74,12 +74,12 @@ export function MonthStatement({ rows, month }: { rows: StatementRow[]; month: s
       </div>
 
       <div style={{ padding: '0 22px 18px' }}>
-      <h4 style={{ margin: '14px 0 8px', fontSize: '14px' }}>Ads and other expenses for {monthName(month)}</h4>
+      <h3 style={{ margin: '14px 0 8px', fontSize: '14px' }}>Ads and other expenses for {monthName(month)}</h3>
       {items.map((item, index) => (
         <div key={`${item.label}-${index}`} style={{ display: 'flex', gap: '10px', alignItems: 'center', fontSize: '13px', marginBottom: '4px' }}>
           <span>{item.label}</span>
           <strong>{formatMoney(item.amount)}</strong>
-          <Button className="button-secondary button-small" disabled={save.isPending} onClick={() => save.mutate(items.filter((_, i) => i !== index))}>
+          <Button className="button-secondary button-small" aria-label={`Remove ${item.label}`} disabled={save.isPending} onClick={() => save.mutate(items.filter((_, i) => i !== index))}>
             Remove
           </Button>
         </div>

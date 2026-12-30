@@ -100,6 +100,11 @@ describe('delivery failure reading', () => {
     expect(classifyDeliveryFailure(neverOut)).toMatchObject({ cause: 'UNREACHABLE', side: 'COURIER' });
   });
 
+  it('does not count an out-for-delivery scan on the way back to the seller', () => {
+    const history = [scan('Out for Delivery', 1), scan('RTO Initiated', 6), scan('Customer not available', 8), scan('In Transit', 20)];
+    expect(classifyDeliveryFailure(returned(history))).toMatchObject({ cause: 'UNREACHABLE', side: 'COURIER' });
+  });
+
   it('ignores trouble on the return leg, and lets the team override the side', () => {
     const history = [scan('Damaged in transit', 1), scan('RTO Initiated - refused by consignee', 6)];
     expect(classifyDeliveryFailure(returned(history))).toMatchObject({ cause: 'REFUSED', side: 'CUSTOMER', sideSource: 'AUTO' });

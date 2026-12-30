@@ -538,7 +538,8 @@ async function saveSyncedBill(
   const data = {
     ...validated,
     ...(parsed.lines?.length ? { lines: parsed.lines as unknown as Prisma.InputJsonValue } : {}),
-    ...(documents.length ? { documents } : {}),
+    // A copy that failed on a re-fetch must not drop a file stored earlier.
+    ...(documents.length && (documents.length === files.length || !existing?.documents) ? { documents } : {}),
   };
   await prisma.providerInvoice.upsert({
     where: { provider_invoiceNumber: { provider: validated.provider, invoiceNumber: validated.invoiceNumber } },

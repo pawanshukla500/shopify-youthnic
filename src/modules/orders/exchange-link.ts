@@ -106,14 +106,14 @@ export async function linkExchangeReplacement(orderId: number, parentOrderName: 
   });
 
   // Treat the original's open return as this exchange, so it is not refunded as well.
-  // It is marked as already shipped, otherwise the exchange job would book a second replacement.
+  // It is never left PENDING, otherwise the exchange job would book a second replacement.
   const openReturn = parent.returns.find((r) => r.returnStatus !== 'CANCELLED' && r.refundStatus !== 'PROCESSED');
   if (openReturn && (!openReturn.isExchange || openReturn.exchangeForwardStatus === 'PENDING')) {
     await prisma.return.update({
       where: { id: openReturn.id },
       data: {
         isExchange: true,
-        exchangeForwardStatus: order.status === 'DELIVERED' ? 'DELIVERED' : 'IN_TRANSIT',
+        exchangeForwardStatus: order.status === 'DELIVERED' ? 'DELIVERED' : order.shipment?.waybillNumber ? 'IN_TRANSIT' : 'READY_FOR_DISPATCH',
         exchangeForwardAwb: order.shipment?.waybillNumber || null,
       },
     });

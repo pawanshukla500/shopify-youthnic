@@ -8,6 +8,7 @@ import delhiveryService from '../delhivery/delhivery.service';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
 import { codPortalLinkFor } from '../returns/portal-link';
+import { verifyIntent } from '../support/support-assistant';
 import {
   detectExchangeDispatchIssue,
   extractCandidateOrderNumbers,
@@ -137,7 +138,7 @@ export class ConversationAgentService {
 
     // Always pull sibling orders (e.g. #26YOU6924 <-> #26YOU6924-EX-FWD).
     if (matchedOrder?.shopifyOrderName) {
-      const baseName = String(matchedOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const baseName = String(matchedOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD|RS)$/i, '');
       const siblings = await prisma.order
         .findMany({
           where: {
@@ -172,6 +173,14 @@ export class ConversationAgentService {
       exchangeAlert,
       codPortalLink,
     });
+    // The model (or the keyword rules) proposes an intent; the customer's own words decide.
+    const verified = verifyIntent(rawAnalysis.intent, text.split('\n\n[Prior Youthnic reply')[0]);
+    if (verified !== rawAnalysis.intent) {
+      logger.info('[ConversationAgent] Intent corrected by verification', { from: rawAnalysis.intent, to: verified });
+      rawAnalysis.intent = verified as ConversationAnalysisPayload['intent'];
+      rawAnalysis.summary = '';
+      rawAnalysis.recommendedActions = [];
+    }
     const pipeline = executePipelineEnvelope({
       subject,
       rawBody: text,

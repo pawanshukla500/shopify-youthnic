@@ -25,12 +25,13 @@ import {
   updateSupportTicket,
   addSupportTicketComment,
   reanalyzeSupportTicket,
+  runSupportTicketAction,
   apiError,
 } from '../shared/api'
 import { Icon, LoadingState, Modal, PageIntro, Panel, PanelHeading, useDocumentTitle, useToast } from '../components/UI'
 import { GmailLogo } from '../components/GmailLogo'
 import { HelpdeskTicketView } from '../components/HelpdeskTicketView'
-import type { SupportAutomationConfig } from '../shared/types'
+import type { SupportActionType, SupportAutomationConfig } from '../shared/types'
 import { formatDate, formatMoney, carrierTrackingUrl, isVelocityCourier } from '../shared/lib'
 import './SupportDesk.css'
 
@@ -47,6 +48,7 @@ const DEFAULT_AUTOMATION: SupportAutomationConfig = {
   minConfidence: 0.9,
   autoAcknowledge: true,
   aiReturnAssistant: true,
+  autoCreateOrders: false,
 }
 
 function matchSourceLabel(matchedBy?: 'ORDER_NUMBER' | 'CUSTOMER_EMAIL' | 'THREAD' | 'KEYWORD'): string | null {
@@ -239,12 +241,28 @@ export function SupportDesk() {
     onSuccess: (res) => {
       toast.toast(
         'success',
-        `Updated ${res.updated} open ticket(s): ${res.refundDetected} refund status, ${res.exchangeCritical} critical exchange.`
+        `Updated ${res.updated} open ticket(s): ${res.refundDetected} refund status, ${res.exchangeCritical} critical exchange, ${res.flagged} with records to check.`
       )
       queryClient.invalidateQueries({ queryKey: ['support-emails'] })
       queryClient.invalidateQueries({ queryKey: ['support-email', selectedTicketId] })
     },
     onError: (err) => toast.toast('error', `Could not re-triage tickets: ${apiError(err)}`),
+  })
+
+  const actionMutation = useMutation({
+    mutationFn: ({ id, type }: { id: number; type: SupportActionType }) => runSupportTicketAction(id, type),
+    onSuccess: (res, { id }) => {
+      if (id === selectedTicketId) setReplyText(res.draft)
+      toast.toast(
+        'success',
+        res.result.alreadyDone ? 'This was already done. The draft has the details.' : 'Done. Check the draft and send it to the customer.'
+      )
+    },
+    onError: (err) => toast.toast('error', `Not done: ${apiError(err)}`),
+    onSettled: (_res, _err, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ['support-email', id] })
+      queryClient.invalidateQueries({ queryKey: ['support-emails'] })
+    },
   })
 
   const codFormMutation = useMutation({
@@ -728,6 +746,21 @@ export function SupportDesk() {
                 />
               </label>
 
+              <label className="support-rule-row" htmlFor="rule-auto-create" style={{ cursor: 'pointer' }}>
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--ink)' }}>Create orders without a click</div>
+                  <div style={{ fontSize: '12.5px', color: 'var(--muted)' }}>
+                    Once the customer confirms by email, books the return or exchange, or sends a returned cash on delivery parcel again. Anything unclear or conflicting waits for your team.
+                  </div>
+                </div>
+                <input
+                  id="rule-auto-create"
+                  type="checkbox"
+                  checked={automationDraft.autoCreateOrders}
+                  onChange={(e) => setAutomationDraft((prev) => ({ ...prev, autoCreateOrders: e.target.checked }))}
+                />
+              </label>
+
               <label className="support-rule-row" htmlFor="rule-auto-order-status" style={{ cursor: 'pointer' }}>
                 <div>
                   <div style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--ink)' }}>
@@ -1200,6 +1233,8 @@ export function SupportDesk() {
                 onReanalyze={handleReanalyzeWithMetaLlm}
                 reanalyzing={isReanalyzing}
                 onUpdateTicket={(patch) => updateTicketMutation.mutate({ id: activeTicket.id, patch })}
+                onRunAction={(type) => actionMutation.mutate({ id: activeTicket.id, type })}
+                runningAction={actionMutation.isPending}
                 onAddComment={async (body) => {
                   await commentMutation.mutateAsync({ id: activeTicket.id, body })
                 }}

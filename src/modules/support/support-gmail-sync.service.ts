@@ -26,6 +26,15 @@ import {
   findTicketId,
   planAssistantReply,
 } from './support-assistant';
+import { buildCaseFacts, RESHIP_CONFIRM_LINE } from './support-case';
+import {
+  isAddressConfirmation,
+  isDecline,
+  pendingSupportAction,
+  refreshCourierStatus,
+  reshipBlocker,
+  runSupportAction,
+} from './support-actions';
 import {
   buildThreadMessages,
   threadReplyHeaders,
@@ -403,7 +412,7 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     undefined;
 
   const orderInclude = {
-    shipment: true,
+    shipment: { include: { trackingLogs: { orderBy: { scannedAt: 'desc' as const }, take: 15 } } },
     items: true,
     returns: {
       orderBy: { createdAt: 'desc' as const },
@@ -412,19 +421,22 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     },
   };
 
-  const fullOrder = resolvedOrderId
-    ? await prisma.order.findUnique({
-        where: { id: resolvedOrderId },
-        include: orderInclude,
-      }).catch(() => (input.matchedOrderOverride?.id === resolvedOrderId ? input.matchedOrderOverride : null))
-    : null;
+  const loadOrder = async () =>
+    resolvedOrderId
+      ? await prisma.order
+          .findUnique({ where: { id: resolvedOrderId }, include: orderInclude })
+          .catch(() => (input.matchedOrderOverride?.id === resolvedOrderId ? input.matchedOrderOverride : null))
+      : null;
+  let fullOrder: any = await loadOrder();
+  // The reply quotes the courier, so read its latest scan first.
+  if (await refreshCourierStatus(fullOrder)) fullOrder = (await loadOrder()) || fullOrder;
 
   let relatedOrders: any[] = Array.isArray(input.relatedOrdersOverride) ? [...input.relatedOrdersOverride] : [];
   if (fullOrder && !relatedOrders.some((o) => o?.id === fullOrder.id)) {
     relatedOrders.unshift(fullOrder);
   }
   if (fullOrder?.shopifyOrderName) {
-    const baseName = String(fullOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+    const baseName = String(fullOrder.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD|RS)$/i, '');
     const siblings = await prisma.order
       .findMany({
         where: {
@@ -462,7 +474,29 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
           (fullOrder?.status === 'DELIVERED' && relatedOrders.filter(isSenders).length <= 1)
       );
   const assistantOrder = fullOrder && ownsOrder && meansThisOrder ? fullOrder : null;
-  const plan = exchangeAlert?.isCritical
+
+  // Verified facts: what the courier, the return, the money and any replacement records say.
+  const caseFacts = fullOrder
+    ? buildCaseFacts(fullOrder, { relatedOrders, senderEmail: input.fromEmail, customerText: cleanLatest })
+    : null;
+  // An answer to our "send it again to the same address?" question.
+  const reshipAnswer =
+    prevAi.reshipFlow?.stage === 'OFFERED' && ownsOrder
+      ? isAddressConfirmation(cleanLatest)
+        ? 'CONFIRMED'
+        : isDecline(cleanLatest)
+          ? 'DECLINED'
+          : 'NEEDS_AGENT'
+      : null;
+  const onlyOrderOfSender = relatedOrders.filter(isSenders).length <= 1;
+  const offerReship = Boolean(
+    caseFacts &&
+      ownsOrder &&
+      (meansThisOrder || (!named.length && onlyOrderOfSender)) &&
+      !prevAi.reshipFlow &&
+      !reshipBlocker(fullOrder, caseFacts, relatedOrders)
+  );
+  const plan = exchangeAlert?.isCritical || reshipAnswer
     ? null
     : await planAssistantReply({
         stage: prevAi.returnFlow?.stage,
@@ -477,13 +511,21 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
     ? 'EXCHANGE_REQUEST'
     : plan
       ? plan.category
-      : prevAi.returnFlow && existingTicket
+      : (prevAi.returnFlow || reshipAnswer) && existingTicket
         ? existingTicket.category
         : refundIntentDetected && (codPendingReturn || analysis.category === 'RETURN_REQUEST' || analysis.category === 'GENERAL_INQUIRY')
       ? 'REFUND_STATUS'
       : analysis.category;
 
-  const groundedDraft = plan
+  const reshipBody =
+    reshipAnswer === 'CONFIRMED'
+      ? 'Thank you for confirming. We are arranging your new order and will write here with the details.'
+      : reshipAnswer === 'DECLINED'
+        ? 'Understood, we will not send a new order. Reply here if you change your mind.'
+        : null;
+  const groundedDraft = reshipBody
+    ? composeAutoReply({ name: fromName, body: reshipBody })
+    : plan
     ? composeAutoReply({ name: fromName, body: plan.body })
     : fullOrder || exchangeAlert?.isCritical
     ? buildOrderGroundedReply({
@@ -494,6 +536,8 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         codPortalLink,
         lastYouthnicNote,
         latestCustomerText: cleanLatest,
+        caseFacts,
+        offerReship,
       })
     : analysis.suggestedReply;
 
@@ -555,6 +599,15 @@ export async function ingestSupportEmail(input: IngestSupportEmailInput) {
         }
       : {}),
     orderMeant: meansThisOrder,
+    caseFacts: caseFacts as any,
+    discrepancies: caseFacts?.discrepancies || [],
+    // What the AI said the customer wants, to compare with a person's correction.
+    aiIntent: finalCategory,
+    categorySetByAgent: false,
+    actionBlocked: null,
+    ...(reshipAnswer ? { reshipFlow: { stage: reshipAnswer, at: nowIso } } : {}),
+    ...(plan?.reason ? { returnReason: plan.reason } : {}),
+    ...(plan?.stage === 'CONFIRMED_EXCHANGE' ? { exchangeChoiceText: cleanLatest } : {}),
     // What the AI would say to this message; sending it is decided by the Gmail sync.
     assistant: plan ? { stage: plan.stage, needsHuman: plan.needsHuman, body: plan.body } : null,
     ...(input.matchedBy ? { matchedBy: input.matchedBy } : {}),
@@ -1094,7 +1147,7 @@ export class SupportGmailSyncService {
     }
 
     if (hit?.shopifyOrderName) {
-      const baseName = String(hit.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const baseName = String(hit.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD|RS)$/i, '');
       const siblings =
         (await prisma.order
           .findMany({
@@ -1138,8 +1191,9 @@ export class SupportGmailSyncService {
   }
 
   /**
-   * At most one email per inbound message: the AI return conversation, else a
-   * verified order-status answer (opt-in), else the ticket-number acknowledgement.
+   * At most one email per inbound message: the result of an order action (opt-in),
+   * else the AI return conversation, else a verified order-status answer (opt-in),
+   * else the ticket-number acknowledgement.
    */
   private async sendAutoReply(input: {
     ticket: any;
@@ -1171,16 +1225,50 @@ export class SupportGmailSyncService {
     }
     if (recentSends.length >= AUTO_SENDS_PER_SENDER_PER_DAY) return false;
 
-    const ai = (ticket.aiAnalysis as Record<string, any>) || {};
+    let ai = (ticket.aiAnalysis as Record<string, any>) || {};
     const assistant = ai.assistant;
     const order = ticket.order || null;
     const orderKey = `${AUTO_REPLY_DEDUP_PREFIX}${order?.id}`;
 
-    let kind: 'ASSISTANT' | 'STATUS' | 'ACK';
-    let text: string;
+    // A confirmed reshipment, return or exchange: create it first, then say what was done.
+    let actionMessage: string | null = null;
+    let actionError = '';
+    const action = automationConfig.autoCreateOrders ? pendingSupportAction(ai) : null;
     if (
+      action &&
+      !ai.agentTrace?.injectionFlagged &&
+      !ai.exchangeAlert?.isCritical &&
+      !(ai.discrepancies || []).length &&
+      ticket.sentiment !== 'FRUSTRATED' &&
+      !(await this.humanIsHandling(ticket))
+    ) {
+      try {
+        actionMessage = (await runSupportAction({ ticketId: ticket.id, type: action, actor: 'Auto' })).message;
+      } catch (error: any) {
+        actionError = String(error?.message || 'unknown error').slice(0, 200);
+        logger.warn('[SupportGmail] Order action left for a person', { ticketId: ticket.id, action, error: error?.message });
+      }
+      // The action writes to the ticket, so read it again before adding to it.
+      const fresh = await prisma.inboundEmail.findUnique({ where: { id: ticket.id } }).catch(() => null);
+      ai = (fresh?.aiAnalysis as Record<string, any>) || ai;
+      if (!actionMessage) {
+        ai = { ...ai, actionBlocked: `Not done automatically: ${actionError}` };
+        await prisma.inboundEmail.update({ where: { id: ticket.id }, data: { aiAnalysis: ai } });
+      }
+    }
+
+    let kind: 'ACTION' | 'ASSISTANT' | 'STATUS' | 'ACK';
+    let text: string;
+    if (actionMessage) {
+      kind = 'ACTION';
+      text = composeAutoReply({ name: ticket.fromName, body: actionMessage, ticketId: ticket.id, isNewTicket });
+    } else if (ai.actionBlocked && action && !isNewTicket) {
+      // Do not tell the customer anything is booked or passed on; a person takes it from here.
+      return false;
+    } else if (
       automationConfig.aiReturnAssistant &&
       assistant?.body &&
+      !(ai.discrepancies || []).length &&
       !ai.agentTrace?.injectionFlagged &&
       !ai.exchangeAlert?.isCritical &&
       ticket.sentiment !== 'FRUSTRATED'
@@ -1189,6 +1277,8 @@ export class SupportGmailSyncService {
       text = composeAutoReply({ name: ticket.fromName, body: assistant.body, ticketId: ticket.id, isNewTicket });
     } else if (
       !assistant &&
+      !ai.reshipFlow &&
+      !(ai.discrepancies || []).length &&
       order?.id &&
       (!input.matchedOrderId || order.id === input.matchedOrderId) &&
       String(order.customerEmail || '').trim().toLowerCase() === fromEmail &&
@@ -1232,13 +1322,13 @@ export class SupportGmailSyncService {
 
     const nowIso = new Date(now).toISOString();
     // An acknowledgement or a hand-off still needs a person, so the ticket stays open.
-    const answered = kind === 'STATUS' || (kind === 'ASSISTANT' && !assistant.needsHuman);
+    const answered = kind === 'ACTION' || kind === 'STATUS' || (kind === 'ASSISTANT' && !assistant.needsHuman);
     const nextMessages: TicketThreadMessage[] = [
       ...buildThreadMessages(ticket),
       {
         id: sendRes.gmailMessageId || `auto-${ticket.id}-${now}`,
         direction: 'OUTBOUND',
-        authorName: kind === 'ASSISTANT' ? 'Youthnic Assistant (AI)' : 'Youthnic Care (Auto)',
+        authorName: kind === 'ASSISTANT' || kind === 'ACTION' ? 'Youthnic Assistant (AI)' : 'Youthnic Care (Auto)',
         authorEmail: sendRes.fromEmail,
         subject: thread.subject,
         body: text,
@@ -1253,11 +1343,15 @@ export class SupportGmailSyncService {
         ...(answered ? { status: 'REPLIED', resolvedBy: 'Auto-Reply', replyText: text } : {}),
         ...(kind !== 'ACK' ? { repliedAt: new Date(nowIso) } : {}),
         // The draft just went out; after an acknowledgement it is still waiting for the team.
-        ...(kind === 'ASSISTANT' ? { suggestedReply: null } : {}),
+        ...(kind === 'ASSISTANT' || kind === 'ACTION' ? { suggestedReply: null } : {}),
         aiAnalysis: {
           ...ai,
           ...(sendRes.gmailThreadId ? { gmailThreadId: sendRes.gmailThreadId } : {}),
-          ...(kind === 'ASSISTANT' ? { returnFlow: { stage: assistant.stage, at: nowIso }, assistant: null } : {}),
+          ...(assistant && (kind === 'ASSISTANT' || kind === 'ACTION')
+            ? { returnFlow: { stage: assistant.stage, at: nowIso }, assistant: null }
+            : {}),
+          // The question is only open once it has actually been sent.
+          ...(text.includes(RESHIP_CONFIRM_LINE) ? { reshipFlow: { stage: 'OFFERED', at: nowIso } } : {}),
           threadMessages: nextMessages as any,
         },
       },

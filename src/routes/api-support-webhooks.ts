@@ -21,7 +21,24 @@ import {
   setSupportCutoverIso,
   threadReplyHeaders,
 } from '../modules/support/support-ticket-master';
-import { findTicketId } from '../modules/support/support-assistant';
+import { composeAutoReply, findTicketId, verifyIntent } from '../modules/support/support-assistant';
+import { buildCaseFacts, RESHIP_CONFIRM_LINE } from '../modules/support/support-case';
+import {
+  findRelatedOrders,
+  pendingSupportAction,
+  refreshCourierStatus,
+  reshipBlocker,
+  returnBlocker,
+  runSupportAction,
+  SupportActionBlocked,
+  type SupportActionType,
+} from '../modules/support/support-actions';
+import {
+  buildSupportExample,
+  evaluateExamples,
+  recentSupportExamples,
+  saveSupportExample,
+} from '../modules/ai/support-examples';
 import { mapCategoryToTicketType } from '../modules/ai/support-agent-pipeline';
 import supportGmailSyncService, {
   SupportGmailSendError,
@@ -398,7 +415,7 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
       include: {
         order: {
           include: {
-            shipment: true,
+            shipment: { include: { trackingLogs: { orderBy: { scannedAt: 'desc' }, take: 15 } } },
             items: true,
             returns: { orderBy: { createdAt: 'desc' }, include: { refundDetails: true } },
             emailLogs: {
@@ -445,10 +462,35 @@ const handle_get_support_emails_id = async (req: Request, res: Response): Promis
     const humanCheck = classifyNeedsHuman(email, automationConfig.minConfidence);
     const decorated = decorateTicketForHelpdesk(email);
 
+    let caseFile = null;
+    const caseOrder = (email as any).order;
+    if (caseOrder) {
+      const ai = (email.aiAnalysis as Record<string, any>) || {};
+      const related = await findRelatedOrders(caseOrder).catch(() => []);
+      const facts = buildCaseFacts(caseOrder, {
+        relatedOrders: related,
+        senderEmail: email.fromEmail,
+        customerText: ai.cleanLatestText,
+      });
+      caseFile = {
+        facts,
+        pendingAction: pendingSupportAction(ai),
+        reshipStage: ai.reshipFlow?.stage || null,
+        blockers: {
+          RESHIP: reshipBlocker(caseOrder, facts, related),
+          RETURN: returnBlocker(caseOrder),
+          EXCHANGE: returnBlocker(caseOrder),
+        },
+        actions: ai.actions || [],
+        actionBlocked: ai.actionBlocked || null,
+      };
+    }
+
     res.json({
       success: true,
       email: {
         ...decorated,
+        caseFile,
         codPortalLink,
         needsHuman: humanCheck.needsHuman,
         needsHumanReason: humanCheck.reason,
@@ -534,11 +576,17 @@ const handle_post_support_emails_id_reply = async (req: Request, res: Response):
         aiAnalysis: {
           ...prevAi,
           ...(gmailResult.gmailThreadId ? { gmailThreadId: gmailResult.gmailThreadId } : {}),
+          ...(String(replyText).includes(RESHIP_CONFIRM_LINE) ? { reshipFlow: { stage: 'OFFERED', at: nowIso } } : {}),
           threadMessages: nextMessages as any,
           comments: getTicketComments(ticket) as any,
         },
       },
     });
+
+    // A person sent this, so it is a reviewed example (personal data removed).
+    await saveSupportExample(
+      buildSupportExample({ ticket, order: ticket.order, finalReply: String(replyText), replyIndex: nextMessages.length })
+    ).catch((error) => logger.warn('Could not save the support example', { error: error?.message }));
 
     // 2b. Save 30-day learning lesson to Firestore + RTDB for this ticket & customer
     const issueSummary = prevAi.issueSummary || ticket.flagReason || ticket.subject;
@@ -1146,18 +1194,21 @@ const handle_post_support_automation = async (req: Request, res: Response): Prom
 const handle_post_support_emails_id_draft = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = parseInt(req.params.id, 10);
-    const ticket = await prisma.inboundEmail.findUnique({
-      where: { id },
-      include: {
-        order: {
-          include: {
-            shipment: true,
-            items: true,
-            returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } },
+    const loadTicket = () =>
+      prisma.inboundEmail.findUnique({
+        where: { id },
+        include: {
+          order: {
+            include: {
+              shipment: { include: { trackingLogs: { orderBy: { scannedAt: 'desc' }, take: 15 } } },
+              items: true,
+              returns: { orderBy: { createdAt: 'desc' }, take: 3, include: { refundDetails: true } },
+            },
           },
         },
-      },
-    });
+      });
+    let ticket = await loadTicket();
+    if (ticket && (await refreshCourierStatus(ticket.order))) ticket = (await loadTicket()) || ticket;
     if (!ticket) {
       res.status(404).json({ success: false, error: 'Support ticket not found.' });
       return;
@@ -1165,7 +1216,7 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
 
     let relatedOrders: any[] = ticket.order ? [ticket.order] : [];
     if (ticket.order?.shopifyOrderName) {
-      const baseName = String(ticket.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+      const baseName = String(ticket.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD|RS)$/i, '');
       const siblings = await prisma.order
         .findMany({
           where: {
@@ -1192,17 +1243,50 @@ const handle_post_support_emails_id_draft = async (req: Request, res: Response):
     const codPendingReturn = findCodReturnNeedingDetails(ticket.order);
     const codPortalLink = codPortalLinkFor(ticket.order, codPendingReturn?.id, ticket.fromEmail);
     const q = splitEmailQuotes(ticket.bodyText);
+    const ai = (ticket.aiAnalysis as Record<string, any>) || {};
+    // A person's choice stands; otherwise check the stored intent against the customer's words again.
+    const category = ai.categorySetByAgent || ai.returnFlow ? ticket.category : verifyIntent(ticket.category, q.latest);
+    const caseFacts = ticket.order
+      ? buildCaseFacts(ticket.order, { relatedOrders, senderEmail: ticket.fromEmail, customerText: q.latest })
+      : null;
+    const offerReship = Boolean(
+      caseFacts &&
+        isOrderContact(ticket.order, ticket.fromEmail) &&
+        !ai.reshipFlow &&
+        !reshipBlocker(ticket.order, caseFacts, relatedOrders)
+    );
 
     const draft = buildOrderGroundedReply({
       customerName: ticket.fromName,
-      category: ticket.category,
+      category,
       order: ticket.order,
       exchangeAlert,
       codPortalLink,
-      lastYouthnicNote: (ticket.aiAnalysis as any)?.lastYouthnicNote || q.lastYouthnicNote,
+      lastYouthnicNote: ai.lastYouthnicNote || q.lastYouthnicNote,
       latestCustomerText: q.latest,
+      caseFacts,
+      offerReship,
     });
-    await prisma.inboundEmail.update({ where: { id }, data: { suggestedReply: draft } });
+    await prisma.inboundEmail.update({
+      where: { id },
+      data: {
+        suggestedReply: draft,
+        category,
+        aiAnalysis: {
+          ...ai,
+          caseFacts: caseFacts as any,
+          discrepancies: caseFacts?.discrepancies || [],
+          cleanLatestText: q.latest,
+          ...(category !== ticket.category
+            ? {
+                aiIntent: ai.aiIntent || ticket.category,
+                ticketType: mapCategoryToTicketType(category),
+                issueSummary: `Customer is asking where ${ticket.order?.shopifyOrderName || 'the order'} is.`,
+              }
+            : {}),
+        },
+      },
+    });
     res.json({ success: true, draft, exchangeAlert, codReturnId: codPendingReturn?.id || null, codPortalLink });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -1341,7 +1425,7 @@ const handle_post_support_emails_id_cod_refund_link = async (req: Request, res: 
 const handle_post_support_emails_retriage = async (_req: Request, res: Response): Promise<void> => {
   try {
     const orderInclude = {
-      shipment: true,
+      shipment: { include: { trackingLogs: { orderBy: { scannedAt: 'desc' as const }, take: 15 } } },
       items: true,
       returns: { orderBy: { createdAt: 'desc' as const }, take: 3, include: { refundDetails: true } },
     };
@@ -1355,6 +1439,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
     let updated = 0;
     let refundDetected = 0;
     let exchangeCritical = 0;
+    let flagged = 0;
 
     for (const t of openTickets) {
       const q = splitEmailQuotes(t.bodyText);
@@ -1364,7 +1449,7 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
 
       let relatedOrders: any[] = t.order ? [t.order] : [];
       if (t.order?.shopifyOrderName) {
-        const baseName = String(t.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD)$/i, '');
+        const baseName = String(t.order.shopifyOrderName).replace(/-(?:EX-FWD|EX|FWD|RS)$/i, '');
         const siblings = await prisma.order
           .findMany({
             where: {
@@ -1401,6 +1486,14 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
 
       const codPendingReturn = findCodReturnNeedingDetails(t.order);
       const codPortalLink = codPortalLinkFor(t.order, codPendingReturn?.id, t.fromEmail);
+      const prevAi = (t.aiAnalysis as Record<string, any>) || {};
+      if (!exchangeAlert?.isCritical) {
+        nextCategory = prevAi.categorySetByAgent || prevAi.returnFlow ? t.category : verifyIntent(nextCategory, q.latest);
+      }
+      const caseFacts = t.order
+        ? buildCaseFacts(t.order, { relatedOrders, senderEmail: t.fromEmail, customerText: q.latest })
+        : null;
+      if (caseFacts?.discrepancies.length) flagged++;
       const draft = buildOrderGroundedReply({
         customerName: t.fromName,
         category: nextCategory,
@@ -1409,6 +1502,13 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
         codPortalLink,
         lastYouthnicNote: q.lastYouthnicNote,
         latestCustomerText: q.latest,
+        caseFacts,
+        offerReship: Boolean(
+          caseFacts &&
+            isOrderContact(t.order, t.fromEmail) &&
+            !prevAi.reshipFlow &&
+            !reshipBlocker(t.order, caseFacts, relatedOrders)
+        ),
       });
 
       const { exchangeAlert: _staleExchangeAlert, ...restPrevAi } = (t.aiAnalysis as Record<string, any>) || {};
@@ -1434,6 +1534,9 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
             ticketType: mapCategoryToTicketType(nextCategory),
             relatedOrders: summarizeRelatedOrders(relatedOrders) as any,
             ...(exchangeAlert?.isCritical ? { exchangeAlert: exchangeAlert as any } : {}),
+            caseFacts: caseFacts as any,
+            discrepancies: caseFacts?.discrepancies || [],
+            ...(nextCategory !== t.category ? { aiIntent: restPrevAi.aiIntent || t.category } : {}),
             codRefundNeeded: Boolean(codPendingReturn),
             codReturnId: codPendingReturn?.id || null,
             cleanLatestText: q.latest,
@@ -1445,11 +1548,22 @@ const handle_post_support_emails_retriage = async (_req: Request, res: Response)
       updated++;
     }
 
-    res.json({ success: true, updated, refundDetected, exchangeCritical });
+    res.json({ success: true, updated, refundDetected, exchangeCritical, flagged });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 };
+
+const SUPPORT_CATEGORIES = new Set([
+  'ORDER_STATUS',
+  'TRANSIT_DELAY',
+  'RETURN_REQUEST',
+  'EXCHANGE_REQUEST',
+  'DAMAGED_ITEM',
+  'REFUND_STATUS',
+  'CANCELLATION',
+  'GENERAL_INQUIRY',
+]);
 
 // PATCH /api/support/emails/:id — Helpdesk metadata update (status, urgency, assignee, ticketType, tags, order link)
 const handle_patch_support_emails_id = async (req: Request, res: Response): Promise<void> => {
@@ -1460,7 +1574,7 @@ const handle_patch_support_emails_id = async (req: Request, res: Response): Prom
       res.status(404).json({ success: false, error: 'Support ticket not found.' });
       return;
     }
-    const { status, urgency, assignee, ticketType, tags, orderNumber, orderId } = req.body || {};
+    const { status, urgency, assignee, ticketType, tags, orderNumber, orderId, category } = req.body || {};
     const allowedStatuses = new Set(['OPEN', 'IN_REVIEW', 'REPLIED', 'RESOLVED', 'CLOSED']);
     const allowedUrgencies = new Set(['URGENT', 'HIGH', 'NORMAL', 'LOW']);
     const prevAi = (ticket.aiAnalysis as Record<string, any>) || {};
@@ -1470,6 +1584,9 @@ const handle_patch_support_emails_id = async (req: Request, res: Response): Prom
     }
     if (urgency && allowedUrgencies.has(String(urgency).toUpperCase())) {
       data.urgency = String(urgency).toUpperCase();
+    }
+    if (category && SUPPORT_CATEGORIES.has(String(category).toUpperCase())) {
+      data.category = String(category).toUpperCase();
     }
     let linkedOrder: any = null;
     if (orderId) {
@@ -1493,6 +1610,10 @@ const handle_patch_support_emails_id = async (req: Request, res: Response): Prom
     data.aiAnalysis = {
       ...prevAi,
       ...(assignee !== undefined ? { assignee: assignee ? String(assignee).trim().slice(0, 80) : null } : {}),
+      // A person's correction: keep what the AI said so the two can be compared.
+      ...(data.category
+        ? { categorySetByAgent: true, aiIntent: prevAi.aiIntent || ticket.category, ticketType: mapCategoryToTicketType(data.category) }
+        : {}),
       ...(ticketType !== undefined ? { ticketType: String(ticketType).trim().slice(0, 40) } : {}),
       ...(Array.isArray(tags) ? { tags: [...new Set(tags.map((t: any) => String(t).trim().slice(0, 32)).filter(Boolean))].slice(0, 12) } : {}),
     };
@@ -1522,6 +1643,56 @@ const handle_patch_support_emails_id = async (req: Request, res: Response): Prom
         .catch(() => {});
     }
     res.json({ success: true, email: decorateTicketForHelpdesk(updated) });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// POST /api/support/emails/:id/actions — a person creates the reshipment, return or exchange
+const handle_post_support_emails_id_action = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const type = String(req.body?.type || '').toUpperCase() as SupportActionType;
+    if (!['RESHIP', 'RETURN', 'EXCHANGE'].includes(type)) {
+      res.status(400).json({ success: false, error: 'Unknown action.' });
+      return;
+    }
+    if (type === 'RESHIP' && req.body?.confirmed !== true) {
+      res.status(400).json({ success: false, error: 'Confirm that the customer agreed to the address first.' });
+      return;
+    }
+    const result = await runSupportAction({
+      ticketId: id,
+      type,
+      actor: (req as AuthenticatedRequest).user?.name || 'Operator',
+      manual: true,
+    });
+    // The confirmation waits as the draft; a person still presses send.
+    const ticket = await prisma.inboundEmail.findUnique({ where: { id } });
+    const draft = composeAutoReply({ name: ticket?.fromName, body: result.message });
+    await prisma.inboundEmail.update({ where: { id }, data: { suggestedReply: draft } });
+    res.json({ success: true, result, draft });
+  } catch (error: any) {
+    res.status(error instanceof SupportActionBlocked ? 409 : 500).json({ success: false, error: error.message });
+  }
+};
+
+// GET /api/support/evaluation — replay reviewed examples through the current model or rules
+const handle_get_support_evaluation = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
+    const report = await evaluateExamples(await recentSupportExamples(limit), async (message, others) => {
+      const analysis = await metaLlmService.analyzeConversation({
+        customerIdentifier: 'evaluation',
+        inboundText: message,
+        channel: 'EMAIL',
+        examples: others,
+      });
+      const intent = verifyIntent(analysis.intent, message);
+      return intent === 'SIZE_EXCHANGE' ? 'EXCHANGE_REQUEST' : intent;
+    });
+    const llm = metaLlmService.getConfig();
+    res.json({ success: true, model: llm.apiKeySet ? llm.model : 'keyword rules', ...report });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1693,6 +1864,8 @@ export function registerSupportWebhooksRoutes(router: Router): void {
   router.get('/support/emails/:id', handle_get_support_emails_id);
   router.patch('/support/emails/:id', handle_patch_support_emails_id);
   router.post('/support/emails/:id/comment', handle_post_support_emails_id_comment);
+  router.post('/support/emails/:id/actions', handle_post_support_emails_id_action);
+  router.get('/support/evaluation', handle_get_support_evaluation);
   router.post('/support/emails/:id/reanalyze', handle_post_support_emails_id_reanalyze);
   router.post('/support/emails/:id/draft', handle_post_support_emails_id_draft);
   router.post('/support/emails/:id/send-cod-refund-link', handle_post_support_emails_id_cod_refund_link);

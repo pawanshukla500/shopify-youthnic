@@ -2,6 +2,7 @@ import axios from 'axios';
 import { config } from '../../config';
 import logger from '../../utils/logger';
 import { museCircuitBreaker } from './support-agent-pipeline';
+import { fewShotPrompt, recentSupportExamples, type SupportExample } from './support-examples';
 
 export interface MetaLlmMessage {
   role: 'system' | 'developer' | 'user' | 'assistant';
@@ -252,8 +253,11 @@ You MUST respond with a single valid, well-formed JSON object with NO surroundin
     relatedOrders?: any[];
     exchangeAlert?: { isCritical: boolean; parentOrderName?: string; exchangeOrderName?: string; reason: string } | null;
     codPortalLink?: string | null;
+    /** Reviewed examples to show the model; defaults to the recent ones. */
+    examples?: SupportExample[];
   }): Promise<ConversationAnalysisPayload> {
-    const systemPrompt = this.buildSystemPrompt();
+    const examples = context.examples ?? (this.apiKey ? await recentSupportExamples(40) : []);
+    const systemPrompt = this.buildSystemPrompt() + fewShotPrompt(examples);
     const relatedList = Array.isArray(context.relatedOrders) && context.relatedOrders.length > 0
       ? context.relatedOrders
           .map(
@@ -344,7 +348,9 @@ Please analyze this inbound conversation and return the structured JSON decision
     exchangeAlert?: { isCritical: boolean; parentOrderName?: string; exchangeOrderName?: string; reason: string } | null;
     codPortalLink?: string | null;
   }): ConversationAnalysisPayload {
-    const text = `${context.subject || ''} ${context.inboundText}`.toLowerCase();
+    const own = context.inboundText.split('\n\n[Prior Youthnic reply')[0];
+    const subject = /^\s*(?:\[[^\]]*\]\s*)?(?:re|fwd?)\s*:/i.test(context.subject || '') ? '' : context.subject || '';
+    const text = `${subject} ${own}`.toLowerCase();
     const customerName =
       context.orderDetails?.customerName ||
       context.customerMemory?.profile?.name ||
@@ -481,7 +487,9 @@ Please analyze this inbound conversation and return the structured JSON decision
       learnedFacts.push('Customer requested size adjustment exchange');
       draftReply = `Dear ${customerName},\n\nThank you for contacting Youthnic. We would love to arrange a hassle-free size exchange for ${orderName} at zero additional shipping fee!\n\nPlease let us know your preferred size, and our dispatch desk will reserve your replacement set immediately.\n\nWarm regards,\nYouthnic Customer Experience Desk\ncontact@youthnic.com`;
     } else {
-      intent = 'GENERAL_INQUIRY';
+      const statusAsked = /\b(?:status|track(?:ing)?|when\s+will|will\s+i\s+(?:get|receive)|kab)\b/i.test(text);
+      intent = statusAsked ? 'ORDER_STATUS' : 'GENERAL_INQUIRY';
+      if (statusAsked) summary = 'Customer is asking for the order status';
       senderDesk = 'contact@youthnic.com';
       draftReply = `Dear ${customerName},\n\nThank you for contacting Youthnic Support regarding ${orderName}.\n\nWe have received your message and our team is reviewing your query. We will update you shortly.\n\nWarm regards,\nYouthnic Support Team\ncontact@youthnic.com`;
     }
@@ -506,7 +514,8 @@ Please analyze this inbound conversation and return the structured JSON decision
       recommendedActions,
       draftReply,
       senderDesk,
-      confidence: 0.94,
+      // Keyword rules are a guess: below any auto-send threshold, so a person checks it.
+      confidence: 0.55,
       modelUsed: 'muse-spark-1.3-contributor (Autonomous Harness)',
       isFallback: true,
     };

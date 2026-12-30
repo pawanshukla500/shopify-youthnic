@@ -15,6 +15,8 @@ import {
 import { downloadSafeCsv, formatDate, formatMoney } from '../shared/lib'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { MonthlyFinancialBarChart } from '../components/SaleorOverviewCharts'
+import { MonthlyReconTable } from '../components/MonthlyReconTable'
+import { buildMonthlyReconCsvData } from '../shared/monthly-recon'
 import { Button, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, PanelHeading, SortTh, useDocumentTitle, useTableSort, useToast } from '../components/UI'
 import type { CustomerAccountItem } from '../shared/types'
 
@@ -261,83 +263,6 @@ export function Analytics() {
     }
   }, [filteredStates])
 
-  // Monthly summary row (verifies horizontal & vertical reconciliation)
-  const monthlySummary = useMemo(() => {
-    const list = data?.monthlyReport ?? []
-    if (!list.length) return null
-
-    const noOfOrders = list.reduce((s, m) => s + m.noOfOrders, 0)
-    const prepaidCount = list.reduce((s, m) => s + m.prepaidCount, 0)
-    const codCount = list.reduce((s, m) => s + (m.codCount ?? (m.noOfOrders - m.prepaidCount)), 0)
-    const grossAmount = list.reduce((s, m) => s + m.grossAmount, 0)
-    const grossQty = list.reduce((s, m) => s + m.grossQty, 0)
-    const discounts = list.reduce((s, m) => s + (m.discounts ?? 0), 0)
-    const shippingCollected = list.reduce((s, m) => s + (m.shippingCollected ?? 0), 0)
-    const taxAmount = list.reduce((s, m) => s + (m.taxAmount ?? 0), 0)
-    const deliveredCount = list.reduce((s, m) => s + (m.deliveredCount ?? 0), 0)
-    const deliveredQty = list.reduce((s, m) => s + (m.deliveredQty ?? 0), 0)
-    const deliveredAmount = list.reduce((s, m) => s + (m.deliveredAmount ?? 0), 0)
-    const openCount = list.reduce((s, m) => s + (m.openCount ?? 0), 0)
-    const openQty = list.reduce((s, m) => s + (m.openQty ?? 0), 0)
-    const openAmount = list.reduce((s, m) => s + (m.openAmount ?? 0), 0)
-    const cancelledCount = list.reduce((s, m) => s + (m.cancelledCount ?? 0), 0)
-    const cancelledQty = list.reduce((s, m) => s + (m.cancelledQty ?? 0), 0)
-    const cancelledAmount = list.reduce((s, m) => s + (m.cancelledAmount ?? 0), 0)
-    const rtoCount = list.reduce((s, m) => s + (m.rtoCount ?? 0), 0)
-    const rtoQty = list.reduce((s, m) => s + (m.rtoQty ?? 0), 0)
-    const rtoAmount = list.reduce((s, m) => s + (m.rtoAmount ?? 0), 0)
-    const customerReturnCount = list.reduce((s, m) => s + (m.customerReturnCount ?? 0), 0)
-    const customerReturnQty = list.reduce((s, m) => s + (m.customerReturnQty ?? 0), 0)
-    const customerReturnAmount = list.reduce((s, m) => s + (m.customerReturnAmount ?? 0), 0)
-    const exchangeCount = list.reduce((s, m) => s + (m.exchangeCount ?? 0), 0)
-    const exchangeQty = list.reduce((s, m) => s + (m.exchangeQty ?? 0), 0)
-    const shippingCostF = list.reduce((s, m) => s + m.shippingCostF, 0)
-    const shippingCostR = list.reduce((s, m) => s + m.shippingCostR, 0)
-    const codCollectionFee = list.reduce((s, m) => s + m.codCollectionFee, 0)
-    const paymentGatewayFee = list.reduce((s, m) => s + m.paymentGatewayFee, 0)
-    const receivedPayment = list.reduce((s, m) => s + m.receivedPayment, 0)
-    const pendingPayment = list.reduce((s, m) => s + (m.pendingPayment ?? 0), 0)
-    const reconciledOrders = deliveredCount + openCount + cancelledCount + rtoCount + customerReturnCount
-    const reconciledQty = deliveredQty + openQty + cancelledQty + rtoQty + customerReturnQty
-
-    return {
-      noOfOrders,
-      prepaidCount,
-      codCount,
-      prepaidPercent: noOfOrders > 0 ? Math.round((prepaidCount / noOfOrders) * 1000) / 10 : 0,
-      grossAmount,
-      grossQty,
-      discounts,
-      shippingCollected,
-      taxAmount,
-      deliveredCount,
-      deliveredQty,
-      deliveredAmount,
-      openCount,
-      openQty,
-      openAmount,
-      cancelledCount,
-      cancelledQty,
-      cancelledAmount,
-      rtoCount,
-      rtoQty,
-      rtoAmount,
-      customerReturnCount,
-      customerReturnQty,
-      customerReturnAmount,
-      exchangeCount,
-      exchangeQty,
-      shippingCostF,
-      shippingCostR,
-      codCollectionFee,
-      paymentGatewayFee,
-      receivedPayment,
-      pendingPayment,
-      reconciledOrders,
-      reconciledQty,
-    }
-  }, [data?.monthlyReport])
-
   // Courier summary row
   const courierSummary = useMemo(() => {
     const list = data?.courierReport ?? []
@@ -374,109 +299,8 @@ export function Analytics() {
   const exportMonthlyCsv = () => {
     const list = data?.monthlyReport ?? []
     if (!list.length) return
-
-    const headers = [
-      'Month (IST)',
-      'Period Status',
-      'Total Orders',
-      'Total Qty',
-      'Prepaid Orders',
-      'COD Orders',
-      'Prepaid %',
-      'Delivered Orders',
-      'Delivered Qty',
-      'Open / NDR Orders',
-      'Open / NDR Qty',
-      'Cancel Orders',
-      'Cancel Qty',
-      'RTO Orders',
-      'RTO Qty',
-      'Customer Return Orders',
-      'Customer Return Qty',
-      'Exchanges (Sep, ₹0)',
-      'Exchange Qty',
-      'Gross Sales (INR)',
-      'Discounts (INR)',
-      'Shipping Collected (INR)',
-      'Tax (INR)',
-      'Net Delivered Sales (INR)',
-      'Forward Freight (INR)',
-      'RTO / Reverse Freight (INR)',
-      'Actual Freight %',
-      'Gateway Fee (INR)',
-      'Bank Received UTR (INR)',
-      'Pending Payment (INR)',
-    ]
-
-    const rows: Array<Array<unknown>> = list.map((m) => [
-      m.month,
-      m.isMtd ? 'MTD' : 'Closed',
-      m.noOfOrders,
-      m.grossQty,
-      m.prepaidCount,
-      m.codCount ?? (m.noOfOrders - m.prepaidCount),
-      `${m.prepaidPercent}%`,
-      m.deliveredCount ?? 0,
-      m.deliveredQty ?? 0,
-      m.openCount ?? 0,
-      m.openQty ?? 0,
-      m.cancelledCount ?? 0,
-      m.cancelledQty ?? 0,
-      m.rtoCount ?? 0,
-      m.rtoQty ?? 0,
-      m.customerReturnCount ?? 0,
-      m.customerReturnQty ?? 0,
-      m.exchangeCount ?? 0,
-      m.exchangeQty ?? 0,
-      m.grossAmount.toFixed(2),
-      (m.discounts ?? 0).toFixed(2),
-      (m.shippingCollected ?? 0).toFixed(2),
-      (m.taxAmount ?? 0).toFixed(2),
-      (m.deliveredAmount ?? 0).toFixed(2),
-      m.shippingCostF.toFixed(2),
-      m.shippingCostR.toFixed(2),
-      `${m.actualFreightCoveragePct ?? 0}%`,
-      m.paymentGatewayFee.toFixed(2),
-      m.receivedPayment.toFixed(2),
-      (m.pendingPayment ?? 0).toFixed(2),
-    ])
-
-    if (monthlySummary) {
-      rows.push([
-        'TOTAL',
-        '',
-        monthlySummary.noOfOrders,
-        monthlySummary.grossQty,
-        monthlySummary.prepaidCount,
-        monthlySummary.codCount,
-        `${monthlySummary.prepaidPercent}%`,
-        monthlySummary.deliveredCount,
-        monthlySummary.deliveredQty,
-        monthlySummary.openCount,
-        monthlySummary.openQty,
-        monthlySummary.cancelledCount,
-        monthlySummary.cancelledQty,
-        monthlySummary.rtoCount,
-        monthlySummary.rtoQty,
-        monthlySummary.customerReturnCount,
-        monthlySummary.customerReturnQty,
-        monthlySummary.exchangeCount,
-        monthlySummary.exchangeQty,
-        monthlySummary.grossAmount.toFixed(2),
-        monthlySummary.discounts.toFixed(2),
-        monthlySummary.shippingCollected.toFixed(2),
-        monthlySummary.taxAmount.toFixed(2),
-        monthlySummary.deliveredAmount.toFixed(2),
-        monthlySummary.shippingCostF.toFixed(2),
-        monthlySummary.shippingCostR.toFixed(2),
-        '',
-        monthlySummary.paymentGatewayFee.toFixed(2),
-        monthlySummary.receivedPayment.toFixed(2),
-        monthlySummary.pendingPayment.toFixed(2),
-      ])
-    }
-
-    downloadSafeCsv(`youthnic_monthly_financial_report_${istTodayStr()}.csv`, headers, rows)
+    const { headers, csvRows } = buildMonthlyReconCsvData(list)
+    downloadSafeCsv(`youthnic_monthly_financial_report_${istTodayStr()}.csv`, headers, csvRows)
     toast.toast('success', 'Exported Monthly Financial Report to CSV!')
   }
 
@@ -906,7 +730,10 @@ export function Analytics() {
               {formatMoney(kpis.totalBankReceived ?? 0, 'INR')}
             </div>
             <span className="kpi-sub">
-              Pending <strong style={{ color: 'var(--tone-warning-fg)' }}>{formatMoney(kpis.totalPendingPayment ?? 0, 'INR')}</strong> · UTR verified
+              Pending <strong style={{ color: 'var(--tone-warning-fg)' }}>{formatMoney(kpis.totalPendingPayment ?? 0, 'INR')}</strong>
+              {(kpis.totalUnrefundedOnLostAmount ?? 0) > 0
+                ? ` · ${formatMoney(kpis.totalUnrefundedOnLostAmount, 'INR')} unref. lost`
+                : ' · UTR verified'}
             </span>
           </div>
 
@@ -1063,170 +890,12 @@ export function Analytics() {
             </Panel>
           )}
 
-          {/* Grouped-Header Monthly Financial Reconciliation Table */}
-          <Panel>
-            <PanelHeading
-              title="Monthly Financial & Status Reconciliation Table"
-              eyebrow={
-                monthlySummary
-                  ? `Reconciled: ${fmtInt(monthlySummary.reconciledOrders)} / ${fmtInt(monthlySummary.noOfOrders)} orders · ${fmtInt(monthlySummary.reconciledQty)} / ${fmtInt(monthlySummary.grossQty)} qty`
-                  : 'Financial Breakdown'
-              }
-              action={
-                <button type="button" className="btn-table-action" onClick={exportMonthlyCsv}>
-                  <Icon name="download" size={14} />
-                  <span>Download CSV</span>
-                </button>
-              }
-            />
-            <div className="table-wrap report-table-wrap">
-              <table className="data-table report-table">
-                <thead>
-                  <tr>
-                    <th rowSpan={2} style={{ minWidth: '120px' }}>Month (IST)</th>
-                    <th colSpan={2} style={{ textAlign: 'center', borderBottom: '1px solid var(--line)' }}>Total Sales</th>
-                    <th colSpan={6} style={{ textAlign: 'center', borderBottom: '1px solid var(--line)' }}>Status Breakdown (Orders / Qty)</th>
-                    <th colSpan={2} style={{ textAlign: 'center', borderBottom: '1px solid var(--line)' }}>Revenue Split</th>
-                    <th rowSpan={2} style={{ textAlign: 'right' }}>Actual Freight</th>
-                    <th colSpan={2} style={{ textAlign: 'center', borderBottom: '1px solid var(--line)' }}>Bank Payments (UTR)</th>
-                  </tr>
-                  <tr>
-                    <th style={{ textAlign: 'right' }}>Orders / Qty</th>
-                    <th style={{ textAlign: 'right' }}>Pre / COD</th>
-                    <th style={{ textAlign: 'right' }}>Delivered</th>
-                    <th style={{ textAlign: 'right' }}>Open / NDR</th>
-                    <th style={{ textAlign: 'right' }}>Cancel</th>
-                    <th style={{ textAlign: 'right' }}>RTO</th>
-                    <th style={{ textAlign: 'right' }}>Cust. Return</th>
-                    <th style={{ textAlign: 'right' }}>Exchanges</th>
-                    <th style={{ textAlign: 'right' }}>Gross ₹</th>
-                    <th style={{ textAlign: 'right', background: 'var(--tone-info-bg)' }}>Net Deliv. ₹</th>
-                    <th style={{ textAlign: 'right', background: 'var(--tone-success-bg)', color: 'var(--tone-success-fg)' }}>Received ₹</th>
-                    <th style={{ textAlign: 'right', background: 'var(--tone-warning-bg)', color: 'var(--tone-warning-fg)' }}>Pending ₹</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {!data?.monthlyReport?.length && (
-                    <tr><td colSpan={14} className="table-empty">No monthly figures for this filter yet.</td></tr>
-                  )}
-                  {data?.monthlyReport?.map((row) => (
-                    <tr key={row.monthKey}>
-                      <td>
-                        <strong>{row.month}</strong>
-                        <div>
-                          <span className={`tone-chip ${row.isMtd ? 'tone-chip--info' : 'tone-chip--neutral'}`} style={{ fontSize: '10.5px', padding: '1px 6px' }}>
-                            {row.isMtd ? 'MTD' : 'Closed'}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(row.noOfOrders)}</strong>
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.grossQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        {fmtInt(row.prepaidCount)} / {fmtInt(row.codCount ?? (row.noOfOrders - row.prepaidCount))}
-                        <div style={{ fontSize: '11.5px', color: 'var(--tone-info-fg)', fontWeight: 700 }}>{row.prepaidPercent}% Pre</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', color: 'var(--tone-success-fg)' }}>
-                        <strong>{fmtInt(row.deliveredCount)}</strong>
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.deliveredQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        {fmtInt(row.openCount)}
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.openQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', color: (row.cancelledCount ?? 0) > 0 ? 'var(--tone-danger-fg)' : 'var(--muted)' }}>
-                        {fmtInt(row.cancelledCount)}
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.cancelledQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', color: (row.rtoCount ?? 0) > 0 ? 'var(--tone-warning-fg)' : 'var(--muted)' }}>
-                        {fmtInt(row.rtoCount)}
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.rtoQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', color: (row.customerReturnCount ?? 0) > 0 ? 'var(--tone-purple-fg)' : 'var(--muted)' }}>
-                        {fmtInt(row.customerReturnCount)}
-                        <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>{fmtInt(row.customerReturnQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', color: 'var(--muted)' }}>
-                        {fmtInt(row.exchangeCount)}
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(row.exchangeQty)} qty · ₹0</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        {formatMoney(row.grossAmount, 'INR')}
-                        {(row.discounts ?? 0) > 0 && (
-                          <div style={{ fontSize: '11px', color: 'var(--muted)' }}>Disc {formatMoney(row.discounts ?? 0, 'INR')}</div>
-                        )}
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', fontWeight: 800, background: 'var(--tone-info-bg)' }}>
-                        {formatMoney(row.deliveredAmount ?? 0, 'INR')}
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        {formatMoney(row.shippingCostF + row.shippingCostR, 'INR')}
-                        <div style={{ fontSize: '11px', color: 'var(--muted)' }}>
-                          {row.actualFreightCoveragePct ?? 0}% actual
-                        </div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', fontWeight: 800, color: 'var(--tone-success-fg)', background: 'var(--tone-success-bg)' }}>
-                        {formatMoney(row.receivedPayment, 'INR')}
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right', fontWeight: 800, color: 'var(--tone-warning-fg)', background: 'var(--tone-warning-bg)' }}>
-                        {formatMoney(row.pendingPayment ?? 0, 'INR')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                {monthlySummary && (
-                  <tfoot>
-                    <tr className="report-summary-row">
-                      <td><strong>TOTAL</strong></td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.noOfOrders)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.grossQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.prepaidCount)} / {fmtInt(monthlySummary.codCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{monthlySummary.prepaidPercent}% Pre</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.deliveredCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.deliveredQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.openCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.openQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.cancelledCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.cancelledQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.rtoCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.rtoQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.customerReturnCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.customerReturnQty)} qty</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}>
-                        <strong>{fmtInt(monthlySummary.exchangeCount)}</strong>
-                        <div style={{ fontSize: '11.5px' }}>{fmtInt(monthlySummary.exchangeQty)} qty · ₹0</div>
-                      </td>
-                      <td className="mono" style={{ textAlign: 'right' }}><strong>{formatMoney(monthlySummary.grossAmount, 'INR')}</strong></td>
-                      <td className="mono" style={{ textAlign: 'right' }}><strong>{formatMoney(monthlySummary.deliveredAmount, 'INR')}</strong></td>
-                      <td className="mono" style={{ textAlign: 'right' }}><strong>{formatMoney(monthlySummary.shippingCostF + monthlySummary.shippingCostR, 'INR')}</strong></td>
-                      <td className="mono" style={{ textAlign: 'right', color: 'var(--tone-success-fg)' }}><strong>{formatMoney(monthlySummary.receivedPayment, 'INR')}</strong></td>
-                      <td className="mono" style={{ textAlign: 'right', color: 'var(--tone-warning-fg)' }}><strong>{formatMoney(monthlySummary.pendingPayment, 'INR')}</strong></td>
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
-            <div className="report-formula-note">
-              <span>
-                <strong>Reconciliation:</strong> Delivered + Open/NDR + Cancel + RTO + Cust. Return = Total Sale Orders &amp; Qty (Exchanges &amp; duplicate drafts excluded from totals and shown separately). Bank Received requires verified UTR / COD remittance evidence; Pending covers unsettled Delivered + Open collectible orders.
-              </span>
-            </div>
-          </Panel>
+          {/* Interactive Grouped-Header Monthly Financial Reconciliation Table */}
+          <MonthlyReconTable
+            rows={data?.monthlyReport ?? []}
+            todayStr={istTodayStr()}
+            onExportSuccess={() => toast.toast('success', 'Exported Monthly Financial Report to CSV!')}
+          />
         </div>
       )}
 

@@ -10,6 +10,7 @@
 import prisma from '../../database/prisma';
 import { getTrackingUrl, isVelocityCourier } from '../../utils/courier';
 import { orderPortalLink } from '../returns/portal-link';
+import { buildNonDeliveryReply, checkingLine, type CaseFacts } from './support-case';
 
 export const SUPPORT_AUTOMATION_KEY = 'support_automation_config';
 
@@ -26,7 +27,9 @@ export function splitEmailQuotes(rawBody: string | null | undefined): { latest: 
   if (!text) return { latest: '', quoted: '', lastYouthnicNote: null };
 
   // Find common email quote boundaries: "On Mon, ... wrote:", "-----Original Message-----", first "> " block.
-  const quoteIdx = text.search(/^(?:On\s+.{8,140}\bwrote:|From:\s+.+|-----Original Message-----|_{5,}|>{1,}\s)/m);
+  const quoteIdx = text.search(
+    /^(?:On\s+.{8,140}\bwrote:|On\s+(?=[^\n]*\d)[^\n]{8,160}\n[^\n]{0,80}?\bwrote:|From:\s+.+|-----Original Message-----|_{5,}|>{1,}\s)/m
+  );
   let latest = quoteIdx > 0 ? text.slice(0, quoteIdx).trim() : quoteIdx === 0 ? '' : text;
   let quoted = quoteIdx >= 0 ? text.slice(quoteIdx).trim() : '';
 
@@ -44,6 +47,8 @@ export function splitEmailQuotes(rawBody: string | null | undefined): { latest: 
   let lastYouthnicNote: string | null = null;
   if (quoted && /youthnic|contact@youthnic\.com|returns@youthnic\.com/i.test(quoted)) {
     const strippedQuote = quoted
+      // The attribution itself, wrapped or not, is not part of what we said.
+      .replace(/^[> ]*On\s+(?=[^\n]*\d)[^\n]{8,160}(?:\n[^\n]{0,80}?)?\bwrote:.*$/gm, '')
       .split('\n')
       .map((l) => l.replace(/^>+\s?/, '').trim())
       .filter((l) => l && !/^On\s+.+wrote:/i.test(l) && !/\[image:/i.test(l) && !/%[0-9A-Fa-f]{2}\S{20,}/.test(l) && !/^https?:\/\//.test(l));
@@ -100,6 +105,8 @@ export interface SupportAutomationConfig {
   autoAcknowledge: boolean;
   /** Let the AI ask why, offer an exchange and ask for photos on return mail. */
   aiReturnAssistant: boolean;
+  /** Create return, exchange and reshipment orders once the customer confirms, without a click. */
+  autoCreateOrders: boolean;
 }
 
 export const DEFAULT_AUTOMATION_CONFIG: SupportAutomationConfig = {
@@ -112,6 +119,7 @@ export const DEFAULT_AUTOMATION_CONFIG: SupportAutomationConfig = {
   minConfidence: 0.9,
   autoAcknowledge: true,
   aiReturnAssistant: true,
+  autoCreateOrders: false,
 };
 
 export interface FilterClassification {
@@ -236,8 +244,8 @@ export function extractCandidateOrderNumbers(text: string): string[] {
     if (base && base !== clean) found.add(base);
   };
   const patterns = [
-    /(?:#|order\s*(?:id|no|number)?\s*(?:is\s+)?[:#-]?\s*)((?:26YOU\d{3,6}|YOU\d{3,6}|\d{4,6})(?:-(?:EX-FWD|EX|FWD))?)/gi,
-    /\b(26YOU\d{3,6}(?:-(?:EX-FWD|EX|FWD))?)\b/gi,
+    /(?:#|order\s*(?:id|no|number)?\s*(?:is\s+)?[:#-]?\s*)((?:26YOU\d{3,6}|YOU\d{3,6}|\d{4,6})(?:-(?:EX-FWD|EX|FWD|RS))?)/gi,
+    /\b(26YOU\d{3,6}(?:-(?:EX-FWD|EX|FWD|RS))?)\b/gi,
   ];
   for (const re of patterns) {
     let m: RegExpExecArray | null;
@@ -409,9 +417,12 @@ export function buildOrderGroundedReply(params: {
   codPortalLink?: string | null;
   lastYouthnicNote?: string | null;
   latestCustomerText?: string | null;
+  caseFacts?: CaseFacts | null;
+  offerReship?: boolean;
 }): string {
   const name = (params.customerName || params.order?.customerName || 'Valued Customer').trim().split(/\s+/)[0];
   const order = params.order;
+  const facts = params.caseFacts;
 
   if (params.exchangeAlert?.isCritical) {
     const parent = params.exchangeAlert.parentOrderName || order?.shopifyOrderName || 'your order';
@@ -439,6 +450,12 @@ export function buildOrderGroundedReply(params: {
   const refundArn = latestReturn?.refundArn || order.refundArn || '';
   const refundAmt = latestReturn?.refundAmount;
   const status = String(order.status || '').toUpperCase();
+
+  // A parcel the courier could not deliver outranks everything but a question about the money.
+  if (facts && params.category !== 'REFUND_STATUS') {
+    const nonDelivery = buildNonDeliveryReply({ facts, order, name, offerReship: params.offerReship });
+    if (nonDelivery) return nonDelivery;
+  }
 
   if (refundRrn || refundArn || status === 'REFUNDED') {
     const refLines = [
@@ -510,7 +527,10 @@ export function buildOrderGroundedReply(params: {
   }
 
   if (awb) {
-    return `Hi ${name},\n\nHere is the latest update on your order ${orderName}:\nStatus: ${status || 'In Transit'}\nCourier: ${courierLabel}\nAWB: ${awb}${hub ? `\nLatest Scan: ${hub}` : ''}${trackingUrl ? `\nLive Tracking: ${trackingUrl}` : ''}\n\nPlease reply directly to this email if you need any further help with delivery.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
+    const doubt = /\b(?:fake|scam|genuine|fraud)\b/i.test(params.latestCustomerText || '')
+      ? `Your order ${orderName} is a genuine Youthnic order and it is with the courier.\n\n`
+      : '';
+    return `Hi ${name},\n\n${doubt}Here is the latest update on your order ${orderName}:\nStatus: ${status.replace(/_/g, ' ') || 'IN TRANSIT'}\nCourier: ${courierLabel}\nAWB: ${awb}${hub ? `\nLatest Scan: ${hub}` : ''}${trackingUrl ? `\nLive Tracking: ${trackingUrl}` : ''}${checkingLine(facts)}\n\nPlease reply directly to this email if you need any further help with delivery.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
   }
 
   return `Hi ${name},\n\nYour order ${orderName} is currently in status "${order.status || 'Processing'}" at our Surat fulfillment hub. As soon as your courier AWB is assigned, we will share the live tracking link by email and WhatsApp.\n\nWarm regards,\nYouthnic Support\ncontact@youthnic.com`;
@@ -560,6 +580,18 @@ export function classifyNeedsHuman(
   if (analysis?.exchangeAlert?.isCritical || analysis?.exchangeAlert?.critical || analysis?.exchangeDispatchCritical) {
     return { needsHuman: true, reason: 'Critical exchange replacement dispatch pending (-EX-FWD)' };
   }
+  if (analysis?.actionBlocked) {
+    return { needsHuman: true, reason: String(analysis.actionBlocked) };
+  }
+  if (analysis?.reshipFlow?.stage === 'CONFIRMED') {
+    return { needsHuman: true, reason: 'Customer confirmed reshipment: create the new order' };
+  }
+  if (analysis?.reshipFlow?.stage === 'NEEDS_AGENT') {
+    return { needsHuman: true, reason: 'Reply to the reshipment offer is not a clear yes: check the address' };
+  }
+  if (Array.isArray(analysis?.discrepancies) && analysis.discrepancies.length) {
+    return { needsHuman: true, reason: `Records need checking: ${analysis.discrepancies[0]}` };
+  }
   if (ticket.category === 'DAMAGED_ITEM') {
     return { needsHuman: true, reason: 'Damaged or defective item claim needs manual approval' };
   }
@@ -584,6 +616,9 @@ export function classifyNeedsHuman(
   if (ticket.urgency === 'HIGH') {
     return { needsHuman: true, reason: 'High-priority ticket awaiting manual confirmation' };
   }
+  if (/Autonomous Harness/i.test(String(analysis?.agentTrace?.modelUsed || ''))) {
+    return { needsHuman: true, reason: 'AI model unavailable: sorted by keyword rules, please check' };
+  }
   const conf = typeof analysis?.confidence === 'number' ? analysis.confidence : null;
   if (conf !== null && conf < minConfidence) {
     return { needsHuman: true, reason: `Low LLM confidence (${Math.round(conf * 100)}% < ${Math.round(minConfidence * 100)}%)` };
@@ -606,6 +641,7 @@ export async function getAutomationConfig(): Promise<SupportAutomationConfig> {
       minConfidence: Math.min(0.99, Math.max(0.7, Number(parsed.minConfidence) || DEFAULT_AUTOMATION_CONFIG.minConfidence)),
       autoAcknowledge: parsed.autoAcknowledge ?? DEFAULT_AUTOMATION_CONFIG.autoAcknowledge,
       aiReturnAssistant: parsed.aiReturnAssistant ?? DEFAULT_AUTOMATION_CONFIG.aiReturnAssistant,
+      autoCreateOrders: Boolean(parsed.autoCreateOrders),
     };
   } catch {
     return { ...DEFAULT_AUTOMATION_CONFIG };
@@ -629,6 +665,7 @@ export async function updateAutomationConfig(
         : current.minConfidence,
     autoAcknowledge: typeof patch.autoAcknowledge === 'boolean' ? patch.autoAcknowledge : current.autoAcknowledge,
     aiReturnAssistant: typeof patch.aiReturnAssistant === 'boolean' ? patch.aiReturnAssistant : current.aiReturnAssistant,
+    autoCreateOrders: typeof patch.autoCreateOrders === 'boolean' ? patch.autoCreateOrders : current.autoCreateOrders,
   };
   await prisma.setting.upsert({
     where: { key: SUPPORT_AUTOMATION_KEY },

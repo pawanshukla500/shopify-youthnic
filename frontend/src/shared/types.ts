@@ -869,17 +869,21 @@ export interface MonthlyReportItem {
   grossAmount: number
   grossQty: number
   discounts?: number
+  discountAmount?: number
   shippingCollected?: number
   taxAmount?: number
   deliveredCount?: number
   deliveredQty?: number
   deliveredAmount?: number
+  netDeliveredAmount?: number
   openCount?: number
   openQty?: number
   openAmount?: number
   cancelledCount?: number
   cancelledQty?: number
+  cancelQty?: number
   cancelledAmount?: number
+  cancelAmount?: number
   sellerCancelCount?: number
   rtoCount?: number
   rtoQty?: number
@@ -895,16 +899,29 @@ export interface MonthlyReportItem {
   sellerCancelQty: number
   forwardSalesAmount: number
   forwardSalesQty: number
+  manifestedCount?: number
   shippingCostF: number
   shippingCostR: number
+  forwardFreight?: number
+  rtoFreight?: number
+  returnFreight?: number
+  actualFreight?: number
   actualFreightCoveragePct?: number
   codCollectionFee: number
   paymentGatewayFee: number
+  refundsOnCollectible?: number
+  gatewayFeesDeducted?: number
+  collectibleAmount?: number
   expectedCollectible?: number
   receivedPayment: number
+  receivedPrepaid?: number
+  receivedCod?: number
   pendingPayment?: number
+  pendingOnDelivered?: number
+  pendingOnOpen?: number
   pendingDeliveredUnremitted?: number
   pendingOpenInTransit?: number
+  unrefundedOnLostAmount?: number
 }
 
 export interface CourierReportItem {
@@ -962,15 +979,26 @@ export interface AnalyticsData {
     totalOrders: number
     totalQty?: number
     totalGrossRevenue: number
+    totalDiscounts?: number
     totalDeliveredOrders?: number
     totalDeliveredQty?: number
     totalDeliveredRevenue?: number
+    totalOpenAmount?: number
+    totalCollectibleAmount?: number
     totalBankReceived?: number
+    totalReceivedPrepaid?: number
+    totalReceivedCod?: number
+    totalRefundsOnCollectible?: number
+    totalGatewayFeesDeducted?: number
     totalPendingPayment?: number
+    totalUnrefundedOnLostAmount?: number
     totalPrepaidOrders: number
     totalCodOrders: number
     prepaidRatio: number
     totalShippingSpend: number
+    totalForwardFreight?: number
+    totalRtoFreight?: number
+    totalReturnFreight?: number
     totalStatesCount: number
   }
   executiveInsights?: ExecutiveInsights
@@ -1491,9 +1519,40 @@ export interface ResendStatusData {
 
 // ─── Customer Support, Inbound Emails & Self-Learning Types ───────
 
+export type SupportActionType = 'RESHIP' | 'RETURN' | 'EXCHANGE'
+
+/** Verified order, courier and payment records for one ticket (server: support-case.ts). */
+export interface SupportCaseFile {
+  facts: {
+    orderName: string
+    stage:
+      | 'NOT_DISPATCHED'
+      | 'IN_TRANSIT'
+      | 'OUT_FOR_DELIVERY'
+      | 'DELIVERY_FAILED'
+      | 'DELIVERED'
+      | 'RTO_IN_TRANSIT'
+      | 'RTO_RECEIVED'
+      | 'CANCELLED'
+    lastScan: { text: string; location: string | null; at: string | null } | null
+    nonDelivery: { reason: 'UNREACHABLE' | 'ADDRESS' | 'REFUSED' | 'PAYMENT' | 'UNSERVICEABLE' | null }
+    customerReturn: { status: string; exchange: boolean } | null
+    payment: { method: 'COD' | 'PREPAID' | 'EXCHANGE'; financialStatus: string | null; amount: number }
+    refund: { status: string; reference: string | null } | null
+    replacement: { orderName: string; status: string } | null
+    discrepancies: string[]
+  }
+  pendingAction: SupportActionType | null
+  reshipStage: 'OFFERED' | 'CONFIRMED' | 'DECLINED' | 'NEEDS_AGENT' | 'CREATED' | null
+  blockers: Record<SupportActionType, string | null>
+  actions: Array<{ type: SupportActionType; at: string; by: string; detail: string }>
+  actionBlocked: string | null
+}
+
 export interface InboundEmail {
   id: number
   ticketNumber?: string
+  caseFile?: SupportCaseFile | null
   orderId?: number | null
   shopifyOrderId?: string | null
   shopifyOrderName?: string | null
@@ -1765,4 +1824,5 @@ export interface SupportAutomationConfig {
   minConfidence: number
   autoAcknowledge: boolean
   aiReturnAssistant: boolean
+  autoCreateOrders: boolean
 }

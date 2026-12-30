@@ -42,6 +42,7 @@ import {
   useToast,
 } from '../components/UI'
 import { formatDate, formatMoney } from '../shared/lib'
+import './Accounts.css'
 
 function defaultMonth(): string {
   const ist = new Date(Date.now() + 5.5 * 3600 * 1000)
@@ -526,37 +527,51 @@ export function Accounts() {
       )}
 
       {/* Tab Navigation */}
-      <div role="tablist" aria-label="Accounts sections" style={{ display: 'flex', gap: '4px', borderBottom: '2px solid var(--line)', marginBottom: '20px', overflowX: 'auto' }}>
+      <div
+        className="accounts-tablist"
+        role="tablist"
+        aria-label="Accounts sections"
+        onKeyDown={(e) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+          e.preventDefault()
+          const idx = tabs.findIndex((t) => t.key === activeTab)
+          const next =
+            e.key === 'Home'
+              ? 0
+              : e.key === 'End'
+                ? tabs.length - 1
+                : e.key === 'ArrowRight'
+                  ? (idx + 1) % tabs.length
+                  : (idx - 1 + tabs.length) % tabs.length
+          setActiveTab(tabs[next].key)
+          const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+          btns[next]?.focus()
+        }}
+      >
         {tabs.map((t) => (
           <button
             key={t.key}
+            id={`accounts-tab-${t.key}`}
             type="button"
             role="tab"
+            tabIndex={activeTab === t.key ? 0 : -1}
             aria-selected={activeTab === t.key}
+            aria-controls={`accounts-panel-${t.key}`}
+            className="accounts-tab"
             onClick={() => setActiveTab(t.key)}
-            style={{
-              padding: '10px 16px',
-              border: 'none',
-              background: 'none',
-              cursor: 'pointer',
-              fontWeight: activeTab === t.key ? 700 : 500,
-              fontSize: '13px',
-              color: activeTab === t.key ? 'var(--tone-info-fg)' : 'var(--muted)',
-              borderBottom: activeTab === t.key ? '2px solid var(--tone-info-fg)' : '2px solid transparent',
-              marginBottom: '-2px',
-              whiteSpace: 'nowrap',
-            }}
           >
             {t.label}
           </button>
         ))}
       </div>
 
-      {activeTab === 'sales' && (overview.isLoading || stateAccounting.isLoading) && <LoadingState label="Loading accounting ledger…" />}
-      {activeTab === 'sales' && (overview.isError || stateAccounting.isError) && <ErrorBox message={apiError(overview.error || stateAccounting.error)} />}
-
       {/* TAB 1: State-Wise Matrix & Settlement Bridge */}
-      {activeTab === 'sales' && stateData && (
+      {activeTab === 'sales' && (
+        <section id="accounts-panel-sales" role="tabpanel" aria-labelledby="accounts-tab-sales">
+      {(overview.isLoading || stateAccounting.isLoading) && <LoadingState label="Loading accounting ledger…" />}
+      {(overview.isError || stateAccounting.isError) && <ErrorBox message={apiError(overview.error || stateAccounting.error)} />}
+
+      {stateData && (
         <Panel className="table-panel" style={{ marginBottom: '20px', border: '1px solid var(--tone-info-border)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid var(--line)', flexWrap: 'wrap', gap: '12px' }}>
             <div>
@@ -571,7 +586,7 @@ export function Accounts() {
               </h3>
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <div role="group" aria-label="Accounting matrix view" style={{ display: 'flex', background: 'var(--surface-elevated)', padding: '2px', borderRadius: '6px' }}>
+              <div className="accounts-view-toggle" role="group" aria-label="Accounting matrix view">
                 {([
                   ['bridge', 'Settlement Bridge (View A)'],
                   ['ledger', 'Tally Ledger Matrix'],
@@ -581,18 +596,9 @@ export function Accounts() {
                   <button
                     key={key}
                     type="button"
+                    className="accounts-view-btn"
                     aria-pressed={matrixView === key}
                     onClick={() => setMatrixView(key)}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '4px',
-                      border: 'none',
-                      fontSize: '12px',
-                      fontWeight: matrixView === key ? 700 : 500,
-                      background: matrixView === key ? 'var(--blue)' : 'transparent',
-                      color: matrixView === key ? '#ffffff' : 'var(--muted)',
-                      cursor: 'pointer',
-                    }}
                   >
                     {label}
                   </button>
@@ -874,10 +880,12 @@ export function Accounts() {
           )}
         </Panel>
       )}
+        </section>
+      )}
 
       {/* Charges & Bills: provider bills, gateway batches, freight invoices */}
       {activeTab === 'charges' && (
-        <div style={{ display: 'grid', gap: '16px' }}>
+        <section id="accounts-panel-charges" role="tabpanel" aria-labelledby="accounts-tab-charges" style={{ display: 'grid', gap: '16px' }}>
           <ProviderBillsTab month={month} />
         <Panel className="table-panel">
           <PanelHeading
@@ -977,11 +985,12 @@ export function Accounts() {
             </table>
           </div>
         </Panel>
-        </div>
+        </section>
       )}
 
       {/* Payments: bank & UTR reconcile, uploads */}
       {activeTab === 'payments' && (
+        <section id="accounts-panel-payments" role="tabpanel" aria-labelledby="accounts-tab-payments" style={{ display: 'grid', gap: '16px' }}>
         <Panel className="table-panel">
           <PanelHeading eyebrow="Authorized Bank Statements" title="Bank Credit & UTR Verification Lines" />
           <div className="table-wrap">
@@ -1025,11 +1034,36 @@ export function Accounts() {
             </table>
           </div>
         </Panel>
+        <div style={{ display: 'grid', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '8px' }}>
+            <h2 style={{ fontSize: '16px', margin: 0 }}>Bring in payments, settlements &amp; shipping charges</h2>
+            <Link to="/remittance" className="button button-secondary button-small" style={{ textDecoration: 'none' }}>
+              Open Payments &amp; Payouts Queue →
+            </Link>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+            {UPLOADS.map((upload) => (
+              <UploadCard key={upload.kind} upload={upload} onDone={refresh} />
+            ))}
+          </div>
+          <Panel>
+            <PanelHeading eyebrow="Connections" title="Active Financial Integrations" />
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', lineHeight: 1.7 }}>
+              <li>Delhivery Rate API: <strong>{overview.data?.connectors?.delhiveryRateApi ? 'on (live)' : 'off (missing token)'}</strong></li>
+              <li>PhonePe Settlement API &amp; Report Reconciler: <strong>{overview.data?.connectors?.phonepeSettlementApi ? 'on (live)' : 'off (unconfigured)'}</strong></li>
+              <li>Easebuzz &amp; GoKwik Payout API / Deduplication: <strong>{overview.data?.connectors?.easebuzzPayoutApi ? 'on (live)' : 'off (unconfigured)'}</strong></li>
+              <li>Velocity Shipping &amp; COD Remittance: <strong>on</strong></li>
+              <li>Double-Entry General Ledger: <strong>active (Debits == Credits)</strong></li>
+              <li>TallyPrime XML Export: <strong>ready</strong></li>
+            </ul>
+          </Panel>
+        </div>
+        </section>
       )}
 
       {/* Tally & Ledger */}
       {activeTab === 'tally' && (
-        <div style={{ display: 'grid', gap: '16px' }}>
+        <section id="accounts-panel-tally" role="tabpanel" aria-labelledby="accounts-tab-tally" style={{ display: 'grid', gap: '16px' }}>
           <Panel>
             <PanelHeading eyebrow="Tally" title="Exports" />
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1243,34 +1277,7 @@ export function Accounts() {
         </Panel>
       )}
 
-        </div>
-      )}
-
-      {activeTab === 'payments' && (
-        <div style={{ display: 'grid', gap: '16px', marginTop: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '8px' }}>
-            <h2 style={{ fontSize: '16px', margin: 0 }}>Bring in payments, settlements &amp; shipping charges</h2>
-            <Link to="/remittance" className="button button-secondary button-small" style={{ textDecoration: 'none' }}>
-              Open Payments &amp; Payouts Queue →
-            </Link>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
-            {UPLOADS.map((upload) => (
-              <UploadCard key={upload.kind} upload={upload} onDone={refresh} />
-            ))}
-          </div>
-        <Panel>
-          <PanelHeading eyebrow="Connections" title="Active Financial Integrations" />
-          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', lineHeight: 1.7 }}>
-            <li>Delhivery Rate API: <strong>{overview.data?.connectors?.delhiveryRateApi ? 'on (live)' : 'off (missing token)'}</strong></li>
-            <li>PhonePe Settlement API &amp; Report Reconciler: <strong>{overview.data?.connectors?.phonepeSettlementApi ? 'on (live)' : 'off (unconfigured)'}</strong></li>
-            <li>Easebuzz &amp; GoKwik Payout API / Deduplication: <strong>{overview.data?.connectors?.easebuzzPayoutApi ? 'on (live)' : 'off (unconfigured)'}</strong></li>
-            <li>Velocity Shipping &amp; COD Remittance: <strong>on</strong></li>
-            <li>Double-Entry General Ledger: <strong>active (Debits == Credits)</strong></li>
-            <li>TallyPrime XML Export: <strong>ready</strong></li>
-          </ul>
-        </Panel>
-        </div>
+        </section>
       )}
     </>
   )

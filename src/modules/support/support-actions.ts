@@ -133,6 +133,13 @@ const SIZE_WORDS: Record<string, string> = {
   'extra small': 'xs', small: 's', medium: 'm', large: 'l', 'extra large': 'xl', 'double xl': 'xxl',
 };
 
+/** Spelled-out sizes as letters, so "large" in an email and a "Large" or "L" option compare equal. */
+const asSizes = (text: string) =>
+  // Longest phrases first, so "extra large" is not read as "large".
+  Object.entries(SIZE_WORDS)
+    .sort((a, b) => b[0].length - a[0].length)
+    .reduce((out, [word, size]) => out.replace(new RegExp(`\\b${word}\\b`, 'g'), size), text.toLowerCase());
+
 const mentions = (text: string, value: string) => {
   const escaped = value.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Apostrophes are not boundaries, so "I'm" never reads as size M.
@@ -150,15 +157,11 @@ export function pickExchangeVariant<T extends { id: string; options: Record<stri
 ): T | null {
   const current = variants.find((v) => v.id === currentId);
   if (!current) return null;
-  let clean = String(text || '').toLowerCase();
-  // Longest phrases first, so "extra large" is not read as "large".
-  for (const [word, size] of Object.entries(SIZE_WORDS).sort((a, b) => b[0].length - a[0].length)) {
-    clean = clean.replace(new RegExp(`\\b${word}\\b`, 'g'), size);
-  }
+  const clean = asSizes(String(text || ''));
   const wanted: Record<string, string> = {};
   for (const name of Object.keys(current.options)) {
     const named = [...new Set(variants.map((v) => v.options[name]))].filter(
-      (value) => value !== current.options[name] && mentions(clean, value)
+      (value) => value !== current.options[name] && mentions(clean, asSizes(value))
     );
     if (named.length > 1) return null;
     if (named.length === 1) wanted[name] = named[0];

@@ -281,6 +281,11 @@ describe('picking the exchange variant', () => {
     expect(pickExchangeVariant(variants, 'M-Blue', 'I want extra large in red')?.id).toBe('XL-Red');
     expect(pickExchangeVariant(variants, 'M-Blue', 'large')?.id).toBe('L-Blue');
   });
+  it('matches sizes the shop spells out', () => {
+    const spelled = ['Small', 'Medium', 'Large', 'Extra Large'].map((size) => ({ id: size, options: { Size: size } }));
+    expect(pickExchangeVariant(spelled, 'Medium', 'can I get large')?.id).toBe('Large');
+    expect(pickExchangeVariant(spelled, 'Medium', 'extra large please')?.id).toBe('Extra Large');
+  });
   it('gives up when it is not exactly one variant', () => {
     expect(pickExchangeVariant(variants, 'M-Blue', 'L or XL')).toBeNull();
     expect(pickExchangeVariant(variants, 'M-Blue', "I'm not happy")).toBeNull();

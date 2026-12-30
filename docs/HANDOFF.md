@@ -311,7 +311,7 @@ cmd.exe /c "cd frontend && npm run build"
 - **RTO reshipment:** offer → customer confirms → `#<order>-RS` COD order. Returns and exchanges can be booked from the ticket. One claim per order and action.
 - **`autoCreateOrders` is off by default** (Support Desk → Rules). Prepaid and part-paid reshipments always go to a person.
 - **Fixed:** a status question with a wrapped "On … wrote:" quote was answered as a return; the no-model keyword fallback claimed 94% confidence (now 55%, so it never auto-sends a status reply).
-- **Verified locally:** 95 Vitest files / 1044 tests after merging `main`; 56 new and 64 earlier end-to-end checks on PostgreSQL with fake Gmail, Shopify and courier booking; Support Desk in Chromium. **Not tested** against live Gmail, Shopify, couriers or the Muse model, and no production tickets were reviewed.
+- **Verified locally:** 95 Vitest files / 1045 tests after merging `main`; 56 new and 64 earlier end-to-end checks on PostgreSQL with fake Gmail, Shopify and courier booking; Support Desk in Chromium. **Not tested** against live Gmail, Shopify, couriers or the Muse model, and no production tickets were reviewed.
 - **Security follow-up:** reviewed examples are kept in Firestore only. Older learning data still uses the Realtime Database; see pending operator action 3.
 
 ---

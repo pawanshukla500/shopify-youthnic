@@ -35,6 +35,7 @@ export interface MonthlyReconTotals {
   actualFreight: number
   actualFreightCoveragePct: number
   paymentGatewayFee: number
+  refundsOnCollectible: number
   gatewayFeesDeducted: number
   collectibleAmount: number
   receivedPayment: number
@@ -50,6 +51,9 @@ export interface MonthlyReconTotals {
 
 const pctOf = (part: number, whole: number): number =>
   whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0
+
+const resolveFreightCoveragePct = (m: MonthlyReportItem, totalFreight: number): number =>
+  m.actualFreightCoveragePct ?? (totalFreight > 0 ? 100 : 0)
 
 export function computeMonthlyReconTotals(rows: MonthlyReportItem[]): MonthlyReconTotals | null {
   if (!rows.length) return null
@@ -86,6 +90,7 @@ export function computeMonthlyReconTotals(rows: MonthlyReportItem[]): MonthlyRec
   let rtoFreight = 0
   let returnFreight = 0
   let paymentGatewayFee = 0
+  let refundsOnCollectible = 0
   let gatewayFeesDeducted = 0
   let collectibleAmount = 0
   let receivedPayment = 0
@@ -123,18 +128,20 @@ export function computeMonthlyReconTotals(rows: MonthlyReportItem[]): MonthlyRec
     exchangeCount += m.exchangeCount ?? 0
     exchangeQty += m.exchangeQty ?? 0
 
-    const mMan = m.manifestedCount ?? 0
-    manifestedCount += mMan
-    weightedActualFreight += mMan * (m.actualFreightCoveragePct ?? 100)
-
     const fwd = m.forwardFreight ?? m.shippingCostF ?? 0
     const rtoF = m.rtoFreight ?? 0
     const retF = m.returnFreight ?? Math.max(0, (m.shippingCostR ?? 0) - rtoF)
+    const rowFreight = m.actualFreight ?? round2(fwd + rtoF + retF)
     forwardFreight = round2(forwardFreight + fwd)
     rtoFreight = round2(rtoFreight + rtoF)
     returnFreight = round2(returnFreight + retF)
 
+    const mMan = m.manifestedCount ?? 0
+    manifestedCount += mMan
+    weightedActualFreight += mMan * resolveFreightCoveragePct(m, rowFreight)
+
     paymentGatewayFee = round2(paymentGatewayFee + (m.paymentGatewayFee ?? 0))
+    refundsOnCollectible = round2(refundsOnCollectible + (m.refundsOnCollectible ?? 0))
     gatewayFeesDeducted = round2(gatewayFeesDeducted + (m.gatewayFeesDeducted ?? 0))
     collectibleAmount = round2(
       collectibleAmount +
@@ -156,8 +163,18 @@ export function computeMonthlyReconTotals(rows: MonthlyReportItem[]): MonthlyRec
     manifestedCount > 0
       ? Math.round((weightedActualFreight / manifestedCount) * 10) / 10
       : rows.length > 0
-      ? Math.round((rows.reduce((s, m) => s + (m.actualFreightCoveragePct ?? 100), 0) / rows.length) * 10) / 10
-      : 100
+      ? Math.round(
+          (rows.reduce((s, m) => {
+            const fwd = m.forwardFreight ?? m.shippingCostF ?? 0
+            const rtoF = m.rtoFreight ?? 0
+            const retF = m.returnFreight ?? Math.max(0, (m.shippingCostR ?? 0) - rtoF)
+            const rowFreight = m.actualFreight ?? round2(fwd + rtoF + retF)
+            return s + resolveFreightCoveragePct(m, rowFreight)
+          }, 0) /
+            rows.length) *
+            10
+        ) / 10
+      : 0
 
   return {
     monthCount: rows.length,
@@ -194,6 +211,7 @@ export function computeMonthlyReconTotals(rows: MonthlyReportItem[]): MonthlyRec
     actualFreight,
     actualFreightCoveragePct,
     paymentGatewayFee,
+    refundsOnCollectible,
     gatewayFeesDeducted,
     collectibleAmount,
     receivedPayment,
@@ -247,6 +265,7 @@ export function buildMonthlyReconCsvData(rows: MonthlyReportItem[]): {
     'Return Freight (INR)',
     'Total Actual Freight (INR)',
     'Actual Freight %',
+    'Refunds on Collectible (INR)',
     'Gateway Fees Deducted (INR)',
     'Bank Received UTR (INR)',
     'Received Prepaid (INR)',
@@ -268,6 +287,8 @@ export function buildMonthlyReconCsvData(rows: MonthlyReportItem[]): {
       Math.round(((m.deliveredAmount ?? 0) + (m.openAmount ?? 0)) * 100) / 100
     const pDel = m.pendingOnDelivered ?? m.pendingDeliveredUnremitted ?? 0
     const pOpen = m.pendingOnOpen ?? m.pendingOpenInTransit ?? 0
+    const pendingTotal = m.pendingPayment ?? Math.round((pDel + pOpen) * 100) / 100
+    const freightCovPct = resolveFreightCoveragePct(m, totF)
 
     return [
       m.month,
@@ -303,12 +324,13 @@ export function buildMonthlyReconCsvData(rows: MonthlyReportItem[]): {
       rtoF.toFixed(2),
       retF.toFixed(2),
       totF.toFixed(2),
-      `${m.actualFreightCoveragePct ?? 0}%`,
+      `${freightCovPct}%`,
+      (m.refundsOnCollectible ?? 0).toFixed(2),
       (m.gatewayFeesDeducted ?? 0).toFixed(2),
       m.receivedPayment.toFixed(2),
       (m.receivedPrepaid ?? 0).toFixed(2),
       (m.receivedCod ?? 0).toFixed(2),
-      (m.pendingPayment ?? 0).toFixed(2),
+      pendingTotal.toFixed(2),
       pDel.toFixed(2),
       pOpen.toFixed(2),
       (m.unrefundedOnLostAmount ?? 0).toFixed(2),
@@ -352,6 +374,7 @@ export function buildMonthlyReconCsvData(rows: MonthlyReportItem[]): {
       totals.returnFreight.toFixed(2),
       totals.actualFreight.toFixed(2),
       `${totals.actualFreightCoveragePct}%`,
+      totals.refundsOnCollectible.toFixed(2),
       totals.gatewayFeesDeducted.toFixed(2),
       totals.receivedPayment.toFixed(2),
       totals.receivedPrepaid.toFixed(2),

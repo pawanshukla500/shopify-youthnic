@@ -256,6 +256,7 @@ export class AnalyticsService {
 
       let receivedPrepaid = 0;
       let receivedCod = 0;
+      let refundsOnCollectible = 0;
       let gatewayFeesDeducted = 0;
       let unrefundedOnLostAmount = 0;
       let pendingDeliveredUnremitted = 0;
@@ -325,6 +326,9 @@ export class AnalyticsService {
           } else {
             receivedCod = round2(receivedCod + receipt.netReceived);
           }
+          // Refund amount actually deducted from settled bank receipt on collectible orders (keeps bridge exact)
+          const refundDeductedFromReceipt = round2(Math.max(0, receipt.received - receipt.netReceived));
+          refundsOnCollectible = round2(refundsOnCollectible + refundDeductedFromReceipt);
           gatewayFeesDeducted = round2(gatewayFeesDeducted + receipt.feeDeducted);
           if (c.outcome === 'DELIVERED') {
             pendingDeliveredUnremitted = round2(pendingDeliveredUnremitted + receipt.pendingForCollectible);
@@ -421,6 +425,7 @@ export class AnalyticsService {
         actualFreightCoveragePct,
         codCollectionFee,
         paymentGatewayFee,
+        refundsOnCollectible,
         gatewayFeesDeducted,
         collectibleAmount,
         expectedCollectible,
@@ -658,6 +663,7 @@ export class AnalyticsService {
     const totalRtoFreight = round2(monthlyReport.reduce((sum, m) => sum + m.rtoFreight, 0));
     const totalReturnFreight = round2(monthlyReport.reduce((sum, m) => sum + m.returnFreight, 0));
     const totalGatewayFee = round2(monthlyReport.reduce((sum, m) => sum + m.paymentGatewayFee, 0));
+    const totalRefundsOnCollectible = round2(monthlyReport.reduce((sum, m) => sum + m.refundsOnCollectible, 0));
     const totalGatewayFeesDeducted = round2(monthlyReport.reduce((sum, m) => sum + m.gatewayFeesDeducted, 0));
     const totalDiscounts = round2(monthlyReport.reduce((sum, m) => sum + m.discounts, 0));
     const totalOpenAmount = round2(monthlyReport.reduce((sum, m) => sum + m.openAmount, 0));
@@ -1081,6 +1087,7 @@ export class AnalyticsService {
         totalBankReceived,
         totalReceivedPrepaid,
         totalReceivedCod,
+        totalRefundsOnCollectible,
         totalGatewayFeesDeducted,
         totalPendingPayment,
         totalUnrefundedOnLostAmount,

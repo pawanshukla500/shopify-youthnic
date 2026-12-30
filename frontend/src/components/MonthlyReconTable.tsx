@@ -275,31 +275,36 @@ export function MonthlyReconTable({
       )}
 
       {/* Grouped-header table */}
-      <div className="mrecon-tbl-wrap">
+      <div
+        className="mrecon-tbl-wrap"
+        tabIndex={0}
+        role="region"
+        aria-label="Monthly reconciliation table"
+      >
         <table className="mrecon-table">
           <thead>
             <tr className="mrecon-group-row">
-              <th rowSpan={2} className="mrecon-th-left mrecon-sticky-col">Month (IST)</th>
-              <th colSpan={2} className="mrecon-group-end">Total Sales</th>
-              <th colSpan={5} className="mrecon-group-end">Order Lifecycle (Exact Partition)</th>
-              <th colSpan={1} className="mrecon-group-end">Excl.</th>
-              <th colSpan={2} className="mrecon-group-end">Revenue (₹)</th>
-              <th rowSpan={2} className="mrecon-group-end">Freight (Actual)</th>
-              <th colSpan={2}>Bank Payments (UTR)</th>
+              <th rowSpan={2} scope="col" className="mrecon-th-left mrecon-sticky-col">Month (IST)</th>
+              <th colSpan={2} scope="colgroup" className="mrecon-group-end">Total Sales</th>
+              <th colSpan={5} scope="colgroup" className="mrecon-group-end">Order Lifecycle (Exact Partition)</th>
+              <th colSpan={1} scope="colgroup" className="mrecon-group-end">Excl.</th>
+              <th colSpan={2} scope="colgroup" className="mrecon-group-end">Revenue (₹)</th>
+              <th rowSpan={2} scope="col" className="mrecon-group-end">Freight (Actual)</th>
+              <th colSpan={2} scope="colgroup">Bank Payments (UTR)</th>
             </tr>
             <tr className="mrecon-col-row">
-              <th>Orders</th>
-              <th className="mrecon-group-end">Pre / COD</th>
-              <th>Delivered</th>
-              <th>Open</th>
-              <th>Cancel</th>
-              <th>RTO</th>
-              <th className="mrecon-group-end">Return</th>
-              <th className="mrecon-group-end">Exch.</th>
-              <th>Gross</th>
-              <th className="mrecon-col-net mrecon-group-end">Net Deliv.</th>
-              <th className="mrecon-col-rec" style={{ color: 'var(--tone-success-fg)' }}>Received</th>
-              <th className="mrecon-col-pend" style={{ color: 'var(--tone-warning-fg)' }}>Pending</th>
+              <th scope="col">Orders</th>
+              <th scope="col" className="mrecon-group-end">Pre / COD</th>
+              <th scope="col">Delivered</th>
+              <th scope="col">Open</th>
+              <th scope="col">Cancel</th>
+              <th scope="col">RTO</th>
+              <th scope="col" className="mrecon-group-end">Return</th>
+              <th scope="col" className="mrecon-group-end">Exch.</th>
+              <th scope="col">Gross</th>
+              <th scope="col" className="mrecon-col-net mrecon-group-end">Net Deliv.</th>
+              <th scope="col" className="mrecon-col-rec" style={{ color: 'var(--tone-success-fg)' }}>Received</th>
+              <th scope="col" className="mrecon-col-pend" style={{ color: 'var(--tone-warning-fg)' }}>Pending</th>
             </tr>
           </thead>
 
@@ -338,11 +343,13 @@ export function MonthlyReconTable({
               const rtoF = row.rtoFreight ?? 0
               const retF = row.returnFreight ?? Math.max(0, (row.shippingCostR ?? 0) - rtoF)
               const totF = row.actualFreight ?? Math.round((fwdF + rtoF + retF) * 100) / 100
+              const freightCovPct = row.actualFreightCoveragePct ?? (totF > 0 ? 100 : 0)
               const collectible = row.collectibleAmount ?? row.expectedCollectible ?? Math.round((deliveredAmt + openAmt) * 100) / 100
+              const refundsOnColl = row.refundsOnCollectible ?? 0
               const gwFees = row.gatewayFeesDeducted ?? 0
-              const pending = row.pendingPayment ?? 0
               const pendingDel = row.pendingOnDelivered ?? row.pendingDeliveredUnremitted ?? 0
               const pendingOpen = row.pendingOnOpen ?? row.pendingOpenInTransit ?? 0
+              const pending = row.pendingPayment ?? Math.round((pendingDel + pendingOpen) * 100) / 100
               const unrefLost = row.unrefundedOnLostAmount ?? 0
               const recPre = row.receivedPrepaid ?? 0
               const recCod = row.receivedCod ?? 0
@@ -350,9 +357,10 @@ export function MonthlyReconTable({
               const shippedCount = row.manifestedCount ?? (deliveredCount + openCount + rtoCount + retCount)
               const avgFreightPerShip = shippedCount > 0 ? totF / shippedCount : 0
 
+              const beforeDiscounts = Math.round((row.grossAmount + discounts) * 100) / 100
               const rowPartitionSum = Math.round((deliveredAmt + openAmt + cancelAmt + rtoAmt + retAmt) * 100) / 100
               const rupeePartitionBalanced = Math.abs(rowPartitionSum - row.grossAmount) <= 0.02
-              const bankBridgeSum = Math.round((row.receivedPayment + gwFees + pending) * 100) / 100
+              const bankBridgeSum = Math.round((row.receivedPayment + refundsOnColl + gwFees + pending) * 100) / 100
               const bankBridgeDiff = Math.round((bankBridgeSum - collectible) * 100) / 100
               const bankBalanced = Math.abs(bankBridgeDiff) <= 0.05
               const rowHasWarning = unrefLost > 0 || !rupeePartitionBalanced || !bankBalanced
@@ -367,20 +375,14 @@ export function MonthlyReconTable({
 
               const barTotal = Math.max(1, row.noOfOrders)
               const netDelivMinusFreight = Math.round((deliveredAmt - totF) * 100) / 100
-              const collectedPct = collectible > 0 ? pctOf(row.receivedPayment + gwFees, collectible) : 0
+              const collectedPct = collectible > 0 ? pctOf(row.receivedPayment + refundsOnColl + gwFees, collectible) : 0
               const netPctOfGross = pctOf(deliveredAmt, row.grossAmount)
               const freightPctOfDeliv = pctOf(totF, deliveredAmt)
-              const discPctOfOrig = row.grossAmount + discounts > 0 ? pctOf(discounts, row.grossAmount + discounts) : 0
+              const discPctOfOrig = beforeDiscounts > 0 ? pctOf(discounts, beforeDiscounts) : 0
 
               return (
                 <Fragment key={row.monthKey}>
-                  <tr
-                    className={`mrecon-row ${isExpanded ? 'is-expanded' : ''}`}
-                    onClick={(e) => {
-                      if ((e.target as HTMLElement).closest('button')) return
-                      toggleRow(row.monthKey)
-                    }}
-                  >
+                  <tr className={`mrecon-row ${isExpanded ? 'is-expanded' : ''}`}>
                     <td className="mrecon-sticky-col">
                       <button
                         type="button"
@@ -400,10 +402,11 @@ export function MonthlyReconTable({
                           <span
                             className={`mrecon-check-mark ${rowHasWarning ? 'mrecon-check-mark--warn' : ''}`}
                             title={warningTitle}
-                            aria-label={warningTitle}
+                            aria-hidden="true"
                           >
                             {rowHasWarning ? '⚠' : '✓'}
                           </span>
+                          <span className="sr-only"> — {warningTitle}</span>
                         </span>
                         <span className="mrecon-minibar" aria-hidden="true">
                           {deliveredCount > 0 && (
@@ -490,7 +493,7 @@ export function MonthlyReconTable({
                     <td className="mrecon-group-end">
                       <span className="mrecon-pri mrecon-pri--regular">{formatInr(totF, precision)}</span>
                       <span className="mrecon-sec">
-                        {deliveredAmt > 0 ? `${freightPctOfDeliv.toFixed(1)}% net` : `${row.actualFreightCoveragePct ?? 0}% actual`}
+                        {deliveredAmt > 0 ? `${freightPctOfDeliv.toFixed(1)}% net` : `${freightCovPct}% actual`}
                       </span>
                     </td>
 
@@ -527,15 +530,20 @@ export function MonthlyReconTable({
                             {/* Card 1: Revenue Bridge */}
                             <div className="mrecon-dcard">
                               <h3 className="mrecon-dcard-title">Revenue Bridge</h3>
-                              <div className="mrecon-kv mrecon-kv--total">
-                                <span className="mrecon-kv-k">Gross Order Value</span>
-                                <span className="mrecon-kv-v">{formatExactInr(row.grossAmount)}</span>
+                              <div className="mrecon-kv">
+                                <span className="mrecon-kv-k">Before Discounts</span>
+                                <span className="mrecon-kv-v">{formatExactInr(beforeDiscounts)}</span>
                               </div>
                               <div className="mrecon-kv">
-                                <span className="mrecon-kv-k">Discounts Applied</span>
+                                <span className="mrecon-kv-k">− Discounts Applied</span>
                                 <span className="mrecon-kv-v mrecon-kv-v--muted">
                                   −{formatExactInr(discounts)} ({discPctOfOrig.toFixed(1)}%)
                                 </span>
+                              </div>
+                              <div className="mrecon-kv-divider" />
+                              <div className="mrecon-kv mrecon-kv--total">
+                                <span className="mrecon-kv-k">= Total Order Value (Post-Discount)</span>
+                                <span className="mrecon-kv-v">{formatExactInr(row.grossAmount)}</span>
                               </div>
                               <div className="mrecon-kv-divider" />
                               <div className="mrecon-kv">
@@ -577,7 +585,7 @@ export function MonthlyReconTable({
                               <div className="mrecon-kv">
                                 <span className="mrecon-kv-k">Partition Check</span>
                                 <span className={`mrecon-kv-v ${rupeePartitionBalanced ? 'mrecon-kv-v--green' : 'mrecon-kv-v--amber'}`}>
-                                  {rupeePartitionBalanced ? '✓ Matches Gross' : `Δ ${formatExactInr(rowPartitionSum - row.grossAmount)}`}
+                                  {rupeePartitionBalanced ? '✓ Matches Post-Discount Total' : `Δ ${formatExactInr(rowPartitionSum - row.grossAmount)}`}
                                 </span>
                               </div>
                               <div className="mrecon-kv mrecon-kv--total">
@@ -609,6 +617,12 @@ export function MonthlyReconTable({
                                   </div>
                                 </>
                               )}
+                              {refundsOnColl > 0 && (
+                                <div className="mrecon-kv">
+                                  <span className="mrecon-kv-k">Refunds Deducted (Collectible)</span>
+                                  <span className="mrecon-kv-v mrecon-kv-v--muted">{formatExactInr(refundsOnColl)}</span>
+                                </div>
+                              )}
                               {gwFees > 0 && (
                                 <div className="mrecon-kv">
                                   <span className="mrecon-kv-k">Gateway Fees Deducted (MDR)</span>
@@ -630,7 +644,7 @@ export function MonthlyReconTable({
                               <div className="mrecon-kv-divider" />
                               <div className="mrecon-kv mrecon-kv--total">
                                 <span className="mrecon-kv-k">
-                                  Received + Pending{gwFees > 0 ? ' + MDR' : ''}
+                                  Received + Pending{refundsOnColl > 0 ? ' + Refunds' : ''}{gwFees > 0 ? ' + MDR' : ''}
                                 </span>
                                 <span className={`mrecon-kv-v ${bankBalanced ? 'mrecon-kv-v--green' : 'mrecon-kv-v--amber'}`}>
                                   {formatExactInr(bankBridgeSum)} {bankBalanced ? '✓' : `(Δ ${formatExactInr(bankBridgeDiff)})`}
@@ -660,7 +674,7 @@ export function MonthlyReconTable({
                               </div>
                               <div className="mrecon-kv-divider" />
                               <div className="mrecon-kv mrecon-kv--total">
-                                <span className="mrecon-kv-k">Total Actual Freight ({row.actualFreightCoveragePct ?? 0}% actual)</span>
+                                <span className="mrecon-kv-k">Total Actual Freight ({freightCovPct}% actual)</span>
                                 <span className="mrecon-kv-v">{formatExactInr(totF)}</span>
                               </div>
                               <div className="mrecon-kv">
@@ -761,7 +775,7 @@ export function MonthlyReconTable({
                 <td className="mrecon-col-rec">
                   <span className="mrecon-pri mrecon-pri--green">{formatInr(totals.receivedPayment, precision)}</span>
                   <span className="mrecon-sec">
-                    {pctOf(totals.receivedPayment + totals.gatewayFeesDeducted, totals.collectibleAmount).toFixed(1)}% collected
+                    {pctOf(totals.receivedPayment + totals.refundsOnCollectible + totals.gatewayFeesDeducted, totals.collectibleAmount).toFixed(1)}% collected
                   </span>
                 </td>
                 <td className="mrecon-col-pend">
@@ -784,7 +798,7 @@ export function MonthlyReconTable({
           <span className="mrecon-legend-item"><span className="mrecon-dot" style={{ background: 'var(--tone-purple-fg)' }} />Cust. Return</span>
         </div>
         <span>
-          Click any month to inspect exact paise ₹ bridge · Received + Pending{totals && totals.gatewayFeesDeducted > 0 ? ' + MDR' : ''} = Collectible (Deliv. + Open) · Exchanges isolated at ₹0
+          Expand any month to inspect exact paise ₹ bridge · Received + Pending{totals && totals.refundsOnCollectible > 0 ? ' + Refunds' : ''}{totals && totals.gatewayFeesDeducted > 0 ? ' + MDR' : ''} = Collectible (Deliv. + Open) · Exchanges isolated at ₹0
         </span>
       </div>
     </section>

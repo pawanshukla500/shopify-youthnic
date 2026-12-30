@@ -909,6 +909,7 @@ export interface MonthlyReportItem {
   actualFreightCoveragePct?: number
   codCollectionFee: number
   paymentGatewayFee: number
+  refundsOnCollectible?: number
   gatewayFeesDeducted?: number
   collectibleAmount?: number
   expectedCollectible?: number
@@ -987,6 +988,7 @@ export interface AnalyticsData {
     totalBankReceived?: number
     totalReceivedPrepaid?: number
     totalReceivedCod?: number
+    totalRefundsOnCollectible?: number
     totalGatewayFeesDeducted?: number
     totalPendingPayment?: number
     totalUnrefundedOnLostAmount?: number

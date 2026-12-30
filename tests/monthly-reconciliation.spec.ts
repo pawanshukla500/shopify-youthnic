@@ -466,4 +466,163 @@ describe('Monthly Financial & Status Reconciliation — Rupee Bridge, Freight Sp
     expect(csv).toContain('92.50');
     expect(csv).toContain('\r\nTOTAL,');
   });
+
+  it('tracks refundsOnCollectible for partial processed refunds on delivered orders so receivedPayment + refundsOnCollectible + gatewayFeesDeducted + pendingPayment === collectibleAmount', async () => {
+    const orders = [
+      // 1. Delivered prepaid order with settled bank receipt (980 + 20 MDR = 1000) and partial processed refund (250) on an exchange return
+      {
+        id: 21,
+        shopifyOrderId: '21',
+        shopifyOrderName: '#26YOU-R1',
+        customerName: 'Meera',
+        customerPhone: '9800000021',
+        customerCity: 'Surat',
+        customerState: 'Gujarat',
+        customerPincode: '395002',
+        totalAmount: 1000,
+        paymentMethod: 'Pre-paid',
+        paymentGateway: 'gokwik',
+        status: 'DELIVERED',
+        deliveredAt: new Date('2026-11-05T10:00:00+05:30'),
+        paymentReceivedAt: new Date('2026-11-07T10:00:00+05:30'),
+        paymentReceivedAmount: 980,
+        paymentReceivedUtr: 'UTR-R1',
+        gatewayFee: 20,
+        shopifyCreatedAt: new Date('2026-11-02T10:00:00+05:30'),
+        createdAt: new Date('2026-11-02T10:00:00+05:30'),
+        items: [{ quantity: 1 }],
+        shipment: { waybillNumber: 'W21', courier: 'Delhivery', status: 'DELIVERED', forwardCharge: 80, shippingCostSource: 'ACTUAL' },
+        returns: [{ returnStatus: 'RECEIVED', isExchange: true, refundStatus: 'PROCESSED', refundAmount: 250, shippingCharge: 0 }],
+      },
+      // 2. Unsettled delivered order with a processed refund (200) but no bank receipt yet -> refund must NOT inflate refundsOnCollectible above rawReceived (0)
+      {
+        id: 22,
+        shopifyOrderId: '22',
+        shopifyOrderName: '#26YOU-R2',
+        customerName: 'Nikhil',
+        customerPhone: '9800000022',
+        customerCity: 'Pune',
+        customerState: 'Maharashtra',
+        customerPincode: '411001',
+        totalAmount: 800,
+        paymentMethod: 'COD',
+        status: 'DELIVERED',
+        deliveredAt: new Date('2026-11-08T10:00:00+05:30'),
+        paymentReceivedAt: null,
+        paymentReceivedAmount: null,
+        paymentReceivedUtr: null,
+        shopifyCreatedAt: new Date('2026-11-03T10:00:00+05:30'),
+        createdAt: new Date('2026-11-03T10:00:00+05:30'),
+        items: [{ quantity: 1 }],
+        shipment: { waybillNumber: 'W22', courier: 'Delhivery', status: 'DELIVERED', forwardCharge: 70, shippingCostSource: 'ACTUAL' },
+        returns: [{ returnStatus: 'RECEIVED', isExchange: true, refundStatus: 'PROCESSED', refundAmount: 200, shippingCharge: 0 }],
+      },
+    ];
+
+    prismaMock.order.findMany.mockResolvedValueOnce(orders);
+    prismaMock.return.findMany.mockResolvedValueOnce([
+      { orderId: 21, refundAmount: 250 },
+      { orderId: 22, refundAmount: 200 },
+    ]);
+    prismaMock.emailLog.findFirst.mockResolvedValueOnce(null);
+    prismaMock.emailLog.count.mockResolvedValueOnce(0);
+
+    const report = await analyticsService.computeComprehensiveAnalyticsReport();
+    const nov = report.monthlyReport[0];
+    expect(nov.collectibleAmount).toBe(1800);
+    expect(nov.receivedPayment).toBe(730);
+    expect(nov.refundsOnCollectible).toBe(250);
+    expect(nov.gatewayFeesDeducted).toBe(20);
+    expect(nov.pendingPayment).toBe(800);
+    expect(
+      Math.round((nov.receivedPayment + nov.refundsOnCollectible + nov.gatewayFeesDeducted + nov.pendingPayment) * 100) / 100
+    ).toBe(nov.collectibleAmount);
+    expect(report.kpis.totalRefundsOnCollectible).toBe(250);
+  });
+
+  it('uses consistent pendingPayment and actualFreightCoveragePct fallbacks between CSV export and computeMonthlyReconTotals', () => {
+    const partialRows = [
+      {
+        month: 'November 2026',
+        monthKey: '2026-11',
+        noOfOrders: 2,
+        prepaidCount: 1,
+        prepaidPercent: 50,
+        grossAmount: 1000,
+        grossQty: 2,
+        deliveredCount: 1,
+        deliveredQty: 1,
+        deliveredAmount: 600,
+        openCount: 1,
+        openQty: 1,
+        openAmount: 400,
+        rtoCancelAmount: 0,
+        rtoCancelQty: 0,
+        sellerCancelAmount: 0,
+        sellerCancelQty: 0,
+        forwardSalesAmount: 1000,
+        forwardSalesQty: 2,
+        shippingCostF: 100,
+        shippingCostR: 0,
+        codCollectionFee: 0,
+        paymentGatewayFee: 0,
+        refundsOnCollectible: 250,
+        receivedPayment: 250,
+        // pendingPayment & actualFreightCoveragePct intentionally omitted to test fallback parity
+        pendingOnDelivered: 320.5,
+        pendingOnOpen: 179.5,
+      },
+      {
+        month: 'December 2026',
+        monthKey: '2026-12',
+        noOfOrders: 1,
+        prepaidCount: 1,
+        prepaidPercent: 100,
+        grossAmount: 500,
+        grossQty: 1,
+        openCount: 1,
+        openQty: 1,
+        openAmount: 500,
+        rtoCancelAmount: 0,
+        rtoCancelQty: 0,
+        sellerCancelAmount: 0,
+        sellerCancelQty: 0,
+        forwardSalesAmount: 500,
+        forwardSalesQty: 1,
+        shippingCostF: 0,
+        shippingCostR: 0,
+        codCollectionFee: 0,
+        paymentGatewayFee: 0,
+        receivedPayment: 0,
+        pendingOnOpen: 500,
+      },
+    ];
+
+    const totals = computeMonthlyReconTotals(partialRows)!;
+    expect(totals.pendingPayment).toBe(1000);
+    expect(totals.refundsOnCollectible).toBe(250);
+    // Row 1 has freight > 0 -> fallback 100%, Row 2 has freight = 0 -> fallback 0%, average = 50%
+    expect(totals.actualFreightCoveragePct).toBe(50);
+
+    const { headers, csvRows } = buildMonthlyReconCsvData(partialRows);
+    const pendingIdx = headers.indexOf('Pending Payment (INR)');
+    const freightPctIdx = headers.indexOf('Actual Freight %');
+    const refundsCollIdx = headers.indexOf('Refunds on Collectible (INR)');
+
+    expect(pendingIdx).toBeGreaterThan(-1);
+    expect(freightPctIdx).toBeGreaterThan(-1);
+    expect(refundsCollIdx).toBeGreaterThan(-1);
+
+    // Row 1 fallback matches computeMonthlyReconTotals: 320.5 + 179.5 = 500.00 (NOT 0.00!)
+    expect(csvRows[0][pendingIdx]).toBe('500.00');
+    expect(csvRows[0][freightPctIdx]).toBe('100%');
+    expect(csvRows[0][refundsCollIdx]).toBe('250.00');
+    // Row 2 fallback: 500.00 pending, 0% actual freight (consistent with totals)
+    expect(csvRows[1][pendingIdx]).toBe('500.00');
+    expect(csvRows[1][freightPctIdx]).toBe('0%');
+    // TOTAL row
+    expect(csvRows[2][pendingIdx]).toBe('1000.00');
+    expect(csvRows[2][freightPctIdx]).toBe('50%');
+    expect(csvRows[2][refundsCollIdx]).toBe('250.00');
+  });
 });

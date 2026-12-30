@@ -223,6 +223,12 @@
   width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
+  container-type: inline-size;
+}
+
+.mrecon-tbl-wrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .mrecon-table {
@@ -500,10 +506,22 @@
 }
 
 .mrecon-drawer {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+@supports not (width: 100cqi) {
+  .mrecon-drawer {
+    width: auto;
+    max-width: calc(100vw - 32px);
+  }
 }
 
 .mrecon-drawer-head {

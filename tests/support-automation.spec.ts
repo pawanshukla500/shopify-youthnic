@@ -471,6 +471,15 @@ describe('reviewed examples', () => {
     expect(redactSupportText('Is Ref 123456789012 mine?', order, 'S')).not.toContain('123456789012');
     const withAddress = { ...ticket, bodyText: 'Send it to Flat 2, MG Road, Pune 411001' };
     expect(buildSupportExample({ ticket: withAddress, order, finalReply: 'Noted.', replyIndex: 3 })!.customerMessage).not.toContain('MG Road');
+    const typed = buildSupportExample({
+      ticket: { ...ticket, bodyText: 'Send it to 12 MG Road instead' },
+      order,
+      finalReply: 'We will send it to 12 MG Road.',
+      replyIndex: 6,
+    });
+    expect(JSON.stringify(typed)).not.toContain('MG Road');
+    const teamTyped = buildSupportExample({ ticket, order, finalReply: 'Noted: 9 Palm Street.', replyIndex: 7 });
+    expect(teamTyped!.finalReply).not.toContain('Palm Street');
     const noComma = { ...ticket, bodyText: 'house near Palm Grove Kochi' };
     expect(buildSupportExample({ ticket: noComma, order, finalReply: 'Noted.', replyIndex: 5 })!.customerMessage).not.toContain('Palm Grove');
     const noPincode = { ...ticket, bodyText: 'Send it to Flat 9, Palm Grove, Kochi' };

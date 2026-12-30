@@ -69,7 +69,8 @@ export function SupportCasePanel({
     : facts.stage === 'DELIVERED'
       ? ['RETURN', 'EXCHANGE']
       : []
-  const offered = relevant.filter((type) => !caseFile.actions.some((a) => a.type === type))
+  // By what stands now, not by what was done once: a cancelled booking is offered again.
+  const offered = relevant.filter((type) => (type === 'RESHIP' ? !facts.replacement : !facts.customerReturn))
 
   return (
     <div className="hd-order-card">

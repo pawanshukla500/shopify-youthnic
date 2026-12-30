@@ -396,6 +396,14 @@ describe('order actions happen once', () => {
     expect(shopify.createReshipmentOrderOnShopify).toHaveBeenCalledTimes(2);
   });
 
+  it('adds up two lines of the same item before checking stock', async () => {
+    const line = { id: 11, shopifyVariantId: '900', title: 'Cotton Kurta', quantity: 2, price: 1499 };
+    setUp(rtoOrder({ items: [line, { ...line, id: 12 }] }));
+    shopify.getVariantStock.mockResolvedValue(new Map([['900', 3]]));
+    await expect(run('RESHIP')).rejects.toThrow(/out of stock/);
+    expect(shopify.createReshipmentOrderOnShopify).not.toHaveBeenCalled();
+  });
+
   it('leaves a later claim alone when a slow attempt finishes after it', async () => {
     setUp(rtoOrder());
     let taken = '';
@@ -480,6 +488,13 @@ describe('reviewed examples', () => {
     expect(JSON.stringify(typed)).not.toContain('MG Road');
     const teamTyped = buildSupportExample({ ticket, order, finalReply: 'Noted: 9 Palm Street.', replyIndex: 7 });
     expect(teamTyped!.finalReply).not.toContain('Palm Street');
+    const nearby = buildSupportExample({
+      ticket: { ...ticket, bodyText: 'Deliver near Palm Grove' },
+      order,
+      finalReply: 'We will deliver near Palm Grove.',
+      replyIndex: 8,
+    });
+    expect(JSON.stringify(nearby)).not.toContain('Palm Grove');
     const noComma = { ...ticket, bodyText: 'house near Palm Grove Kochi' };
     expect(buildSupportExample({ ticket: noComma, order, finalReply: 'Noted.', replyIndex: 5 })!.customerMessage).not.toContain('Palm Grove');
     const noPincode = { ...ticket, bodyText: 'Send it to Flat 9, Palm Grove, Kochi' };

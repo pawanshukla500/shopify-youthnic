@@ -88,9 +88,10 @@ export function buildSupportExample(input: {
   const facts = ai.caseFacts || null;
   const draft = String(ticket.suggestedReply || '');
   // A reply can repeat a place the customer typed, which is not on the order and so not redacted.
+  // So a hidden message hides its replies too.
   const redactReply = (text: string) => {
     const out = redactSupportText(text, order, ticket.fromName);
-    return STREET_OR_PINCODE.test(latest) || STREET_OR_PINCODE.test(out) ? HIDDEN_MESSAGE : out;
+    return hasAddress || STREET_OR_PINCODE.test(out) ? HIDDEN_MESSAGE : out;
   };
   const aiIntent = ai.aiIntent || ticket.category;
   return {

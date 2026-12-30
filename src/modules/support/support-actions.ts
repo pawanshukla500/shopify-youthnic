@@ -254,9 +254,12 @@ async function reship(order: any, related: any[], ticket: any): Promise<SupportA
 
   const shopifyService = await shopify();
   const stock = await shopifyService.getVariantStock(order.items.map((i: any) => i.shopifyVariantId));
+  // Two lines can be the same variant, so compare the running total with its stock.
+  const needed = new Map<string, number>();
   for (const item of order.items) {
     const id = String(item.shopifyVariantId).replace(/\D/g, '');
-    if ((stock.get(id) ?? 0) < item.quantity) {
+    needed.set(id, (needed.get(id) ?? 0) + item.quantity);
+    if ((stock.get(id) ?? 0) < needed.get(id)!) {
       throw new SupportActionBlocked(`${item.title}${item.variantTitle ? ` (${item.variantTitle})` : ''} is out of stock`);
     }
   }

@@ -514,6 +514,7 @@ export function SupportDesk() {
   const activeAutoReplyCount =
     Number(savedAutomation.autoAcknowledge) +
     Number(savedAutomation.aiReturnAssistant) +
+    Number(savedAutomation.autoCreateOrders) +
     Number(savedAutomation.autoReplyOrderStatus) +
     Number(savedAutomation.autoReplyTransitDelay) +
     Number(savedAutomation.autoReplyRefundStatus)

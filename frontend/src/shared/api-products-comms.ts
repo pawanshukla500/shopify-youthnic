@@ -343,8 +343,18 @@ export async function retriageOpenSupportEmails(): Promise<{
   updated: number
   refundDetected: number
   exchangeCritical: number
+  flagged: number
 }> {
   const response = await api.post('/api/support/emails/retriage')
+  return response.data
+}
+
+/** Only call after the person confirmed the dialog; the server requires it for a reshipment. */
+export async function runSupportTicketAction(
+  id: number | string,
+  type: import('./types').SupportActionType
+): Promise<{ success: boolean; result: { message: string; alreadyDone?: boolean }; draft: string }> {
+  const response = await api.post(`/api/support/emails/${id}/actions`, { type, confirmed: true })
   return response.data
 }
 
@@ -456,6 +466,7 @@ export async function updateSupportTicket(
     tags?: string[]
     orderNumber?: string
     orderId?: number
+    category?: string
   }
 ): Promise<{ success: boolean; email: import('./types').InboundEmail }> {
   const response = await api.patch(`/api/support/emails/${id}`, payload)

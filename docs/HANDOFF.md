@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-29 (Reports & Overview Phase 1 P0 + Phase 2 & 3 overhaul: real unit qty, Net Delivered Sales, zero-pollution Exchange tracking, 4-rail bank reconciliation, Monthly P&L filters/chart/CSV, Tab 2–6 upgrades, Pack decoupling, GraphQL parity; 93 Vitest files / 1,013 tests)  
+> **Last Verified**: 2026-12-30 (bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 23 real-data page screenshots captured locally in `../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -306,7 +306,20 @@ cmd.exe /c "cd frontend && npm run build"
   - **Tab 6 (Account Team Report), Remittances & GraphQL:** Decoupled `GET /api/accounts/pack/checks` (`buildMonthlyPackData`) and `GET /api/accounts/pack/file` (`renderPackWorkbook`) from building all 6 Excel workbooks & ZIP; surfaced Unit Qty (`salesQty`, `returnsQty`, `rtoQty`, `exchangesQty`); kept Account Team Report email flow unchanged and kept `Accounts.tsx` hidden (`/accounts` -> `/remittance`); added 4-rail server-computed pending unremitted summary strip on `/remittance`; aligned GraphQL `dashboardSummary` with IST `dashboardPeriodRange` + `isRealSaleOrder` + `isPrepaidOrder`.
 - **Verification:** `prisma generate`, backend `tsc --noEmit` & `tsc`, frontend `tsc -b` & `vite build`, and full Vitest suite (`93` files / `1,013` tests passed). Live PostgreSQL spot-check and browser rendering checks remain for staging/post-deploy verification.
 
+### 2026-12-30 — Order support and CRM automation (`docs/SUPPORT_AUTOMATION.md`)
+- **Case facts** on every ticket (courier reason, return, refund, replacement) with discrepancies flagged; a **Case check** panel on the desk.
+- **RTO reshipment:** offer → customer confirms → `#<order>-RS` COD order. Returns and exchanges can be booked from the ticket. One claim per order and action.
+- **`autoCreateOrders` is off by default** (Support Desk → Rules). Prepaid and part-paid reshipments always go to a person.
+- **Fixed:** a status question with a wrapped "On … wrote:" quote was answered as a return; the no-model keyword fallback claimed 94% confidence (now 55%, so it never auto-sends a status reply).
+- **Verified locally:** 95 Vitest files / 1047 tests after merging `main`; 56 new and 64 earlier end-to-end checks on PostgreSQL with fake Gmail, Shopify and courier booking; Support Desk in Chromium. **Not tested** against live Gmail, Shopify, couriers or the Muse model, and no production tickets were reviewed.
+- **Security follow-up:** reviewed examples are kept in Firestore only. Older learning data still uses the Realtime Database; see pending operator action 3.
+
 ---
+
+### 2026-12-30 — Bilingual app guide & SOP (`docs/manual/`)
+- Added `docs/manual/APP_GUIDE.md` (English) and `docs/manual/APP_GUIDE_HI.md` (हिंदी): page-by-page reference for all 16 staff pages + the customer return portal, and 7 SOPs (daily order processing, NDR, returns, refunds, revenue/settlement check, support desk, automated comms), invariants and troubleshooting. Text only — committed.
+- Screenshots are **not** in the repo: 23 full-page captures of the live app (real customer data) live in `../app-screenshots/` next to the repository, with a local `index.html` gallery and `manifest.json`. Never commit that folder. `app-screenshots/tour.py` + `fixup.py` (Playwright, persistent Chrome profile) regenerate them read-only against `https://shopify.youthnic.shop`.
+- Knowledge graph fully rebuilt the same day (`python scripts/build_graphify.py`, 4178 nodes).
 
 ## 6. Pending Operator Actions
 

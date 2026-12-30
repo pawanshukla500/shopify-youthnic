@@ -961,6 +961,156 @@ class ShopifyService {
     };
   }
 
+  /** Sellable quantity per numeric variant id; a variant Shopify no longer knows is left out. */
+  async getVariantStock(variantIds: string[]): Promise<Map<string, number>> {
+    const ids = variantIds.map((id) => this.extractNumericId(id)).filter(Boolean) as string[];
+    const stock = new Map<string, number>();
+    if (!ids.length) return stock;
+    const data = await this.graphql<{ nodes: Array<{ id?: string; inventoryQuantity?: number | null } | null> }>(
+      `query SupportVariantStock($ids: [ID!]!) {
+        nodes(ids: $ids) { ... on ProductVariant { id inventoryQuantity } }
+      }`,
+      { ids: ids.map((id) => `gid://shopify/ProductVariant/${id}`) }
+    );
+    for (const node of data.nodes || []) {
+      const id = this.extractNumericId(node?.id);
+      if (id) stock.set(id, Number(node?.inventoryQuantity ?? 0));
+    }
+    return stock;
+  }
+
+  /** Every variant of the product that `variantId` belongs to, for size and colour exchanges. */
+  async getSiblingVariants(variantId: string): Promise<
+    Array<{ id: string; sku: string; title: string; quantity: number; options: Record<string, string> }>
+  > {
+    const numeric = this.extractNumericId(variantId);
+    if (!numeric) return [];
+    const data = await this.graphql<any>(
+      `query SupportSiblingVariants($id: ID!) {
+        productVariant(id: $id) {
+          id
+          product { variants(first: 100) { nodes { id sku title inventoryQuantity selectedOptions { name value } } } }
+        }
+      }`,
+      { id: `gid://shopify/ProductVariant/${numeric}` }
+    );
+    return (data?.productVariant?.product?.variants?.nodes || []).map((node: any) => ({
+      id: this.extractNumericId(node.id) as string,
+      sku: node.sku || '',
+      title: node.title || '',
+      quantity: Number(node.inventoryQuantity ?? 0),
+      options: Object.fromEntries((node.selectedOptions || []).map((o: any) => [o.name, o.value])),
+    }));
+  }
+
+  /**
+   * A Cash on Delivery order that resends a parcel the courier returned.
+   * Idempotent: an existing order with the same name is returned, never duplicated.
+   * Shopify refuses the order when stock is short (DECREMENT_OBEYING_POLICY).
+   */
+  async createReshipmentOrderOnShopify(params: {
+    parentShopifyOrderId: string;
+    parentOrderName: string;
+    orderName: string;
+    items: Array<{ variantId: string; quantity: number; price: number }>;
+    totalAmount: number;
+    note: string;
+    customer: {
+      customerName: string;
+      customerPhone: string;
+      customerEmail?: string | null;
+      customerAddress: string;
+      customerCity: string;
+      customerState: string;
+      customerPincode: string;
+      customerCountry?: string;
+      currency?: string | null;
+    };
+  }): Promise<{ shopifyOrderId: string; shopifyOrderName: string; alreadyExisted: boolean }> {
+    const bare = params.orderName.replace(/^#+/, '').trim();
+    const existingRes = await this.graphql<{
+      orders: { nodes: Array<{ id: string; legacyResourceId?: string | null; name: string; cancelledAt?: string | null }> };
+    }>(
+      `query FindReshipmentOrder($q: String!) {
+        orders(first: 5, query: $q) { nodes { id legacyResourceId name cancelledAt } }
+      }`,
+      { q: `name:${bare} OR name:#${bare}` }
+    );
+    const existing = (existingRes.orders?.nodes || []).find(
+      (n) => !n.cancelledAt && n.name.replace(/^#+/, '').toUpperCase() === bare.toUpperCase()
+    );
+    if (existing) {
+      return {
+        shopifyOrderId: this.extractNumericId(existing.legacyResourceId) || (this.extractNumericId(existing.id) as string),
+        shopifyOrderName: existing.name,
+        alreadyExisted: true,
+      };
+    }
+
+    let parent: any = null;
+    const numericParent = this.extractNumericId(params.parentShopifyOrderId);
+    if (numericParent) {
+      parent = await this.fetchOrder(numericParent).catch(() => null);
+    }
+
+    const currencyCode = (parent?.currency || params.customer.currency || 'INR').toUpperCase();
+    const money = (amount: number) => ({ shopMoney: { amount: amount.toFixed(2), currencyCode } });
+    // The new order collects what the original would have: shipping, fees and discounts included.
+    const itemsTotal = params.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const difference = Math.round((params.totalAmount - itemsTotal) * 100) / 100;
+    // The address the customer confirmed is the one on the order in the OMS.
+    const shippingAddress = this.buildMailingAddressInput(undefined, params.customer);
+    const customerId = this.extractNumericId(parent?.customer?.id);
+    const email = String(params.customer.customerEmail || parent?.email || '').trim();
+
+    const order = {
+      name: `#${bare}`,
+      currency: currencyCode,
+      financialStatus: 'PENDING',
+      taxesIncluded: true,
+      tags: ['RESHIPMENT', `Parent:${params.parentOrderName.replace(/^#+/, '')}`, 'COD', '#CONFIRMED'],
+      note: params.note,
+      ...(email ? { email } : {}),
+      ...(customerId ? { customer: { toAssociate: { id: `gid://shopify/Customer/${customerId}` } } } : {}),
+      ...(shippingAddress ? { shippingAddress, billingAddress: shippingAddress } : {}),
+      lineItems: params.items.map((item) => ({
+        variantId: `gid://shopify/ProductVariant/${this.extractNumericId(item.variantId)}`,
+        quantity: item.quantity,
+        requiresShipping: true,
+        taxable: true,
+        priceSet: money(item.price),
+      })),
+      ...(difference > 0 ? { shippingLines: [{ title: 'Shipping and fees', priceSet: money(difference) }] } : {}),
+      ...(difference < 0
+        ? { discountCode: { itemFixedDiscountCode: { code: 'RESHIP-MATCH', amountSet: money(-difference) } } }
+        : {}),
+    };
+
+    const created = await this.graphql<{
+      orderCreate: {
+        userErrors: Array<{ message: string }>;
+        order: { id: string; legacyResourceId?: string | null; name: string } | null;
+      };
+    }>(
+      `mutation CreateReshipmentOrder($order: OrderCreateOrderInput!, $options: OrderCreateOptionsInput) {
+        orderCreate(order: $order, options: $options) {
+          userErrors { field message }
+          order { id legacyResourceId name }
+        }
+      }`,
+      { order, options: { inventoryBehaviour: 'DECREMENT_OBEYING_POLICY', sendReceipt: false, sendFulfillmentReceipt: false } }
+    );
+    const result = created.orderCreate;
+    if (result?.userErrors?.length || !result?.order?.id) {
+      throw new Error(result?.userErrors?.map((e) => e.message).join('; ') || `Shopify did not create #${bare}`);
+    }
+    return {
+      shopifyOrderId: this.extractNumericId(result.order.legacyResourceId) || (this.extractNumericId(result.order.id) as string),
+      shopifyOrderName: result.order.name,
+      alreadyExisted: false,
+    };
+  }
+
 /**
    * Register an exchange on Shopify (calls returnCreate, adds exchange tags,
    * appends timeline note, and optionally fulfills parent order only when no

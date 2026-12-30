@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Icon } from './UI'
-import type { InboundEmail } from '../shared/types'
+import { SupportCasePanel } from './SupportCasePanel'
+import type { InboundEmail, SupportActionType } from '../shared/types'
 import { carrierTrackingUrl, formatDate, formatMoney, isVelocityCourier } from '../shared/lib'
 import './HelpdeskTicketView.css'
 
@@ -26,6 +27,17 @@ function dueLabel(dueIso: string, state: string, durationMins: number | null): s
   if (diffMins < 0) return `Overdue ${relativeMins(Math.abs(diffMins))}`
   return `Due ${relativeMins(diffMins)}`
 }
+
+const CATEGORY_LABELS: Array<[InboundEmail['category'], string]> = [
+  ['ORDER_STATUS', 'Order status'],
+  ['TRANSIT_DELAY', 'Delivery delay'],
+  ['RETURN_REQUEST', 'Return'],
+  ['EXCHANGE_REQUEST', 'Exchange'],
+  ['REFUND_STATUS', 'Refund status'],
+  ['DAMAGED_ITEM', 'Damaged item'],
+  ['CANCELLATION', 'Cancel order'],
+  ['GENERAL_INQUIRY', 'Something else'],
+]
 
 const ASSISTANT_STAGE_LABELS = {
   ASKED_REASON: 'asked why they want to return it',
@@ -90,7 +102,10 @@ export interface HelpdeskTicketViewProps {
     ticketType?: string
     tags?: string[]
     orderNumber?: string
+    category?: string
   }) => void
+  onRunAction: (type: SupportActionType) => void
+  runningAction: SupportActionType | null
   onAddComment: (body: string) => Promise<void>
   addingComment: boolean
   onSendCodLink: (returnId?: number) => void
@@ -132,6 +147,8 @@ export function HelpdeskTicketView({
   onReanalyze,
   reanalyzing,
   onUpdateTicket,
+  onRunAction,
+  runningAction,
   onAddComment,
   addingComment,
   onSendCodLink,
@@ -214,6 +231,14 @@ export function HelpdeskTicketView({
       ? primaryReturn.refundDetails
       : null
   const trace = ticket.agentTrace || null
+  // Say what actually read the email; keyword rules are not the model.
+  const modelLabel = !trace?.modelUsed
+    ? 'model not recorded'
+    : /autonomous harness/i.test(trace.modelUsed)
+      ? 'keyword rules'
+      : trace.modelUsed.replace('muse-spark-1.3-contributor', 'muse-1.3')
+  const confidence = ticket.aiAnalysis?.confidence
+  const confidenceLabel = typeof confidence === 'number' ? `${Math.round(confidence * 100)}%` : null
   const tags = ticket.tags || []
   const assistantStage = ticket.aiAnalysis?.returnFlow?.stage
   const isThreadedReply = Boolean(ticket.aiAnalysis?.gmailThreadId || ticket.aiAnalysis?.rfcMessageId)
@@ -336,8 +361,8 @@ export function HelpdeskTicketView({
             ))}
           </div>
           <span className="hd-model-pill" title="Active LLM pipeline">
-            <span className="mono">{(trace?.modelUsed || 'muse-spark-1.3').replace('muse-spark-1.3-contributor', 'muse-1.3')}</span>
-            · {Math.round((ticket.aiAnalysis?.confidence ?? 0.9) * 100)}%
+            <span className="mono">{modelLabel}</span>
+            {confidenceLabel && `· ${confidenceLabel}`}
           </span>
         </nav>
 
@@ -388,13 +413,13 @@ export function HelpdeskTicketView({
             <>
               <div className="hd-analytics-grid">
                 <div className="hd-stat-box">
-                  <div className="hd-stat-label">Muse LLM model</div>
-                  <div className="hd-stat-value mono">{trace?.modelUsed || 'muse-spark-1.3-contributor'}</div>
+                  <div className="hd-stat-label">Model or rules</div>
+                  <div className="hd-stat-value mono">{modelLabel}</div>
                 </div>
                 <div className="hd-stat-box">
                   <div className="hd-stat-label">Confidence &amp; circuit breaker</div>
                   <div className="hd-stat-value">
-                    {Math.round((ticket.aiAnalysis?.confidence ?? 0.9) * 100)}% · {trace?.circuitState || 'CLOSED'}
+                    {confidenceLabel || 'Not recorded'} · {trace?.circuitState || 'CLOSED'}
                     {trace?.fallbackUsed ? ' (fallback)' : ''}
                   </div>
                 </div>
@@ -763,6 +788,15 @@ export function HelpdeskTicketView({
           )}
         </section>
 
+        {ticket.caseFile && (
+          <section className="hd-rail-section" aria-label="Case check">
+            <div className="hd-rail-heading" style={{ cursor: 'default' }}>
+              <span>Case check</span>
+            </div>
+            <SupportCasePanel caseFile={ticket.caseFile} onRunAction={onRunAction} running={runningAction} />
+          </section>
+        )}
+
         {/* Order & Product Details (above Overview for fast resolution!) */}
         <section className="hd-rail-section">
           <button
@@ -897,6 +931,19 @@ export function HelpdeskTicketView({
           </button>
           {overviewOpen && (
             <div className="hd-kv-list">
+              <div className="hd-kv-row">
+                <label className="hd-kv-label" htmlFor="hd-category">Customer wants</label>
+                <select
+                  id="hd-category"
+                  className="hd-kv-select"
+                  value={ticket.category}
+                  onChange={(e) => onUpdateTicket({ category: e.target.value })}
+                >
+                  {CATEGORY_LABELS.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </div>
               <div className="hd-kv-row">
                 <label className="hd-kv-label" htmlFor="hd-priority">Priority</label>
                 <select

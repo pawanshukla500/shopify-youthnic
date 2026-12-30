@@ -4,7 +4,7 @@
 > **लॉगिन**: Google अकाउंट (Firebase) — वही अकाउंट जो आप OMS के लिए इस्तेमाल करते हैं।
 > **आख़िरी अपडेट**: 30-12-2026 · English संस्करण: [`APP_GUIDE.md`](APP_GUIDE.md)
 >
-> **स्क्रीनशॉट**: असली डेटा के 23 फ़ुल-पेज स्क्रीनशॉट **`../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
+> **स्क्रीनशॉट**: असली डेटा के 39 फ़ुल-पेज स्क्रीनशॉट **`../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
 
 ---
 
@@ -85,8 +85,8 @@ Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics
 | Ready to Ship | AWB + label हो गया, pickup बाकी | `02-orders-tab-ready-to-ship.png` |
 | In Transit | pickup हो गया → delivery तक (NDR भी) | `02-orders-tab-in-transit.png` |
 | Delivered | deliver हो गया; return window + payment pending | `02-orders-tab-delivered.png` |
-| Payment Received | पैसा बैंक में confirm (UTR / settlement) | — |
-| Return / Cancel | return और cancellation queue | — |
+| Payment Received | पैसा बैंक में confirm (UTR / settlement) | `02-orders-tab-payment-received.png` |
+| Return / Cancel | return और cancellation queue | `02-orders-tab-return.png` · `02-orders-tab-cancel.png` |
 
 **NDR exceptions** व्यू: `02-orders-tab-ndr.png` (triage कार्ड से भी)।
 
@@ -109,6 +109,8 @@ Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics
 4. **Returns** — return eligibility checklist (recorded → delivered → 7-दिन की window), pickup-issue badge वाले return cards।
 5. **Details** — पूरा कस्टमर डेटा, RTO risk gauge, tags, notes।
 6. **Packing Video** — इस ऑर्डर की VMS पैकिंग रिकॉर्डिंग (play, refresh, sync)।
+
+Tabs के स्क्रीनशॉट: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-payments.png` · `03-order-detail-tab-returns.png` · `03-order-detail-tab-details.png` · `03-order-detail-tab-packing-video.png`
 
 ![Order detail](../../app-screenshots/03-order-detail.png)
 
@@ -144,6 +146,8 @@ Shopify का कैटलॉग OMS में: titles, variants/SKU, images �
 - **Gmail** tab: अकाउंट connect (एक बार, `gmail.send` scope), **Scan last 7/30 days** पुराना mail लाने के लिए (backfill से किसी को mail नहीं जाता)।
 - ग़लत intent **Customer wants** से ठीक करें; **re-triage** button नए 50 open tickets के facts फिर बनाता है।
 
+और स्क्रीनशॉट: ticket view `07-support-ticket.png` · Rules tab `07-support-rules.png` · Gmail tab `07-support-gmail.png`
+
 ![Support desk](../../app-screenshots/07-support.png)
 
 ### 3.8 Communications — `08-communications.png`
@@ -172,6 +176,8 @@ COD पैसों का हिसाब:
 6. **Account Team Report** — महीने का accounts pack: **ZIP download** या अलग-अलग workbooks (1–6), **7 reconciliation checks + roll-forward**, और **manual send** (hold review के बाद force से भेजा जा सकता है)।
 
 GST register और Tally export भी इसी पेज से।
+
+Tabs के स्क्रीनशॉट: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
 ![Analytics](../../app-screenshots/10-analytics.png)
 

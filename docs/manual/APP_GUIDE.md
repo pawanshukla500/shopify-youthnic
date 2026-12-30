@@ -4,7 +4,7 @@
 > **Sign-in**: Google account (Firebase) — the same account you use for the OMS.
 > **Last updated**: 2026-12-30 · Hindi version: [`APP_GUIDE_HI.md`](APP_GUIDE_HI.md)
 >
-> **Screenshots**: 23 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
+> **Screenshots**: 39 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
 
 ---
 
@@ -85,8 +85,8 @@ Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB log
 | Ready to Ship | AWB + label done, waiting for courier pickup | `02-orders-tab-ready-to-ship.png` |
 | In Transit | picked up → out for delivery (NDR attempts too) | `02-orders-tab-in-transit.png` |
 | Delivered | delivered; return window + payment pending | `02-orders-tab-delivered.png` |
-| Payment Received | money confirmed in the bank (UTR / settlement) | — |
-| Return / Cancel | return and cancellation queues | — |
+| Payment Received | money confirmed in the bank (UTR / settlement) | `02-orders-tab-payment-received.png` |
+| Return / Cancel | return and cancellation queues | `02-orders-tab-return.png` · `02-orders-tab-cancel.png` |
 
 **NDR exceptions** view: `02-orders-tab-ndr.png` (also via the triage card).
 
@@ -109,6 +109,8 @@ Six tabs:
 4. **Returns** — return eligibility checklist (recorded → delivered → within 7-day window), return cards with pickup-issue badge and actions.
 5. **Details** — full customer data, RTO risk gauge, tags, notes, additional details.
 6. **Packing Video** — VMS station recordings for this order (play, refresh link, sync from VMS).
+
+Tab screenshots: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-payments.png` · `03-order-detail-tab-returns.png` · `03-order-detail-tab-details.png` · `03-order-detail-tab-packing-video.png`
 
 ![Order detail](../../app-screenshots/03-order-detail.png)
 
@@ -144,6 +146,8 @@ Compact two-panel helpdesk on `contact@youthnic.com` Gmail.
 - **Gmail** tab: connect the account (one-time, needs `gmail.send` scope), **Scan last 7/30 days** for older mail (backfills never email anyone).
 - Correct a wrong intent with **Customer wants** before replying; **re-triage** button rebuilds the newest 50 open tickets.
 
+More screenshots: ticket view `07-support-ticket.png` · Rules tab `07-support-rules.png` · Gmail tab `07-support-gmail.png`
+
 ![Support desk](../../app-screenshots/07-support.png)
 
 ### 3.8 Communications — `08-communications.png`
@@ -172,6 +176,8 @@ Six tabs:
 6. **Account Team Report** — monthly accounts pack: **download ZIP** or single workbooks (1–6), the **7 reconciliation checks + roll-forward**, and **manual send** (holds go to the hold list unless forced).
 
 GST register (`/api/accounts/gst-register?month=`) and Tally exports are available to accounts from this page.
+
+Tab screenshots: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
 ![Analytics](../../app-screenshots/10-analytics.png)
 

@@ -4,7 +4,7 @@
 > **Sign-in**: Google account (Firebase) — the same account you use for the OMS.
 > **Last updated**: 2026-12-30 · Hindi version: [`APP_GUIDE_HI.md`](APP_GUIDE_HI.md)
 >
-> **Screenshots**: 39 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
+> **Screenshots**: 49 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
 
 ---
 
@@ -50,6 +50,8 @@ Shopify order → OMS intake (New Order) → confirm → Ready to Dispatch
 | Extensions | `/extensions/:slug` | Meta Ads, Google Ads, Search Console |
 | Settings | `/settings` | Integrations, webhooks, team |
 | Customer Return Portal | `/r/:token` | Public page for customers (no staff login) |
+
+**Mobile & dark mode** — the same app adapts to phones (hamburger menu, 44px tap targets) and remembers a dark theme per browser. Screenshots: mobile `18-mobile-*.png` and dark `19-dark-*.png` (Home, Orders, Order Detail, Returns, Support Desk).
 
 ---
 

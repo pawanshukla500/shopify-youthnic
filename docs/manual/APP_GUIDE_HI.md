@@ -4,7 +4,7 @@
 > **लॉगिन**: Google अकाउंट (Firebase) — वही अकाउंट जो आप OMS के लिए इस्तेमाल करते हैं।
 > **आख़िरी अपडेट**: 30-12-2026 · English संस्करण: [`APP_GUIDE.md`](APP_GUIDE.md)
 >
-> **स्क्रीनशॉट**: असली डेटा के 39 फ़ुल-पेज स्क्रीनशॉट **`../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
+> **स्क्रीनशॉट**: असली डेटा के 49 फ़ुल-पेज स्क्रीनशॉट **`../../app-screenshots/`** फ़ोल्डर में हैं (repo के बगल में, लोकल मशीन पर)। इनमें **असली कस्टमर डेटा है — ये सिर्फ़ लोकल रहेंगे, repo में कभी commit न करें।** `app-screenshots/index.html` खोलें — सारे स्क्रीनशॉट कैप्शन के साथ एक साथ दिखेंगे।
 
 ---
 
@@ -50,6 +50,8 @@ Shopify ऑर्डर → OMS intake (New Order) → confirm → Ready to Disp
 | Extensions | `/extensions/:slug` | Meta Ads, Google Ads, Search Console |
 | Settings | `/settings` | Integrations, webhooks, टीम |
 | Customer Return Portal | `/r/:token` | कस्टमर का पब्लिक पेज (staff लॉगिन नहीं) |
+
+**Mobile और dark mode** — ऐप मोबाइल पर भी चलता है (hamburger menu, 44px touch targets) और dark theme ब्राउज़र में याद रहती है। स्क्रीनशॉट: mobile `18-mobile-*.png` और dark `19-dark-*.png` (Home, Orders, Order Detail, Returns, Support Desk)।
 
 ---
 

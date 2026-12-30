@@ -73,13 +73,21 @@
   white-space: nowrap;
 }
 
-.hd-icon-btn:hover:not(:disabled) {
+.hd-icon-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-elevated);
   border-color: var(--border-strong);
 }
 
 .hd-icon-btn:disabled {
   opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Signal focusable aria-disabled with colors instead of opacity so :focus-visible outline stays full contrast. */
+.hd-icon-btn[aria-disabled="true"] {
+  background: var(--surface-elevated);
+  border-color: var(--line);
+  color: var(--muted-light);
   cursor: not-allowed;
 }
 
@@ -574,6 +582,12 @@
 
 .hd-send-btn:disabled {
   opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hd-send-btn[aria-disabled="true"] {
+  background: var(--border-strong);
+  color: var(--muted);
   cursor: not-allowed;
 }
 

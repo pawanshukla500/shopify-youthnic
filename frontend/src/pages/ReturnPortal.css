@@ -11,7 +11,9 @@
   --muted: #57534e;
   --focus-ring: #171513;
   --muted-light: #64748b;
+  --tone-danger-bg: #fef2f2;
   --tone-danger-fg: #991b1b;
+  --tone-danger-border: #fecaca;
   --blue: #171513;
   min-height: 100vh;
   background: var(--canvas);
@@ -390,6 +392,11 @@
   outline: none;
   border-color: #171513;
   box-shadow: 0 0 0 2px rgba(23, 21, 19, 0.14);
+}
+
+.portal-form .form-field.has-error input:not([type="radio"]):not([type="checkbox"]),
+.portal-form .form-field.has-error textarea {
+  border-color: var(--tone-danger-fg);
 }
 
 .portal-submit-btn {

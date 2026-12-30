@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import { Button, FormField, Icon, LoadingState, Modal, useDocumentTitle } from '../components/UI'
+import { isUpiReadyForPreview, upiFormatError } from '../shared/lib'
 import './ReturnPortal.css'
 
 /** What GET /api/portal/returns/:token returns (src/modules/returns/return-portal.ts buildPortalView). */
@@ -49,7 +50,6 @@ const ACTION_TEXT: Record<PickupAction, string> = {
   RESCHEDULE: 'Pick up on another date',
 }
 
-const UPI_PATTERN = /^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,63}$/
 const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/
 
 async function portalCall<T = PortalView>(path: string, body?: unknown): Promise<T> {
@@ -490,11 +490,11 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
   const [ifsc, setIfsc] = useState('')
   const { busy, error, done, run } = useSubmit(onSaved)
 
-  const upiValid = UPI_PATTERN.test(upiId)
+  const upiValid = isUpiReadyForPreview(upiId)
   const upi = useUpiName(token, method === 'UPI' && upiValid ? upiId : '')
   // Said once they leave the field, not while they are still typing.
   const [upiLeft, setUpiLeft] = useState(false)
-  const upiError = upi.error || (upiLeft && upiId && !upiValid ? 'Enter the UPI ID like name@okaxis.' : '')
+  const upiError = upi.error || (upiLeft ? upiFormatError(upiId) : '')
   const ready =
     method === 'UPI'
       ? upiValid && !upi.checking && !upi.error
@@ -502,7 +502,10 @@ function RefundSection({ token, view, onSaved }: { token: string; view: PortalVi
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (!ready) return
+    if (!ready) {
+      if (method === 'UPI' && upiId && !upiValid) setUpiLeft(true)
+      return
+    }
     run(
       () =>
         portalCall(`${encodeURIComponent(token)}/refund-details`, {

@@ -415,6 +415,17 @@ describe('order actions happen once', () => {
     });
     await expect(run('RESHIP')).rejects.toThrow('Shopify timed out');
     expect([...db.settings.values()]).toContain(taken);
+
+    // Same if the stale attempt succeeds after another owner took over the claim.
+    db.settings.clear();
+    shopify.createReshipmentOrderOnShopify.mockImplementationOnce(async () => {
+      const key = [...db.settings.keys()].find((k) => k.startsWith('support_action:'))!;
+      taken = JSON.stringify({ status: 'PENDING', at: new Date().toISOString(), ticketId: 100 });
+      db.settings.set(key, taken);
+      return { shopifyOrderId: '6002', shopifyOrderName: '#26YOU1001-RS' };
+    });
+    await run('RESHIP');
+    expect([...db.settings.values()]).toContain(taken);
   });
 
   it('refuses to act for someone who is not the order contact', async () => {
@@ -488,6 +499,39 @@ describe('reviewed examples', () => {
     expect(JSON.stringify(typed)).not.toContain('MG Road');
     const teamTyped = buildSupportExample({ ticket, order, finalReply: 'Noted: 9 Palm Street.', replyIndex: 7 });
     expect(teamTyped!.finalReply).not.toContain('Palm Street');
+    // Even when the customer message had no address keywords, replies echoing typed places ("near", "opposite") must be hidden.
+    const teamNear = buildSupportExample({
+      ticket,
+      order,
+      finalReply: 'Sure, we will deliver near Palm Grove.',
+      replyIndex: 9,
+    });
+    expect(teamNear!.finalReply).toBe('[message containing an address, not stored]');
+    const teamOpp = buildSupportExample({
+      ticket: { ...ticket, suggestedReply: 'We updated it to opposite City Mall.' },
+      order,
+      finalReply: 'All set.',
+      replyIndex: 10,
+    });
+    expect(teamOpp!.draftReply).toBe('[message containing an address, not stored]');
+    // Already-redacted [address]/[pincode] tokens (even with "pincode" label) keep the redacted reply usable,
+    // while a foreign pincode (not on the order) still hides the reply.
+    expect(example!.finalReply).toContain('[address]');
+    expect(example!.finalReply).not.toBe('[message containing an address, not stored]');
+    const labelledOwn = buildSupportExample({
+      ticket,
+      order,
+      finalReply: 'Delivering to 14 Rose Lane, pincode 141001.',
+      replyIndex: 11,
+    });
+    expect(labelledOwn!.finalReply).toBe('Delivering to [address], pincode [pincode].');
+    const foreignPin = buildSupportExample({
+      ticket,
+      order,
+      finalReply: 'Updated to Palm Grove, pincode 400001.',
+      replyIndex: 12,
+    });
+    expect(foreignPin!.finalReply).toBe('[message containing an address, not stored]');
     const nearby = buildSupportExample({
       ticket: { ...ticket, bodyText: 'Deliver near Palm Grove' },
       order,

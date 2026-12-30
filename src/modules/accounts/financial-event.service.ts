@@ -22,7 +22,8 @@ import { Prisma, ShipmentStatus, OrderStatus } from '@prisma/client';
 import prisma from '../../database/prisma';
 import logger from '../../utils/logger';
 import { gstService, resolvePosCode } from './gst.service';
-import { getGstStateCode, monthRange, money, sum, IST_OFFSET_MS } from './accounts-helpers';
+import { getGstStateCode, isRealSaleOrder, monthRange, money, sum, IST_OFFSET_MS } from './accounts-helpers';
+import { isPrepaidOrder } from '../orders/order-tabs';
 
 export { IST_OFFSET_MS };
 
@@ -189,11 +190,12 @@ export class FinancialEventService {
     });
 
     for (const order of orders) {
+      if (!isRealSaleOrder(order)) continue;
       const bookingPeriod = dateToIstPeriod(order.shopifyCreatedAt);
       const bookingEventId = `ORD-${order.id}-BOOKING`;
       const cleanState = (order.customerState || 'Unspecified').trim();
       const posCode = getGstStateCode(cleanState);
-      const isCod = order.paymentMethod === 'COD' || (order.paymentGateway || '').toLowerCase().includes('cash');
+      const isCod = !isPrepaidOrder(order);
 
       // A. Booking Event (Gross Order Value)
       const bookingRes = await prisma.financialEvent.upsert({

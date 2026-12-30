@@ -27,6 +27,7 @@ const Products = lazyPage(() => import('./pages/Products'), 'Products')
 const Communications = lazyPage(() => import('./pages/Communications'), 'Communications')
 const SupportDesk = lazyPage(() => import('./pages/SupportDesk'), 'SupportDesk')
 const Remittances = lazyPage(() => import('./pages/Remittances'), 'Remittances')
+const Accounts = lazyPage(() => import('./pages/Accounts'), 'Accounts')
 const ReturnPortal = lazyPage(() => import('./pages/ReturnPortal'), 'ReturnPortal')
 const ExtensionsPage = lazyPage(() => import('./pages/ExtensionsPage'), 'ExtensionsPage')
 
@@ -86,7 +87,7 @@ export function App() {
                       <Route path="/leakage" element={<Leakage />} />
                       <Route path="/ledger" element={<Navigate to="/tools" replace />} />
                       <Route path="/tools" element={<Tools />} />
-                      <Route path="/accounts" element={<Navigate to="/remittance" replace />} />
+                      <Route path="/accounts" element={<Accounts />} />
                       <Route path="/remittance" element={<Remittances />} />
                       <Route path="/remittances" element={<Navigate to="/remittance" replace />} />
                       <Route path="/communications" element={<Communications />} />

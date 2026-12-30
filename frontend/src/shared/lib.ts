@@ -347,3 +347,23 @@ export function downloadSafeCsv(fileName: string, headers: string[], rows: Array
 
 /** Whose miss a failed delivery was. */
 export const FAULT_SIDE_LABEL = { COURIER: 'Courier', OURS: 'Our side', CUSTOMER: 'Customer', UNKNOWN: 'Not clear' } as const
+
+// Real Indian UPI handles are 3+ chars (ybl, ibl, axl, upi, paytm, okaxis, okhdfcbank, ...) and end with a letter/digit.
+export const UPI_PATTERN = /^[a-z0-9._-]{2,64}@[a-z](?:[a-z0-9]|[.-](?=[a-z0-9])){1,62}[a-z0-9]$/
+
+const GPAY_UPI_HANDLES = ['okaxis', 'okhdfcbank', 'okicici', 'oksbi'] as const
+
+/** Avoid burning Easebuzz preview quota on obvious partial GPay prefixes like @okh or @okhdfc while typing. */
+export function isUpiReadyForPreview(upiId: string): boolean {
+  if (!UPI_PATTERN.test(upiId)) return false
+  const handle = upiId.slice(upiId.indexOf('@') + 1)
+  return !GPAY_UPI_HANDLES.some((full) => full.startsWith(handle) && full !== handle)
+}
+
+/** Client-side UPI validation message shown on blur/submit; empty when complete or blank. */
+export function upiFormatError(upiId: string): string {
+  if (!upiId || isUpiReadyForPreview(upiId)) return ''
+  return UPI_PATTERN.test(upiId)
+    ? 'Finish the Google Pay handle, like @okhdfcbank or @okaxis.'
+    : 'Enter a valid UPI ID, like name@okaxis.'
+}

@@ -405,6 +405,17 @@ export async function testExtension(key: ExtensionKey): Promise<ExtensionPublicV
   }
 }
 
+function googleClientFingerprint(clientId: string, clientSecret: string): string {
+  // Non-secret HMAC so callback detects rotated/changed client credentials without ever storing clientSecret in state.
+  return crypto.createHmac('sha256', getExtKey()).update(`${clientId}\0${clientSecret}`).digest('base64url');
+}
+
+function fingerprintsMatch(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
 async function findGoogleClient(preferred: ExtensionKey) {
   const order = [preferred, ...GOOGLE_EXTENSION_KEYS.filter((k) => k !== preferred)];
   for (const k of order) {
@@ -422,10 +433,17 @@ export async function createGoogleOAuthUrl(preferred: ExtensionKey): Promise<{ a
   if (!client) throw new Error('Save an OAuth Client ID and Client Secret first, then click Connect with Google.');
   // The prefix tells the callback which page to return to, even when Google reports an error.
   const state = `${preferred}.${crypto.randomBytes(24).toString('base64url')}`;
+  const stateValue = JSON.stringify({
+    createdAt: Date.now(),
+    key: preferred,
+    clientKey: client.key,
+    clientId: client.clientId,
+    clientFingerprint: googleClientFingerprint(client.clientId, client.clientSecret),
+  });
   await prisma.setting.upsert({
     where: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}` },
-    create: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}`, value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
-    update: { value: JSON.stringify({ createdAt: Date.now(), key: preferred }) },
+    create: { key: `${GOOGLE_OAUTH_STATE_PREFIX}${state}`, value: stateValue },
+    update: { value: stateValue },
   });
   return { authUrl: buildGoogleOAuthUrl(client.clientId, state), redirectUri: getGoogleOAuthRedirectUri() };
 }
@@ -440,16 +458,36 @@ export async function handleGoogleOAuthCallback(code: string, state: string): Pr
   if (!count) throw new Error('Invalid or expired OAuth state. Please click Connect with Google again.');
   let createdAt = 0;
   let key: ExtensionKey = 'google-ads';
+  let expectedClientKey: ExtensionKey | null = null;
+  let expectedClientId = '';
+  let expectedFingerprint = '';
   try {
     const parsed = JSON.parse(String(stateRow.value));
     createdAt = Number(parsed?.createdAt || 0);
     if (GOOGLE_EXTENSION_KEYS.includes(parsed?.key)) key = parsed.key;
+    if (GOOGLE_EXTENSION_KEYS.includes(parsed?.clientKey)) expectedClientKey = parsed.clientKey;
+    if (typeof parsed?.clientId === 'string') expectedClientId = parsed.clientId;
+    if (typeof parsed?.clientFingerprint === 'string') expectedFingerprint = parsed.clientFingerprint;
   } catch { /* keep defaults */ }
   if (!createdAt || Date.now() - createdAt > GOOGLE_OAUTH_STATE_TTL_MS) {
     throw new Error('OAuth session expired. Please click Connect with Google again.');
   }
-  const client = await findGoogleClient(key);
+  let client: { key: ExtensionKey; clientId: string; clientSecret: string } | null = null;
+  if (expectedClientKey) {
+    const rec = await readRecord(expectedClientKey);
+    if (rec?.fields?.clientId && rec?.secretsEnc?.clientSecret) {
+      client = { key: expectedClientKey, clientId: rec.fields.clientId, clientSecret: decryptExtSecret(rec.secretsEnc.clientSecret) };
+    }
+  } else {
+    client = await findGoogleClient(key);
+  }
   if (!client) throw new Error('Google OAuth client is no longer saved. Save Client ID/Secret and reconnect.');
+  if (
+    (expectedClientId && client.clientId !== expectedClientId) ||
+    (expectedFingerprint && !fingerprintsMatch(googleClientFingerprint(client.clientId, client.clientSecret), expectedFingerprint))
+  ) {
+    throw new Error('Google OAuth client credentials changed during sign-in. Click Connect with Google again.');
+  }
   const { data } = await axios.post(
     'https://oauth2.googleapis.com/token',
     new URLSearchParams({

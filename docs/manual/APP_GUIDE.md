@@ -4,7 +4,7 @@
 > **Sign-in**: Google account (Firebase) — the same account you use for the OMS.
 > **Last updated**: 2026-12-30 · Hindi version: [`APP_GUIDE_HI.md`](APP_GUIDE_HI.md)
 >
-> **Screenshots**: 23 full-page captures with real data live in the folder **`../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
+> **Screenshots**: 49 full-page captures with real data live in the folder **`../../../app-screenshots/`** (next to the repository, on the local machine). They contain **real customer data, so they stay local — never commit them to the repo.** Open `app-screenshots/index.html` to browse all of them with captions. Images in this guide are linked with relative paths and render when you read this file on the local machine.
 
 ---
 
@@ -51,6 +51,8 @@ Shopify order → OMS intake (New Order) → confirm → Ready to Dispatch
 | Settings | `/settings` | Integrations, webhooks, team |
 | Customer Return Portal | `/r/:token` | Public page for customers (no staff login) |
 
+**Mobile & dark mode** — the same app adapts to phones (hamburger menu, 44px tap targets) and remembers a dark theme per browser. Screenshots: mobile `18-mobile-*.png` and dark `19-dark-*.png` (Home, Orders, Order Detail, Returns, Support Desk).
+
 ---
 
 ## 3. Page-by-page guide
@@ -68,7 +70,7 @@ Your morning page. Period tabs (7/30 days/all) change every number.
 
 **Daily use**: check Pending Payment, glance at the reconciliation bar, then go to Orders.
 
-![Home dashboard](../../app-screenshots/01-home.png)
+![Home dashboard](../../../app-screenshots/01-home.png)
 
 ### 3.2 Orders — `02-orders*.png`
 
@@ -85,8 +87,8 @@ Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB log
 | Ready to Ship | AWB + label done, waiting for courier pickup | `02-orders-tab-ready-to-ship.png` |
 | In Transit | picked up → out for delivery (NDR attempts too) | `02-orders-tab-in-transit.png` |
 | Delivered | delivered; return window + payment pending | `02-orders-tab-delivered.png` |
-| Payment Received | money confirmed in the bank (UTR / settlement) | — |
-| Return / Cancel | return and cancellation queues | — |
+| Payment Received | money confirmed in the bank (UTR / settlement) | `02-orders-tab-payment-received.png` |
+| Return / Cancel | return and cancellation queues | `02-orders-tab-return.png` · `02-orders-tab-cancel.png` |
 
 **NDR exceptions** view: `02-orders-tab-ndr.png` (also via the triage card).
 
@@ -95,7 +97,7 @@ Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB log
 - Select rows → **floating bulk bar**: bulk **Dispatch**, **Download labels**, **Download Labels + Invoices** (printed strictly Label → Invoice per order), cancel.
 - `#CONFIRMED` and `#DISPATCH_THIS` chips show approval state; payment logos (GoKwik/PhonePe/Delhivery/Velocity) show the channel.
 
-![Orders page](../../app-screenshots/02-orders.png)
+![Orders page](../../../app-screenshots/02-orders.png)
 
 ### 3.3 Order Detail — `03-order-detail.png`
 
@@ -110,7 +112,9 @@ Six tabs:
 5. **Details** — full customer data, RTO risk gauge, tags, notes, additional details.
 6. **Packing Video** — VMS station recordings for this order (play, refresh link, sync from VMS).
 
-![Order detail](../../app-screenshots/03-order-detail.png)
+Tab screenshots: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-payments.png` · `03-order-detail-tab-returns.png` · `03-order-detail-tab-details.png` · `03-order-detail-tab-packing-video.png`
+
+![Order detail](../../../app-screenshots/03-order-detail.png)
 
 ### 3.4 Returns — `04-returns.png`
 
@@ -122,7 +126,7 @@ Three segments only:
 
 Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
 
-![Returns](../../app-screenshots/04-returns.png)
+![Returns](../../../app-screenshots/04-returns.png)
 
 ### 3.5 Tracking — `05-tracking.png`
 
@@ -144,7 +148,9 @@ Compact two-panel helpdesk on `contact@youthnic.com` Gmail.
 - **Gmail** tab: connect the account (one-time, needs `gmail.send` scope), **Scan last 7/30 days** for older mail (backfills never email anyone).
 - Correct a wrong intent with **Customer wants** before replying; **re-triage** button rebuilds the newest 50 open tickets.
 
-![Support desk](../../app-screenshots/07-support.png)
+More screenshots: ticket view `07-support-ticket.png` · Rules tab `07-support-rules.png` · Gmail tab `07-support-gmail.png`
+
+![Support desk](../../../app-screenshots/07-support.png)
 
 ### 3.8 Communications — `08-communications.png`
 
@@ -158,7 +164,7 @@ Where COD money gets reconciled:
 - **4-rail pending summary strip**: GoKwik Prepaid · PhonePe Prepaid · Delhivery COD · Velocity COD — UTR-verified received vs pending.
 - Settlement imports (Easebuzz CSV/Gmail, PhonePe) and the Delhivery COD reconciliation ledger (Tools page) live close by.
 
-![Remittance](../../app-screenshots/09-remittance.png)
+![Remittance](../../../app-screenshots/09-remittance.png)
 
 ### 3.10 Reports / Analytics (Finance & reporting) — `10-analytics.png`
 
@@ -173,7 +179,9 @@ Six tabs:
 
 GST register (`/api/accounts/gst-register?month=`) and Tally exports are available to accounts from this page.
 
-![Analytics](../../app-screenshots/10-analytics.png)
+Tab screenshots: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
+
+![Analytics](../../../app-screenshots/10-analytics.png)
 
 ### 3.11 Tools — `11-tools.png`
 
@@ -206,7 +214,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 > The link is the only credential — send it **only** to the order's own phone/email. Staff **Copy customer link** is unrestricted: paste it only into that customer's chat.
 
-![Return portal](../../app-screenshots/17-return-portal.png)
+![Return portal](../../../app-screenshots/17-return-portal.png)
 
 ---
 

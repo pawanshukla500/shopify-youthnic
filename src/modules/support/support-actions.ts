@@ -94,8 +94,8 @@ export function reshipBlocker(order: any, facts: CaseFacts, relatedOrders: any[]
   ) {
     return 'Part or all of this order was already paid: the team decides';
   }
-  if (facts.nonDelivery.reason === 'REFUSED') return 'The courier recorded that the parcel was refused';
-  if (facts.nonDelivery.reason === 'UNSERVICEABLE') return 'The courier cannot service this address';
+  if (facts.nonDelivery.causes.includes('REFUSED')) return 'The courier recorded that the parcel was refused';
+  if (facts.nonDelivery.causes.includes('UNSERVICEABLE')) return 'The courier cannot service this address';
   if (!(Number(order.totalAmount) > 0)) return 'The order has no amount to collect';
   const items: any[] = order.items || [];
   if (!items.length || items.some((item) => !item.shopifyVariantId)) return 'An item has no Shopify variant to check stock for';
@@ -201,7 +201,9 @@ async function claimAction(key: string, ticketId: number, manual: boolean): Prom
     if (error?.code !== 'P2002') throw error;
   }
   const row = await prisma.setting.findUnique({ where: { key } });
-  const claim = JSON.parse(String(row?.value || '{}')) as Claim;
+  // Gone again: the other request was refused and released its claim a moment ago.
+  if (!row) throw new SupportActionBlocked('This action is already running');
+  const claim = JSON.parse(row.value) as Claim;
   if (claim.status === 'DONE' && claim.result) {
     const cancelled =
       claim.result.returnId &&
@@ -211,7 +213,7 @@ async function claimAction(key: string, ticketId: number, manual: boolean): Prom
     throw new SupportActionBlocked('This action is already running');
   }
   if (!manual) throw new SupportActionBlocked(`An earlier attempt did not finish${claim.error ? `: ${claim.error}` : ''}`);
-  const taken = await prisma.setting.updateMany({ where: { key, value: row!.value }, data: { value: pending } });
+  const taken = await prisma.setting.updateMany({ where: { key, value: row.value }, data: { value: pending } });
   if (!taken.count) throw new SupportActionBlocked('This action is already running');
   return null;
 }

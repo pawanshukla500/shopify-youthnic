@@ -105,7 +105,7 @@ export interface HelpdeskTicketViewProps {
     category?: string
   }) => void
   onRunAction: (type: SupportActionType) => void
-  runningAction: boolean
+  runningAction: SupportActionType | null
   onAddComment: (body: string) => Promise<void>
   addingComment: boolean
   onSendCodLink: (returnId?: number) => void
@@ -413,7 +413,7 @@ export function HelpdeskTicketView({
             <>
               <div className="hd-analytics-grid">
                 <div className="hd-stat-box">
-                  <div className="hd-stat-label">Muse LLM model</div>
+                  <div className="hd-stat-label">Model or rules</div>
                   <div className="hd-stat-value mono">{modelLabel}</div>
                 </div>
                 <div className="hd-stat-box">

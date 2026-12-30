@@ -1234,7 +1234,7 @@ export function SupportDesk() {
                 reanalyzing={isReanalyzing}
                 onUpdateTicket={(patch) => updateTicketMutation.mutate({ id: activeTicket.id, patch })}
                 onRunAction={(type) => actionMutation.mutate({ id: activeTicket.id, type })}
-                runningAction={actionMutation.isPending}
+                runningAction={actionMutation.isPending ? actionMutation.variables.type : null}
                 onAddComment={async (body) => {
                   await commentMutation.mutateAsync({ id: activeTicket.id, body })
                 }}

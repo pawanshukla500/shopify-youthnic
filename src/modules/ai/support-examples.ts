@@ -33,6 +33,9 @@ export interface SupportExample {
 }
 
 const HIDDEN_MESSAGE = '[message containing an address, not stored]';
+// shortcut: a pincode or a common address word; read the examples by hand before fine-tuning on them.
+const TYPED_ADDRESS =
+  /\b\d{3}\s?\d{3}\b|\b(?:address|flat|house|h\.?\s?no|plot|floor|building|apartment|society|colony|nagar|sector|road|rd|street|lane|village|district|landmark|near|opp(?:osite)?|pin\s?code)\b/i;
 
 const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -79,7 +82,7 @@ export function buildSupportExample(input: {
   const latest = String(ai.cleanLatestText || splitEmailQuotes(ticket.bodyText || '').latest).split('\n\n[Prior Youthnic reply')[0];
   if (!latest.trim()) return null;
   // A typed address cannot be redacted reliably, so such a message is not kept.
-  const hasAddress = /\b\d{3}\s?\d{3}\b/.test(latest) && /,|\n/.test(latest);
+  const hasAddress = TYPED_ADDRESS.test(latest) && /[,\n\d]/.test(latest);
   const facts = ai.caseFacts || null;
   const draft = String(ticket.suggestedReply || '');
   const aiIntent = ai.aiIntent || ticket.category;

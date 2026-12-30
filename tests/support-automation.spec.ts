@@ -167,6 +167,15 @@ describe('verified case facts', () => {
     }
   });
 
+  it('counts every cause in one scan, and will not resend past an unserviceable one', () => {
+    const both = rtoOrder({}, 'Phone switched off, unserviceable ODA');
+    const facts = buildCaseFacts(both);
+    expect(facts.nonDelivery.reason).toBeNull();
+    expect(facts.discrepancies.length).toBe(1);
+    expect(reshipBlocker(both, facts)).toBe('The courier cannot service this address');
+    expect(buildCaseFacts(rtoOrder({}, 'COD cash not available')).nonDelivery.reason).toBe('PAYMENT');
+  });
+
   it('says when the returned parcel has been received', () => {
     const order = rtoOrder({ status: 'RTO_DELIVERED' });
     const facts = buildCaseFacts(order);
@@ -426,6 +435,8 @@ describe('reviewed examples', () => {
     expect(redactSupportText('Is Ref 123456789012 mine?', order, 'S')).not.toContain('123456789012');
     const withAddress = { ...ticket, bodyText: 'Send it to Flat 2, MG Road, Pune 411001' };
     expect(buildSupportExample({ ticket: withAddress, order, finalReply: 'Noted.', replyIndex: 3 })!.customerMessage).not.toContain('MG Road');
+    const noPincode = { ...ticket, bodyText: 'Send it to Flat 9, Palm Grove, Kochi' };
+    expect(buildSupportExample({ ticket: noPincode, order, finalReply: 'Noted.', replyIndex: 4 })!.customerMessage).not.toContain('Palm Grove');
     expect(fewShotPrompt([example])).toContain('ORDER_STATUS');
   });
 

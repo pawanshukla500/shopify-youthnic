@@ -29,8 +29,8 @@ export interface CaseFacts {
   awb: string | null;
   trackingUrl: string | null;
   lastScan: { text: string; location: string | null; at: string | null } | null;
-  /** `reason` is set only when every courier remark points at the same cause. */
-  nonDelivery: { reason: FailureReason | null; courierRemarks: string[] };
+  /** `reason` is set only when every courier remark points at the same cause; `causes` lists them all. */
+  nonDelivery: { reason: FailureReason | null; causes: FailureReason[]; courierRemarks: string[] };
   customerReturn: { status: string; awb: string | null; exchange: boolean } | null;
   payment: { method: 'COD' | 'PREPAID' | 'EXCHANGE'; financialStatus: string | null; amount: number };
   refund: { status: string; amount: number | null; reference: string | null } | null;
@@ -46,8 +46,8 @@ const STALE_SCAN_DAYS = 3;
 const REASONS: Array<[FailureReason, RegExp]> = [
   ['REFUSED', /refus|reject|denied|not\s+interested|cancel(?:l?ed)?\s+by\s+(?:consignee|customer|receiver)/i],
   ['ADDRESS', /(?:bad|wrong|incorrect|incomplete|invalid|insufficient)\s+(?:\w+\s+)?address|address\s+(?:issue|problem|incomplete|incorrect|not\s+found|unlocatable)|wrong\s+pin/i],
-  ['UNREACHABLE', /unavailable|not\s+(?:available|reachable|answering|responding|contactable)|unreachable|no\s+(?:response|answer)|(?:phone|mobile)\s+(?:switched\s+off|busy|off)|premises?\s+(?:closed|locked)|door\s+locked|office\s+closed|(?:could|unable)\s+(?:not\s+|to\s+)(?:contact|reach)/i],
   ['PAYMENT', /(?:cod|cash)\s+(?:amount\s+)?not\s+(?:ready|available)|payment\s+not\s+ready/i],
+  ['UNREACHABLE', /unavailable|not\s+(?:available|reachable|answering|responding|contactable)|unreachable|no\s+(?:response|answer)|(?:phone|mobile)\s+(?:switched\s+off|busy|off)|premises?\s+(?:closed|locked)|door\s+locked|office\s+closed|(?:could|unable)\s+(?:not\s+|to\s+)(?:contact|reach)/i],
   ['UNSERVICEABLE', /unserviceable|non[-\s]?serviceable|out\s+of\s+delivery\s+area|\bODA\b/i],
 ];
 
@@ -58,6 +58,16 @@ export const REASON_TEXT: Record<FailureReason, string> = {
   PAYMENT: 'the cash payment was not ready at delivery',
   UNSERVICEABLE: 'they could not service the delivery address',
 };
+
+/** Every cause a remark names. A phrase counts once, for the first pattern that takes it. */
+function reasonsIn(text: string): FailureReason[] {
+  let rest = text;
+  return REASONS.filter(([, re]) => {
+    const found = re.test(rest);
+    rest = rest.replace(new RegExp(re.source, 'gi'), ' ');
+    return found;
+  }).map(([reason]) => reason);
+}
 
 /** Courier scans from both stores, newest first. */
 function scans(shipment: any): Array<{ text: string; location: string | null; at: string | null }> {
@@ -128,7 +138,7 @@ export function buildCaseFacts(
   const remarks = [...new Set([...timeline.map((s) => s.text), String(shipment?.trackingStatus || '')])].filter((text) =>
     REASONS.some(([, re]) => re.test(text))
   );
-  const causes = [...new Set(remarks.map((text) => REASONS.find(([, re]) => re.test(text))![0]))];
+  const causes = [...new Set(remarks.flatMap(reasonsIn))];
 
   const returns: any[] = Array.isArray(order.returns) ? order.returns : [];
   const openReturn = returns.find((r) => r.returnStatus !== 'CANCELLED') || null;
@@ -193,7 +203,11 @@ export function buildCaseFacts(
     awb,
     trackingUrl: (awb && getTrackingUrl(shipment?.courier, awb)) || null,
     lastScan: timeline[0] || null,
-    nonDelivery: { reason: failed && causes.length === 1 ? causes[0] : null, courierRemarks: remarks.slice(0, 5) },
+    nonDelivery: {
+      reason: failed && causes.length === 1 ? causes[0] : null,
+      causes: failed ? causes : [],
+      courierRemarks: remarks.slice(0, 5),
+    },
     customerReturn: openReturn
       ? { status: openReturn.returnStatus, awb: openReturn.returnWaybillNumber || null, exchange: Boolean(openReturn.isExchange) }
       : null,

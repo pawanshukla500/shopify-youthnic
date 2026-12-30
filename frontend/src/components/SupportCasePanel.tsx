@@ -60,7 +60,7 @@ export function SupportCasePanel({
 }: {
   caseFile: SupportCaseFile
   onRunAction: (type: SupportActionType) => void
-  running: boolean
+  running: SupportActionType | null
 }) {
   const { facts } = caseFile
   const failed = ['DELIVERY_FAILED', 'RTO_IN_TRANSIT', 'RTO_RECEIVED'].includes(facts.stage)
@@ -103,7 +103,7 @@ export function SupportCasePanel({
       {caseFile.reshipStage && <Line label="Send again?" value={RESHIP_LABELS[caseFile.reshipStage]} />}
 
       {facts.discrepancies.length > 0 && (
-        <div role="alert" className="hd-meta" style={{ color: 'var(--tone-warning-fg)' }}>
+        <div className="hd-meta" style={{ color: 'var(--tone-warning-fg)' }}>
           <strong>Check before replying</strong>
           <ul className="hd-fact-list">
             {facts.discrepancies.map((item) => (
@@ -113,7 +113,7 @@ export function SupportCasePanel({
         </div>
       )}
       {caseFile.actionBlocked && (
-        <div role="alert" className="hd-meta" style={{ color: 'var(--tone-danger-fg)' }}>
+        <div className="hd-meta" style={{ color: 'var(--tone-danger-fg)' }}>
           {caseFile.actionBlocked}
         </div>
       )}
@@ -131,10 +131,10 @@ export function SupportCasePanel({
               type="button"
               className={caseFile.pendingAction === type ? 'hd-send-btn' : 'hd-icon-btn'}
               style={{ justifyContent: 'center' }}
-              disabled={running || Boolean(blocker)}
+              disabled={Boolean(running || blocker)}
               onClick={() => window.confirm(confirmText(type, facts)) && onRunAction(type)}
             >
-              {running ? 'Working…' : ACTION_LABELS[type]}
+              {running === type ? 'Working…' : ACTION_LABELS[type]}
             </button>
             {blocker && <span className="hd-meta">{blocker}</span>}
           </div>

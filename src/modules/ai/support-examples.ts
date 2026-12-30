@@ -91,7 +91,8 @@ export function buildSupportExample(input: {
   // So a hidden message hides its replies too.
   const redactReply = (text: string) => {
     const out = redactSupportText(text, order, ticket.fromName);
-    return hasAddress || STREET_OR_PINCODE.test(out) ? HIDDEN_MESSAGE : out;
+    // Ignore already-redacted [address]/[pincode] tokens so only unredacted typed places trigger hiding.
+    return hasAddress || TYPED_ADDRESS.test(out.replace(/\[(?:address|pincode)\]/g, '')) ? HIDDEN_MESSAGE : out;
   };
   const aiIntent = ai.aiIntent || ticket.category;
   return {

@@ -126,15 +126,20 @@ export function SupportCasePanel({
 
       {offered.map((type) => {
         const blocker = caseFile.blockers[type]
+        const blocked = Boolean(blocker)
         return (
           <div key={type} style={{ display: 'grid', gap: '3px' }}>
             <button
               type="button"
               className={caseFile.pendingAction === type ? 'hd-send-btn' : 'hd-icon-btn'}
               style={{ justifyContent: 'center' }}
-              disabled={Boolean(running || blocker)}
+              disabled={Boolean(running)}
+              aria-disabled={blocked && !running ? 'true' : undefined}
               aria-describedby={blocker ? `blocker-${type}` : undefined}
-              onClick={() => window.confirm(confirmText(type, facts)) && onRunAction(type)}
+              onClick={() => {
+                if (running || blocked) return
+                if (window.confirm(confirmText(type, facts))) onRunAction(type)
+              }}
             >
               {running === type ? 'Working…' : ACTION_LABELS[type]}
             </button>

@@ -12,6 +12,7 @@ import {
   parseGoogleAdsCustomerRow,
   summarizeSearchConsole,
   testExtension,
+  createGoogleOAuthUrl,
   handleGoogleOAuthCallback,
 } from '../src/modules/extensions/extensions.service';
 
@@ -108,6 +109,74 @@ describe('extensions service helpers', () => {
     axiosPost.mockClear();
     await expect(handleGoogleOAuthCallback('code', 'search-console.abc')).rejects.toThrow('Invalid or expired OAuth state');
     expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  it('pins OAuth callback to the initiating Google client and rejects deleted or rotated credentials without storing clientSecret', async () => {
+    const store = new Map<string, string>();
+    const saveClient = (key: string, clientId: string, clientSecret: string) => {
+      store.set(
+        `ext_config_${key}`,
+        JSON.stringify({ fields: { clientId }, secretsEnc: { clientSecret: encryptExtSecret(clientSecret) } })
+      );
+    };
+    findUnique.mockImplementation(async ({ where }: any) => (store.has(where.key) ? { key: where.key, value: store.get(where.key) } : null));
+    upsert.mockImplementation(async ({ where, create, update }: any) => {
+      const value = store.has(where.key) ? update.value : create.value;
+      store.set(where.key, value);
+      return { key: where.key, value };
+    });
+    deleteMany.mockImplementation(async ({ where }: any) => ({ count: store.delete(where.key) ? 1 : 0 }));
+
+    saveClient('google-ads', 'client-a.apps.googleusercontent.com', 'secret-a');
+    saveClient('search-console', 'client-b.apps.googleusercontent.com', 'secret-b');
+
+    // 1. State stores client identity & non-secret fingerprint, never the raw clientSecret.
+    const { authUrl } = await createGoogleOAuthUrl('google-ads');
+    const state = new URL(authUrl).searchParams.get('state')!;
+    const rawState = store.get(`ext_google_oauth_state_${state}`)!;
+    expect(rawState).not.toContain('secret-a');
+    expect(JSON.parse(rawState)).toMatchObject({
+      key: 'google-ads',
+      clientKey: 'google-ads',
+      clientId: 'client-a.apps.googleusercontent.com',
+      clientFingerprint: expect.any(String),
+    });
+
+    // 2. Deleting the initiating record must NOT silently fall back to search-console's client.
+    store.delete('ext_config_google-ads');
+    axiosPost.mockClear();
+    await expect(handleGoogleOAuthCallback('code-1', state)).rejects.toThrow(/no longer saved/i);
+    expect(axiosPost).not.toHaveBeenCalled();
+
+    // 3. Rotating clientSecret before callback must fail before calling Google token endpoint.
+    saveClient('google-ads', 'client-a.apps.googleusercontent.com', 'secret-a');
+    const { authUrl: authUrl2 } = await createGoogleOAuthUrl('google-ads');
+    const state2 = new URL(authUrl2).searchParams.get('state')!;
+    saveClient('google-ads', 'client-a.apps.googleusercontent.com', 'secret-rotated');
+    axiosPost.mockClear();
+    await expect(handleGoogleOAuthCallback('code-2', state2)).rejects.toThrow(/credentials changed/i);
+    expect(axiosPost).not.toHaveBeenCalled();
+
+    // 4. Changing clientId before callback must also fail before calling Google token endpoint.
+    saveClient('google-ads', 'client-a.apps.googleusercontent.com', 'secret-a');
+    const { authUrl: authUrl3 } = await createGoogleOAuthUrl('google-ads');
+    const state3 = new URL(authUrl3).searchParams.get('state')!;
+    saveClient('google-ads', 'client-other.apps.googleusercontent.com', 'secret-a');
+    axiosPost.mockClear();
+    await expect(handleGoogleOAuthCallback('code-3', state3)).rejects.toThrow(/credentials changed/i);
+    expect(axiosPost).not.toHaveBeenCalled();
+
+    // 5. Unchanged client succeeds and exchanges with the exact pinned client.
+    saveClient('google-ads', 'client-a.apps.googleusercontent.com', 'secret-a');
+    const { authUrl: authUrl4 } = await createGoogleOAuthUrl('google-ads');
+    const state4 = new URL(authUrl4).searchParams.get('state')!;
+    axiosPost.mockResolvedValueOnce({ data: { refresh_token: '1//refresh-ok' } });
+    await expect(handleGoogleOAuthCallback('code-4', state4)).resolves.toEqual({ key: 'google-ads' });
+    expect(axiosPost).toHaveBeenCalledWith(
+      'https://oauth2.googleapis.com/token',
+      expect.stringContaining('client_id=client-a.apps.googleusercontent.com'),
+      expect.any(Object)
+    );
   });
 
   it('summarizes Search Console from the dimension-less totals row, not just top queries', () => {

@@ -23,6 +23,7 @@ export const UPI_LOOKUP_LIMIT = 10;
 /** Saving may go this far past the previews, so typing cannot use up the check on what is actually saved. */
 export const UPI_SAVE_LOOKUP_LIMIT = UPI_LOOKUP_LIMIT + 5;
 const UNKNOWN_UPI = 'We could not find this UPI ID. Check it, or choose bank account.';
+const UPI_LIMIT_REACHED = 'UPI verification limit reached; please try again shortly or choose bank account.';
 const DETAILS_LOCKED = 'Your payout details are already submitted and locked for security. Write to contact@youthnic.com if you need a change.';
 const CUSTOMER = { name: 'Customer (return portal)', role: 'CUSTOMER' };
 const PICKUP_ACTIONS = ['CONFIRM_AVAILABLE', 'UPDATE_CONTACT', 'RESCHEDULE'] as const;
@@ -72,7 +73,9 @@ export interface RefundDetails {
 
 export function normalizeUpiId(value: unknown): string {
   const upiId = clean(value, 100).toLowerCase();
-  if (!/^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,63}$/.test(upiId)) throw new PortalError('Enter a valid UPI ID, like name@okaxis.');
+  if (!/^[a-z0-9._-]{2,64}@[a-z](?:[a-z0-9]|[.-](?=[a-z0-9])){1,62}[a-z0-9]$/.test(upiId)) {
+    throw new PortalError('Enter a valid UPI ID, like name@okaxis.');
+  }
   return upiId;
 }
 
@@ -272,7 +275,7 @@ function assertAwaitingDetails(r: PortalRecord): void {
 // shortcut: kept in memory so the preview and the save share one paid call; move to the DB if the app runs as more than one process.
 const upiLookups = new Map<string, { result: UpiLookup; at: number }>();
 
-async function checkUpiId(returnId: number, upiId: string, limit = UPI_LOOKUP_LIMIT): Promise<UpiLookup> {
+async function checkUpiId(returnId: number, upiId: string, limit = UPI_LOOKUP_LIMIT, failOnLimit = false): Promise<UpiLookup> {
   if (!upiLookupConfigured()) return null;
   const cacheKey = `${returnId}|${upiId}`;
   const hit = upiLookups.get(cacheKey);
@@ -282,7 +285,10 @@ async function checkUpiId(returnId: number, upiId: string, limit = UPI_LOOKUP_LI
     where: { id: returnId, portalUpiLookups: { lt: limit } },
     data: { portalUpiLookups: { increment: 1 } },
   });
-  if (!reserved.count) return null;
+  if (!reserved.count) {
+    if (failOnLimit) throw new PortalError(UPI_LIMIT_REACHED, 429);
+    return null;
+  }
   const result = await lookupUpiId(upiId);
   if (result) {
     if (upiLookups.size > 500) upiLookups.clear();
@@ -307,7 +313,7 @@ export async function submitRefundDetails(token: string, body: any) {
   assertAwaitingDetails(r);
   let details = normalizeRefundDetails(body);
   if (details.method === 'UPI') {
-    const found = await checkUpiId(r.id, details.upiId!, UPI_SAVE_LOOKUP_LIMIT);
+    const found = await checkUpiId(r.id, details.upiId!, UPI_SAVE_LOOKUP_LIMIT, true);
     if (found && !found.valid) throw new PortalError(UNKNOWN_UPI);
     details = normalizeRefundDetails(body, found?.name);
   }

@@ -344,3 +344,15 @@ export function downloadSafeCsv(fileName: string, headers: string[], rows: Array
   document.body.removeChild(link)
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+// Real Indian UPI handles are 3+ chars (ybl, ibl, axl, upi, paytm, okaxis, okhdfcbank, ...) and end with a letter/digit.
+export const UPI_PATTERN = /^[a-z0-9._-]{2,64}@[a-z](?:[a-z0-9]|[.-](?=[a-z0-9])){1,62}[a-z0-9]$/
+
+const GPAY_UPI_HANDLES = ['okaxis', 'okhdfcbank', 'okicici', 'oksbi'] as const
+
+/** Avoid burning Easebuzz preview quota on obvious partial GPay prefixes like @okh or @okhdfc while typing. */
+export function isUpiReadyForPreview(upiId: string): boolean {
+  if (!UPI_PATTERN.test(upiId)) return false
+  const handle = upiId.slice(upiId.indexOf('@') + 1)
+  return !GPAY_UPI_HANDLES.some((full) => full.startsWith(handle) && full !== handle)
+}

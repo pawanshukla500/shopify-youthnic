@@ -21,3 +21,6 @@ graphify-out/
 
 exports/
 
+
+# Local real-data app screenshots (see docs/manual/APP_GUIDE.md) — never commit
+app-screenshots/

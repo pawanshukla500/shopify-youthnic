@@ -40,7 +40,7 @@ Flagged: no clear or conflicting reason; courier and order status disagree; a ca
 1. The reply gives the confirmed reason (if any) and says whether the parcel is on its way back or has been received.
 2. If a new order is allowed, it shows the address and amount and ends with "Reply YES to confirm, or send us the corrected address."
 3. The question counts as asked only once that mail has actually been sent (from the desk, or by order-status auto-reply).
-4. A short, clear yes is a confirmation. A new address, a pincode, a question or anything hedged goes to a person.
+4. A short, plain yes is a confirmation. A new address, a pincode, a question, anything hedged or any other place ("my office") goes to a person.
 5. The backend re-reads the records, checks stock, creates `#<order>-RS` on Shopify as Cash on Delivery for the original total, imports it to the dispatch queue, tags the original `Reshipped:<order>-RS`, and records it on the ticket.
 
 ## Policies
@@ -58,7 +58,7 @@ Exchange replacement orders (`-EX-FWD`) are never actioned automatically and nev
 ## No duplicates
 
 - A Gmail message is processed once (`support_gmail_processed_<id>`).
-- Each order gets one claim per action (`Setting` key `support_action:<RESHIP|RETURN|EXCHANGE>:<orderId>`), created atomically. A finished claim returns its earlier result. A failed or abandoned one is retried only by a person. A claim on a cancelled return can be used again.
+- Each order gets one claim per action (`Setting` key `support_action:<RESHIP|RETURN|EXCHANGE>:<orderId>`), created atomically. A finished claim returns its earlier result. A failed or abandoned one is retried only by a person. When the return or the new order was cancelled since, a person can book it again. Only the attempt that owns a claim can settle or release it.
 - Shopify creation also looks up the order name first, and the return service keeps its own lock.
 
 ## Reviewing earlier tickets
@@ -68,7 +68,7 @@ Exchange replacement orders (`-EX-FWD`) are never actioned automatically and nev
 
 ## Examples and evaluation
 
-When a person sends a reply from the desk, one example is saved to Firestore `support_examples`: the customer's message, the confirmed intent and the AI's first guess, verified facts, actions taken, the draft and the final reply. Names, emails, phone numbers, UPI, IFSC, order and ticket numbers, long numbers, pincodes, links and address parts are removed first; a message that contains a typed address is not stored at all.
+When a person sends a reply from the desk, one example is saved to Firestore `support_examples`: the customer's message, the confirmed intent and the AI's first guess, verified facts, actions taken, the draft and the final reply. Names, emails, phone numbers, UPI, IFSC, order and ticket numbers, long numbers, pincodes, links and address parts are removed first; a message with a pincode or a common address word is not stored at all (a keyword check, so read the examples before fine-tuning on them).
 
 Correct a wrong intent with **Customer wants** on the ticket before replying. Corrected cases are shown to the model first.
 

@@ -117,12 +117,26 @@ export function returnBlocker(order: any, now = Date.now()): string | null {
 const NEGATION_RE = /\b(?:no|not|never|nahi+|nhi|don'?t|cancel|stop)\b|n't\b/i;
 const ADDRESS_CHANGE_RE = /\b(?:new|different|another|change[ds]?|update|instead|but)\b|\b\d{6}\b/i;
 
-/** A clear yes to "same address?": anything hedged, negated or with a new address goes to a person. */
+// Every word must belong to a plain yes; any other ("office", "brother") goes to a person.
+const CONFIRM_WORDS = new Set(
+  (
+    'yes yeah yep sure ok okay confirm confirmed haan ha ji please pls plz kindly send resend ship dispatch it this that ' +
+    'again same the to address on at my me order parcel i agree go ahead proceed correct is fine hi hello sir madam team ' +
+    'dear thanks thank you cash cod delivery'
+  ).split(' ')
+);
+const SIGN_OFF_RE = /\n\s*(?:thanks|thank\s+you|regards|best|warm\s+regards|sent\s+from)\b/i;
+
+/** A clear yes to "same address?": anything hedged, negated or naming another place goes to a person. */
 export function isAddressConfirmation(text: string): boolean {
   const clean = String(text || '').trim();
   if (!clean || clean.length > 160 || clean.includes('?')) return false;
   if (NEGATION_RE.test(clean) || ADDRESS_CHANGE_RE.test(clean)) return false;
-  return /^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|confirm(?:ed)?|haan|ha\s+ji|please\s+(?:send|resend|ship)|same\s+address)\b/i.test(clean);
+  if (!/^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|confirm(?:ed)?|haan|ha\s+ji|please\s+(?:send|resend|ship)|same\s+address)\b/i.test(clean)) {
+    return false;
+  }
+  const words = clean.split(SIGN_OFF_RE)[0].toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
+  return words.every((word) => CONFIRM_WORDS.has(word));
 }
 
 export function isDecline(text: string): boolean {
@@ -191,6 +205,16 @@ interface Claim {
   error?: string;
 }
 
+/** A finished booking that was cancelled since may be made again, by a person. */
+async function wasCancelled(result: SupportActionResult): Promise<boolean> {
+  if (result.returnId) {
+    return (await prisma.return.findUnique({ where: { id: result.returnId } }))?.returnStatus === 'CANCELLED';
+  }
+  if (result.type !== 'RESHIP' || !result.orderName) return false;
+  const rows = await prisma.order.findMany({ where: { shopifyOrderName: result.orderName } });
+  return rows.length > 0 && rows.every((row) => row.status === 'CANCELLED');
+}
+
 /**
  * Take the one claim for this order and action. A finished claim returns its
  * result; a failed or abandoned one can only be taken again by a person.
@@ -207,10 +231,8 @@ async function claimAction(key: string, pending: string, manual: boolean): Promi
   if (!row) throw new SupportActionBlocked('This action is already running');
   const claim = JSON.parse(row.value) as Claim;
   if (claim.status === 'DONE' && claim.result) {
-    const cancelled =
-      claim.result.returnId &&
-      (await prisma.return.findUnique({ where: { id: claim.result.returnId } }))?.returnStatus === 'CANCELLED';
-    if (!cancelled) return { ...claim.result, alreadyDone: true };
+    if (!(await wasCancelled(claim.result))) return { ...claim.result, alreadyDone: true };
+    if (!manual) throw new SupportActionBlocked('The earlier booking was cancelled: a person decides whether to make it again');
   } else if (claim.status === 'PENDING' && Date.now() - new Date(claim.at).getTime() < STALE_CLAIM_MS) {
     throw new SupportActionBlocked('This action is already running');
   }
@@ -365,7 +387,7 @@ export async function runSupportAction(input: {
   // Link the action to the ticket (and through it to both orders).
   const fresh = await prisma.inboundEmail.findUnique({ where: { id: ticket.id } });
   const ai = (fresh?.aiAnalysis as Record<string, any>) || {};
-  if (!(ai.actions || []).some((a: any) => a.type === input.type)) {
+  if (!result.alreadyDone || !(ai.actions || []).some((a: any) => a.type === input.type)) {
     await prisma.inboundEmail.update({
       where: { id: ticket.id },
       data: {

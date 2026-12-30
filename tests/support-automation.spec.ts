@@ -56,7 +56,9 @@ vi.mock('../src/database/prisma', () => ({
     },
     order: {
       findUnique: vi.fn(async ({ where }: any) => db.orders.get(where.id) || null),
-      findMany: vi.fn(async () => [...db.orders.values()]),
+      findMany: vi.fn(async ({ where }: any) =>
+        [...db.orders.values()].filter((o) => !where?.shopifyOrderName || o.shopifyOrderName === where.shopifyOrderName)
+      ),
     },
     return: {
       findUnique: vi.fn(async ({ where }: any) => ({
@@ -254,11 +256,13 @@ describe('regression: #26YOU1001 status question answered as a return', () => {
 
 describe('answers to "same address?"', () => {
   it('accepts only a clear yes', () => {
-    for (const yes of ['Yes', 'yes please send it', 'OK', 'Haan, same address', 'Confirmed, resend it']) {
+    for (const yes of ['Yes', 'yes please send it', 'OK', 'Haan, same address', 'Confirmed, resend it', 'Yes please.\n\nRegards,\nAarav']) {
       expect(isAddressConfirmation(yes), yes).toBe(true);
     }
     for (const other of [
       'Yes but to a new address',
+      'Please send it to my office',
+      "Yes, deliver to my brother's house",
       'yes, 560001 is my pincode now',
       'Ok when will it come?',
       'no',
@@ -383,6 +387,15 @@ describe('order actions happen once', () => {
     await expect(run('RESHIP', true)).resolves.toMatchObject({ orderName: '#26YOU1001-RS' });
   });
 
+  it('does not repeat a cancelled reshipment as done, and lets a person make it again', async () => {
+    setUp(rtoOrder());
+    await run('RESHIP');
+    db.orders.set(2, { ...rtoOrder(), id: 2, shopifyOrderName: '#26YOU1001-RS', status: 'CANCELLED' });
+    await expect(run('RESHIP')).rejects.toThrow(/was cancelled/);
+    await expect(run('RESHIP', true)).resolves.not.toHaveProperty('alreadyDone');
+    expect(shopify.createReshipmentOrderOnShopify).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves a later claim alone when a slow attempt finishes after it', async () => {
     setUp(rtoOrder());
     let taken = '';
@@ -458,6 +471,8 @@ describe('reviewed examples', () => {
     expect(redactSupportText('Is Ref 123456789012 mine?', order, 'S')).not.toContain('123456789012');
     const withAddress = { ...ticket, bodyText: 'Send it to Flat 2, MG Road, Pune 411001' };
     expect(buildSupportExample({ ticket: withAddress, order, finalReply: 'Noted.', replyIndex: 3 })!.customerMessage).not.toContain('MG Road');
+    const noComma = { ...ticket, bodyText: 'house near Palm Grove Kochi' };
+    expect(buildSupportExample({ ticket: noComma, order, finalReply: 'Noted.', replyIndex: 5 })!.customerMessage).not.toContain('Palm Grove');
     const noPincode = { ...ticket, bodyText: 'Send it to Flat 9, Palm Grove, Kochi' };
     expect(buildSupportExample({ ticket: noPincode, order, finalReply: 'Noted.', replyIndex: 4 })!.customerMessage).not.toContain('Palm Grove');
     expect(fewShotPrompt([example])).toContain('ORDER_STATUS');

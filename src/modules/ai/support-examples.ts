@@ -83,7 +83,7 @@ export function buildSupportExample(input: {
   const latest = String(ai.cleanLatestText || splitEmailQuotes(ticket.bodyText || '').latest).split('\n\n[Prior Youthnic reply')[0];
   if (!latest.trim()) return null;
   // A typed address cannot be redacted reliably, so such a message is not kept.
-  const hasAddress = TYPED_ADDRESS.test(latest) && /[,\n\d]/.test(latest);
+  const hasAddress = TYPED_ADDRESS.test(latest);
   const facts = ai.caseFacts || null;
   const draft = String(ticket.suggestedReply || '');
   const aiIntent = ai.aiIntent || ticket.category;

@@ -18,7 +18,8 @@ import {
   hasBankReceiptEvidence,
   orderPaymentReceipt,
   actualForwardShippingCost,
-  actualReverseShippingCost,
+  actualRtoShippingCost,
+  actualReturnShippingCost,
   normalizeIndianState,
   normalizeCustomerPhone,
   type AnalyticsOrderOutcome,
@@ -253,12 +254,17 @@ export class AnalyticsService {
       let rtoCancelAmount = 0;
       let rtoCancelQty = 0;
 
-      let bankCredits = 0;
-      let monthRefunds = 0;
+      let receivedPrepaid = 0;
+      let receivedCod = 0;
+      let gatewayFeesDeducted = 0;
+      let unrefundedOnLostAmount = 0;
       let pendingDeliveredUnremitted = 0;
       let pendingOpenInTransit = 0;
       let manifestedCount = 0;
       let actualFreightCount = 0;
+      let forwardFreight = 0;
+      let rtoFreight = 0;
+      let returnFreight = 0;
 
       for (const o of mOrders) {
         const c = outcomeByOrderId.get(o.id)!;
@@ -271,6 +277,10 @@ export class AnalyticsService {
             actualFreightCount += 1;
           }
         }
+
+        forwardFreight = round2(forwardFreight + actualForwardShippingCost(o));
+        rtoFreight = round2(rtoFreight + actualRtoShippingCost(o));
+        returnFreight = round2(returnFreight + actualReturnShippingCost(o));
 
         if (c.outcome === 'DELIVERED') {
           deliveredCount += 1;
@@ -306,21 +316,33 @@ export class AnalyticsService {
           rtoCancelQty += qty;
         }
 
+        // Align bank receipts & pending dues to the exact collectible population (DELIVERED + IN_TRANSIT),
+        // matching Overview's api-dashboard.ts so unrefunded Cancel/RTO/Return receipts stay visible separately.
         const receipt = orderPaymentReceipt(o);
-        bankCredits = round2(bankCredits + receipt.received);
-        monthRefunds = round2(monthRefunds + receipt.refunded);
-        if (c.outcome === 'DELIVERED') {
-          pendingDeliveredUnremitted = round2(pendingDeliveredUnremitted + receipt.pendingForCollectible);
-        } else if (c.outcome === 'IN_TRANSIT') {
-          pendingOpenInTransit = round2(pendingOpenInTransit + receipt.pendingForCollectible);
+        if (c.outcome === 'DELIVERED' || c.outcome === 'IN_TRANSIT') {
+          if (isPrepaidOrder(o)) {
+            receivedPrepaid = round2(receivedPrepaid + receipt.netReceived);
+          } else {
+            receivedCod = round2(receivedCod + receipt.netReceived);
+          }
+          gatewayFeesDeducted = round2(gatewayFeesDeducted + receipt.feeDeducted);
+          if (c.outcome === 'DELIVERED') {
+            pendingDeliveredUnremitted = round2(pendingDeliveredUnremitted + receipt.pendingForCollectible);
+          } else {
+            pendingOpenInTransit = round2(pendingOpenInTransit + receipt.pendingForCollectible);
+          }
+        } else if (receipt.netReceived > 0) {
+          unrefundedOnLostAmount = round2(unrefundedOnLostAmount + receipt.netReceived);
         }
       }
 
+      // forwardSalesAmount equals collectible sales (Delivered + Open = Gross - Cancel - RTO - Customer Return)
       const forwardSalesAmount = Math.max(0, round2(grossAmount - rtoCancelAmount - sellerCancelAmount));
       const forwardSalesQty = Math.max(0, grossQty - rtoCancelQty - sellerCancelQty);
 
-      const shippingCostF = round2(mOrders.reduce((sum, o) => sum + actualForwardShippingCost(o), 0));
-      const shippingCostR = round2(mOrders.reduce((sum, o) => sum + actualReverseShippingCost(o), 0));
+      const shippingCostF = forwardFreight;
+      const shippingCostR = round2(rtoFreight + returnFreight);
+      const actualFreight = round2(shippingCostF + shippingCostR);
       const actualFreightCoveragePct =
         manifestedCount > 0 ? round1((actualFreightCount / manifestedCount) * 100) : 100;
 
@@ -342,9 +364,10 @@ export class AnalyticsService {
         }, 0)
       );
 
-      const receivedPayment = Math.max(0, round2(bankCredits - monthRefunds));
+      const receivedPayment = round2(receivedPrepaid + receivedCod);
       const pendingPayment = round2(pendingDeliveredUnremitted + pendingOpenInTransit);
-      const expectedCollectible = round2(deliveredAmount + openAmount);
+      const collectibleAmount = round2(deliveredAmount + openAmount);
+      const expectedCollectible = collectibleAmount;
       const monthEx = exchangesByMonth.get(m.monthKey) || { count: 0, qty: 0 };
 
       return {
@@ -358,17 +381,21 @@ export class AnalyticsService {
         grossAmount,
         grossQty,
         discounts,
+        discountAmount: discounts,
         shippingCollected,
         taxAmount,
         deliveredCount,
         deliveredQty,
         deliveredAmount,
+        netDeliveredAmount: deliveredAmount,
         openCount,
         openQty,
         openAmount,
         cancelledCount,
         cancelledQty,
+        cancelQty: cancelledQty,
         cancelledAmount,
+        cancelAmount: cancelledAmount,
         sellerCancelCount,
         sellerCancelAmount,
         sellerCancelQty,
@@ -384,16 +411,28 @@ export class AnalyticsService {
         rtoCancelQty,
         forwardSalesAmount,
         forwardSalesQty,
+        manifestedCount,
         shippingCostF,
         shippingCostR,
+        forwardFreight,
+        rtoFreight,
+        returnFreight,
+        actualFreight,
         actualFreightCoveragePct,
         codCollectionFee,
         paymentGatewayFee,
+        gatewayFeesDeducted,
+        collectibleAmount,
         expectedCollectible,
         receivedPayment,
+        receivedPrepaid,
+        receivedCod,
         pendingPayment,
+        pendingOnDelivered: pendingDeliveredUnremitted,
+        pendingOnOpen: pendingOpenInTransit,
         pendingDeliveredUnremitted,
         pendingOpenInTransit,
+        unrefundedOnLostAmount,
       };
     });
 
@@ -615,9 +654,19 @@ export class AnalyticsService {
     const totalPrepaidOrders = allOrders.filter((o) => isPrepaidOrder(o)).length;
     const totalCodOrders = totalAllOrders - totalPrepaidOrders;
     const totalShippingSpend = round2(monthlyReport.reduce((sum, m) => sum + m.shippingCostF + m.shippingCostR, 0));
+    const totalForwardFreight = round2(monthlyReport.reduce((sum, m) => sum + m.forwardFreight, 0));
+    const totalRtoFreight = round2(monthlyReport.reduce((sum, m) => sum + m.rtoFreight, 0));
+    const totalReturnFreight = round2(monthlyReport.reduce((sum, m) => sum + m.returnFreight, 0));
     const totalGatewayFee = round2(monthlyReport.reduce((sum, m) => sum + m.paymentGatewayFee, 0));
+    const totalGatewayFeesDeducted = round2(monthlyReport.reduce((sum, m) => sum + m.gatewayFeesDeducted, 0));
+    const totalDiscounts = round2(monthlyReport.reduce((sum, m) => sum + m.discounts, 0));
+    const totalOpenAmount = round2(monthlyReport.reduce((sum, m) => sum + m.openAmount, 0));
+    const totalCollectibleAmount = round2(monthlyReport.reduce((sum, m) => sum + m.collectibleAmount, 0));
     const totalBankReceived = round2(monthlyReport.reduce((sum, m) => sum + m.receivedPayment, 0));
+    const totalReceivedPrepaid = round2(monthlyReport.reduce((sum, m) => sum + m.receivedPrepaid, 0));
+    const totalReceivedCod = round2(monthlyReport.reduce((sum, m) => sum + m.receivedCod, 0));
     const totalPendingPayment = round2(monthlyReport.reduce((sum, m) => sum + m.pendingPayment, 0));
+    const totalUnrefundedOnLostAmount = round2(monthlyReport.reduce((sum, m) => sum + m.unrefundedOnLostAmount, 0));
 
     const totalDeliveredOrders = allOrders.filter((o) => outcomeByOrderId.get(o.id)!.outcome === 'DELIVERED').length;
     const totalDeliveredRevenue = round2(
@@ -1023,15 +1072,25 @@ export class AnalyticsService {
         totalOrders: totalAllOrders,
         totalQty: totalUnitsQty,
         totalGrossRevenue,
+        totalDiscounts,
         totalDeliveredOrders,
         totalDeliveredQty,
         totalDeliveredRevenue,
+        totalOpenAmount,
+        totalCollectibleAmount,
         totalBankReceived,
+        totalReceivedPrepaid,
+        totalReceivedCod,
+        totalGatewayFeesDeducted,
         totalPendingPayment,
+        totalUnrefundedOnLostAmount,
         totalPrepaidOrders,
         totalCodOrders,
         prepaidRatio: totalAllOrders > 0 ? round1((totalPrepaidOrders / totalAllOrders) * 100) : 0,
         totalShippingSpend,
+        totalForwardFreight,
+        totalRtoFreight,
+        totalReturnFreight,
         totalStatesCount: stateReport.length,
       },
       executiveInsights,

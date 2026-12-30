@@ -869,17 +869,21 @@ export interface MonthlyReportItem {
   grossAmount: number
   grossQty: number
   discounts?: number
+  discountAmount?: number
   shippingCollected?: number
   taxAmount?: number
   deliveredCount?: number
   deliveredQty?: number
   deliveredAmount?: number
+  netDeliveredAmount?: number
   openCount?: number
   openQty?: number
   openAmount?: number
   cancelledCount?: number
   cancelledQty?: number
+  cancelQty?: number
   cancelledAmount?: number
+  cancelAmount?: number
   sellerCancelCount?: number
   rtoCount?: number
   rtoQty?: number
@@ -895,16 +899,28 @@ export interface MonthlyReportItem {
   sellerCancelQty: number
   forwardSalesAmount: number
   forwardSalesQty: number
+  manifestedCount?: number
   shippingCostF: number
   shippingCostR: number
+  forwardFreight?: number
+  rtoFreight?: number
+  returnFreight?: number
+  actualFreight?: number
   actualFreightCoveragePct?: number
   codCollectionFee: number
   paymentGatewayFee: number
+  gatewayFeesDeducted?: number
+  collectibleAmount?: number
   expectedCollectible?: number
   receivedPayment: number
+  receivedPrepaid?: number
+  receivedCod?: number
   pendingPayment?: number
+  pendingOnDelivered?: number
+  pendingOnOpen?: number
   pendingDeliveredUnremitted?: number
   pendingOpenInTransit?: number
+  unrefundedOnLostAmount?: number
 }
 
 export interface CourierReportItem {
@@ -962,15 +978,25 @@ export interface AnalyticsData {
     totalOrders: number
     totalQty?: number
     totalGrossRevenue: number
+    totalDiscounts?: number
     totalDeliveredOrders?: number
     totalDeliveredQty?: number
     totalDeliveredRevenue?: number
+    totalOpenAmount?: number
+    totalCollectibleAmount?: number
     totalBankReceived?: number
+    totalReceivedPrepaid?: number
+    totalReceivedCod?: number
+    totalGatewayFeesDeducted?: number
     totalPendingPayment?: number
+    totalUnrefundedOnLostAmount?: number
     totalPrepaidOrders: number
     totalCodOrders: number
     prepaidRatio: number
     totalShippingSpend: number
+    totalForwardFreight?: number
+    totalRtoFreight?: number
+    totalReturnFreight?: number
     totalStatesCount: number
   }
   executiveInsights?: ExecutiveInsights

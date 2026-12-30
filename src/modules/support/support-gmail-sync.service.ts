@@ -1268,6 +1268,7 @@ export class SupportGmailSyncService {
     } else if (
       automationConfig.aiReturnAssistant &&
       assistant?.body &&
+      !(ai.discrepancies || []).length &&
       !ai.agentTrace?.injectionFlagged &&
       !ai.exchangeAlert?.isCritical &&
       ticket.sentiment !== 'FRUSTRATED'

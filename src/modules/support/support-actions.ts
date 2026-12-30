@@ -192,8 +192,7 @@ interface Claim {
  * Take the one claim for this order and action. A finished claim returns its
  * result; a failed or abandoned one can only be taken again by a person.
  */
-async function claimAction(key: string, ticketId: number, manual: boolean): Promise<SupportActionResult | null> {
-  const pending = JSON.stringify({ status: 'PENDING', at: new Date().toISOString(), ticketId } satisfies Claim);
+async function claimAction(key: string, pending: string, manual: boolean): Promise<SupportActionResult | null> {
   try {
     await prisma.setting.create({ data: { key, value: pending } });
     return null;
@@ -218,8 +217,9 @@ async function claimAction(key: string, ticketId: number, manual: boolean): Prom
   return null;
 }
 
-async function settleClaim(key: string, claim: Claim): Promise<void> {
-  await prisma.setting.update({ where: { key }, data: { value: JSON.stringify(claim) } });
+/** Writes only over this attempt's own claim: a later retry that took it over keeps it. */
+async function settleClaim(key: string, pending: string, claim: Claim): Promise<void> {
+  await prisma.setting.updateMany({ where: { key, value: pending }, data: { value: JSON.stringify(claim) } });
 }
 
 async function reship(order: any, related: any[], ticket: any): Promise<SupportActionResult> {
@@ -339,7 +339,8 @@ export async function runSupportAction(input: {
   }
 
   const key = `support_action:${input.type}:${order.id}`;
-  const done = await claimAction(key, ticket.id, Boolean(input.manual));
+  const pending = JSON.stringify({ status: 'PENDING', at: new Date().toISOString(), ticketId: ticket.id } satisfies Claim);
+  const done = await claimAction(key, pending, Boolean(input.manual));
   let result = done;
   if (!result) {
     try {
@@ -351,11 +352,11 @@ export async function runSupportAction(input: {
             : await bookExchange(order, ticket);
     } catch (error: any) {
       // A rule that said no created nothing, so the claim is free again.
-      if (error instanceof SupportActionBlocked) await prisma.setting.delete({ where: { key } }).catch(() => undefined);
-      else await settleClaim(key, { status: 'FAILED', at: new Date().toISOString(), ticketId: ticket.id, error: String(error?.message).slice(0, 200) });
+      if (error instanceof SupportActionBlocked) await prisma.setting.deleteMany({ where: { key, value: pending } }).catch(() => undefined);
+      else await settleClaim(key, pending, { status: 'FAILED', at: new Date().toISOString(), ticketId: ticket.id, error: String(error?.message).slice(0, 200) });
       throw error;
     }
-    await settleClaim(key, { status: 'DONE', at: new Date().toISOString(), ticketId: ticket.id, result });
+    await settleClaim(key, pending, { status: 'DONE', at: new Date().toISOString(), ticketId: ticket.id, result });
   }
 
   // Link the action to the ticket (and through it to both orders).

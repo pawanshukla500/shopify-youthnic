@@ -44,7 +44,11 @@ vi.mock('../src/database/prisma', () => ({
         db.settings.set(where.key, data.value);
         return { count: 1 };
       }),
-      delete: vi.fn(async ({ where }: any) => void db.settings.delete(where.key)),
+      deleteMany: vi.fn(async ({ where }: any) => {
+        if (db.settings.get(where.key) !== where.value) return { count: 0 };
+        db.settings.delete(where.key);
+        return { count: 1 };
+      }),
     },
     inboundEmail: {
       findUnique: vi.fn(async ({ where }: any) => db.tickets.get(where.id) || null),
@@ -374,6 +378,19 @@ describe('order actions happen once', () => {
     await expect(run('RESHIP', true)).resolves.toMatchObject({ orderName: '#26YOU1001-RS' });
   });
 
+  it('leaves a later claim alone when a slow attempt finishes after it', async () => {
+    setUp(rtoOrder());
+    let taken = '';
+    shopify.createReshipmentOrderOnShopify.mockImplementationOnce(async () => {
+      const key = [...db.settings.keys()].find((k) => k.startsWith('support_action:'))!;
+      taken = JSON.stringify({ status: 'PENDING', at: new Date().toISOString(), ticketId: 99 });
+      db.settings.set(key, taken);
+      throw new Error('Shopify timed out');
+    });
+    await expect(run('RESHIP')).rejects.toThrow('Shopify timed out');
+    expect([...db.settings.values()]).toContain(taken);
+  });
+
   it('refuses to act for someone who is not the order contact', async () => {
     setUp(rtoOrder(), {}, 'someone@else.com');
     await expect(run('RESHIP', true)).rejects.toThrow('does not match');
@@ -428,6 +445,7 @@ describe('reviewed examples', () => {
       replyIndex: 2,
     });
     const stored = JSON.stringify(example);
+    expect(redactSupportText('Sending to Rose Lane today', order)).not.toContain('Rose Lane');
     for (const secret of ['Aarav', 'Mehta', '26YOU1001', '9876543210', 'example.com', 'okaxis', 'Rose Lane', '141001', 'Ludhiana', '123456789012']) {
       expect(stored, secret).not.toContain(secret);
     }

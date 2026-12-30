@@ -57,7 +57,8 @@ export function redactSupportText(text: string | null | undefined, order?: any, 
   const address = String(order?.customerAddress || '')
     .split(/[,\n]/)
     .concat(order?.customerCity || '')
-    .map((part) => part.trim())
+    // Replies often drop the house number: hide "Rose Lane" as well as "14 Rose Lane".
+    .flatMap((part) => [part.trim(), part.trim().replace(/^(?:\S*\d\S*\s+)+/, '')])
     .filter((part) => part.length >= 4);
   const names = [order?.customerName, senderName]
     .flatMap((name) => String(name || '').split(/\s+/))

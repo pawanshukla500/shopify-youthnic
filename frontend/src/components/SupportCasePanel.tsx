@@ -105,7 +105,7 @@ export function SupportCasePanel({
       {facts.discrepancies.length > 0 && (
         <div className="hd-meta" style={{ color: 'var(--tone-warning-fg)' }}>
           <strong>Check before replying</strong>
-          <ul className="hd-fact-list">
+          <ul className="hd-fact-list" style={{ color: 'inherit' }}>
             {facts.discrepancies.map((item) => (
               <li key={item}>{item}</li>
             ))}
@@ -132,11 +132,12 @@ export function SupportCasePanel({
               className={caseFile.pendingAction === type ? 'hd-send-btn' : 'hd-icon-btn'}
               style={{ justifyContent: 'center' }}
               disabled={Boolean(running || blocker)}
+              aria-describedby={blocker ? `blocker-${type}` : undefined}
               onClick={() => window.confirm(confirmText(type, facts)) && onRunAction(type)}
             >
               {running === type ? 'Working…' : ACTION_LABELS[type]}
             </button>
-            {blocker && <span className="hd-meta">{blocker}</span>}
+            {blocker && <span id={`blocker-${type}`} className="hd-meta">{blocker}</span>}
           </div>
         )
       })}

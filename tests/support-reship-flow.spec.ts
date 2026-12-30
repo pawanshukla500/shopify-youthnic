@@ -81,7 +81,11 @@ vi.mock('../src/database/prisma', () => {
           db.settings.set(where.key, data.value);
           return { count: 1 };
         },
-        delete: async ({ where }: any) => void db.settings.delete(where.key),
+        deleteMany: async ({ where }: any) => {
+          if (db.settings.get(where.key) !== where.value) return { count: 0 };
+          db.settings.delete(where.key);
+          return { count: 1 };
+        },
       },
       inboundEmail: {
         create: async ({ data }: any) => {
@@ -274,6 +278,17 @@ describe('RTO reshipment conversation', () => {
     expect(shopify.createReshipmentOrderOnShopify).not.toHaveBeenCalled();
     expect(sent).toHaveLength(1);
     expect(db.tickets[0].aiAnalysis.actionBlocked).toContain('out of stock');
+    expect(db.tickets[0].status).not.toBe('REPLIED');
+  });
+
+  it('sends no returns answer on its own when the records disagree', async () => {
+    configure(true);
+    Object.assign(db.orders[0], { status: 'DELIVERED', deliveredAt: new Date(), shipment: { courier: 'Velocity', waybillNumber: 'VEL123', status: 'DELIVERED' } });
+    await receive(svc, 'm1', 'I have not received my parcel. I want to return it.');
+    expect(db.tickets[0].aiAnalysis.assistant?.body).toBeTruthy();
+    expect(db.tickets[0].aiAnalysis.discrepancies).toContain('Customer says the parcel marked delivered has not arrived');
+    // Only the ticket number goes out; the drafted answer waits for a person.
+    expect(mailText(sent[0])).not.toContain(db.tickets[0].aiAnalysis.assistant.body.split('\n')[0]);
     expect(db.tickets[0].status).not.toBe('REPLIED');
   });
 

@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-30 (order support automation: verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`; merged with the Reports & Overview overhaul of 2026-12-29)  
+> **Last Verified**: 2026-12-30 (bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 23 real-data page screenshots captured locally in `../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -315,6 +315,11 @@ cmd.exe /c "cd frontend && npm run build"
 - **Security follow-up:** reviewed examples are kept in Firestore only. Older learning data still uses the Realtime Database; see pending operator action 3.
 
 ---
+
+### 2026-12-30 — Bilingual app guide & SOP (`docs/manual/`)
+- Added `docs/manual/APP_GUIDE.md` (English) and `docs/manual/APP_GUIDE_HI.md` (हिंदी): page-by-page reference for all 16 staff pages + the customer return portal, and 7 SOPs (daily order processing, NDR, returns, refunds, revenue/settlement check, support desk, automated comms), invariants and troubleshooting. Text only — committed.
+- Screenshots are **not** in the repo: 23 full-page captures of the live app (real customer data) live in `../app-screenshots/` next to the repository, with a local `index.html` gallery and `manifest.json`. Never commit that folder. `app-screenshots/tour.py` + `fixup.py` (Playwright, persistent Chrome profile) regenerate them read-only against `https://shopify.youthnic.shop`.
+- Knowledge graph fully rebuilt the same day (`python scripts/build_graphify.py`, 4178 nodes).
 
 ## 6. Pending Operator Actions
 

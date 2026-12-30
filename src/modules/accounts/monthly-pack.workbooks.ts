@@ -6,6 +6,7 @@ import { istDay, money, monthRange, sum } from './accounts-helpers';
 import { REGISTER_CHANNELS, type RegisterChannel } from './gst-register.service';
 import { addAnalyticsSheet, addDataSheet, colourStatus, newWorkbook, type Column } from './report-theme';
 import { paymentStatus } from './accounts-helpers';
+import { billStatusLabel } from './provider-invoice.service';
 import type { ChargeLine, GstLine, LedgerRow, MonthFigures, MonthlyPack, ReturnRow, SaleRow } from './monthly-pack.service';
 
 const VOUCHER_CODE: Record<RegisterChannel, string> = { 'Delivery-COD': 'DLCOD', 'Velocity-COD': 'VLCOD', 'EaseBuzz-Prepaid': 'EBPP', 'PhonePe-Prepaid': 'PPPP' };
@@ -262,7 +263,7 @@ async function netSalesWorkbook(pack: MonthlyPack): Promise<Buffer> {
 }
 
 // ─── 03 Other charges ──────────────────────────────────────
-const CATEGORIES: ChargeLine['category'][] = ['Gateway', 'Forward', 'RTO', 'Reverse', 'Exchange'];
+const CATEGORIES: ChargeLine['category'][] = ['Gateway', 'Forward', 'RTO', 'Reverse', 'Exchange', 'Other'];
 
 async function chargesWorkbook(pack: MonthlyPack): Promise<Buffer> {
   const wb = newWorkbook();
@@ -307,7 +308,7 @@ async function chargesWorkbook(pack: MonthlyPack): Promise<Buffer> {
           { header: 'Provider', key: 'label' }, { header: 'Bill total', key: 'invoiceTotal', type: 'money' }, { header: 'Our books', key: 'books', type: 'money' },
           { header: 'Variance', key: 'variance', type: 'money' }, { header: 'Status', key: 'status' },
         ],
-        rows: pack.current.bills.map((b) => ({ label: b.label, invoiceTotal: b.invoices.length ? b.invoiceTotal : '', books: b.consumption.total, variance: b.variance ?? '', status: b.status === 'MATCHED' ? 'Matched' : b.status === 'VARIANCE' ? 'Variance' : 'Bill not entered' })),
+        rows: pack.current.bills.map((b) => ({ label: b.label, invoiceTotal: b.invoices.length ? b.invoiceTotal : '', books: b.consumption.total, variance: b.variance ?? '', status: billStatusLabel(b) })),
       },
     ],
     notes: [
@@ -331,11 +332,11 @@ async function chargesWorkbook(pack: MonthlyPack): Promise<Buffer> {
     { header: 'Provider', key: 'label', width: 12 }, { header: 'Invoice No(s)', key: 'invoiceNos', width: 26 }, { header: 'Bill Taxable (₹)', key: 'invoiceTaxable', type: 'money' },
     { header: 'Bill GST (₹)', key: 'invoiceGst', type: 'money' }, { header: 'Bill Total (₹)', key: 'invoiceTotal', type: 'money' }, { header: 'Books Taxable (₹)', key: 'bookTaxable', type: 'money' },
     { header: 'Books GST (₹)', key: 'bookGst', type: 'money' }, { header: 'Books Total (₹)', key: 'bookTotal', type: 'money' }, { header: 'Variance (₹)', key: 'variance', type: 'money' },
-    { header: 'Status', key: 'status', width: 16 }, { header: 'Tally: Bill Credited To', key: 'party', width: 30 }, { header: 'Tally: Nullify Against', key: 'against', width: 32 },
+    { header: 'Status', key: 'status', width: 34 }, { header: 'Tally: Bill Credited To', key: 'party', width: 30 }, { header: 'Tally: Nullify Against', key: 'against', width: 32 },
   ], pack.current.bills.map((b) => ({
     label: b.label, invoiceNos: b.invoices.map((i) => i.invoiceNumber).join(', '), invoiceTaxable: b.invoiceTaxable, invoiceGst: b.invoiceGst, invoiceTotal: b.invoiceTotal,
     bookTaxable: b.consumption.taxable, bookGst: b.consumption.gst, bookTotal: b.consumption.total, variance: b.variance,
-    status: b.status === 'MATCHED' ? 'Matched' : b.status === 'VARIANCE' ? 'Variance' : 'Bill not entered', party: b.ledgers.partyLedger, against: b.ledgers.consumedFromLedger,
+    status: billStatusLabel(b), party: b.ledgers.partyLedger, against: b.ledgers.consumedFromLedger,
   })));
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

@@ -34,7 +34,7 @@ import type { DashboardStats, Order } from '../shared/types'
 import './Dashboard.css'
 
 type PeriodFilter = 'all' | 'today' | 'yesterday' | '7days' | 'month'
-type QueueModalKind = 'dispatch' | 'prepaid' | 'ndr' | 'new' | null
+type QueueModalKind = 'dispatch' | 'ndr' | 'new' | null
 
 const PERIOD_OPTIONS: Array<{ key: PeriodFilter; label: string; summaryText: string }> = [
   { key: 'all', label: 'All time', summaryText: 'all time' },
@@ -102,7 +102,6 @@ export function Dashboard() {
     enabled: queueModal !== null,
     queryFn: async () => {
       if (queueModal === 'dispatch') return getOrders({ tab: 'dispatch', limit: 50 })
-      if (queueModal === 'prepaid') return getOrders({ filter: 'PREPAID_DISPATCH', limit: 50 })
       if (queueModal === 'ndr') return getOrders({ filter: 'NDR', limit: 50 })
       if (queueModal === 'new') return getOrders({ tab: 'new', limit: 50 })
       return []
@@ -300,7 +299,10 @@ export function Dashboard() {
   const periodMeta = PERIOD_OPTIONS.find((p) => p.key === period) ?? PERIOD_OPTIONS[0]
 
   const readyToDispatch = kpis?.readyToDispatch ?? 0
-  const prepaidPendingCount = kpis?.prepaidPendingDispatchCount ?? 0
+  const lateCount = kpis?.delayedDispatchCount ?? 0
+  const slaHours = { prepaid: kpis?.dispatchSla?.prepaid.hours ?? 24, cod: kpis?.dispatchSla?.cod.hours ?? 48 }
+  // Labelled parcels the courier has not picked up still count against the SLA.
+  const awaitingPickup = Math.max(0, (kpis?.dispatchSla?.prepaid.waiting ?? 0) + (kpis?.dispatchSla?.cod.waiting ?? 0) - (kpis?.readyToDispatch ?? 0))
   const ndrExceptions = kpis?.ndrExceptions ?? 0
   const totalOrders = kpis?.totalOrders ?? 0
   const fmtCount = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-IN')
@@ -395,12 +397,6 @@ export function Dashboard() {
       tone: 'amber',
       fullPath: '/orders?tab=dispatch',
     },
-    prepaid: {
-      title: 'Priority prepaid dispatch',
-      desc: 'Confirmed prepaid orders via GoKwik, UPI, or PhonePe waiting for carrier manifest.',
-      tone: 'blue',
-      fullPath: '/orders?filter=PREPAID_DISPATCH',
-    },
     ndr: {
       title: 'NDR & delivery exceptions',
       desc: 'Active failed-delivery shipments waiting on courier re-attempt or RTO decision.',
@@ -475,7 +471,7 @@ export function Dashboard() {
               onClick={() => setQueueModal('dispatch')}
             >
               <span className={`dash-inline-dot ${readyToDispatch > 0 ? 'amber' : 'green'}`} aria-hidden="true" />
-              <span><strong>{fmtCount(readyToDispatch)}</strong> ready to manifest</span>
+              <span><strong>{fmtCount(readyToDispatch)}</strong> awaiting label</span>
             </button>
             <span className="dash-inline-sep" aria-hidden="true">·</span>
             <button
@@ -485,6 +481,11 @@ export function Dashboard() {
             >
               <span className={`dash-inline-dot ${ndrExceptions > 0 ? 'red' : 'green'}`} aria-hidden="true" />
               <span><strong>{fmtCount(ndrExceptions)}</strong> NDR exceptions</span>
+            </button>
+            <span className="dash-inline-sep" aria-hidden="true">·</span>
+            <button type="button" className="dash-inline-stat" onClick={() => navigate('/orders?filter=DELAYED_DISPATCH')}>
+              <span className={`dash-inline-dot ${lateCount > 0 ? 'red' : 'green'}`} aria-hidden="true" />
+              <span><strong>{fmtCount(lateCount)}</strong> late to dispatch</span>
             </button>
             {latestSettlement && (
               <>
@@ -569,10 +570,10 @@ export function Dashboard() {
               <span className="dash-triage-kicker">Dispatch queue</span>
               <div className="dash-triage-value-row">
                 <span className="dash-triage-num">{fmtCount(readyToDispatch)}</span>
-                <span className="dash-triage-title">Manifest pending</span>
+                <span className="dash-triage-title">Awaiting label</span>
               </div>
               <span className={`dash-triage-desc ${readyToDispatch === 0 ? 'is-urgent green' : ''}`}>
-                {readyToDispatch === 0 ? 'All confirmed orders manifested' : 'Confirmed orders awaiting AWB'}
+                {awaitingPickup > 0 ? `${fmtCount(awaitingPickup)} more labelled, not picked up yet` : readyToDispatch === 0 ? 'All confirmed orders manifested' : 'Confirmed orders awaiting AWB'}
               </span>
             </div>
           </div>
@@ -581,23 +582,21 @@ export function Dashboard() {
 
         <button
           type="button"
-          className={`dash-triage-card ${prepaidPendingCount > 0 ? 'tone-blue' : 'tone-green'}`}
-          onClick={() => setQueueModal('prepaid')}
+          className={`dash-triage-card ${lateCount > 0 ? 'tone-red' : 'tone-green'}`}
+          onClick={() => navigate('/orders?filter=DELAYED_DISPATCH')}
         >
           <div className="dash-triage-left">
-            <div className={`dash-triage-icon ${prepaidPendingCount > 0 ? 'blue' : 'green'}`}>
+            <div className={`dash-triage-icon ${lateCount > 0 ? 'red' : 'green'}`}>
               <Icon name="zap" size={18} />
             </div>
             <div className="dash-triage-main">
-              <span className="dash-triage-kicker">Priority SLA</span>
+              <span className="dash-triage-kicker">Dispatch SLA</span>
               <div className="dash-triage-value-row">
-                <span className="dash-triage-num">{fmtCount(prepaidPendingCount)}</span>
-                <span className="dash-triage-title">Prepaid unshipped</span>
+                <span className="dash-triage-num">{fmtCount(lateCount)}</span>
+                <span className="dash-triage-title">Late to dispatch</span>
               </div>
-              <span className={`dash-triage-desc ${prepaidPendingCount > 0 ? 'is-urgent blue' : 'is-urgent green'}`}>
-                {prepaidPendingCount > 0
-                  ? 'Awaiting courier manifest'
-                  : 'All confirmed prepaid cleared'}
+              <span className={`dash-triage-desc ${lateCount > 0 ? 'is-urgent red' : 'is-urgent green'}`}>
+                Prepaid {slaHours.prepaid}h: {fmtCount(kpis?.dispatchSla?.prepaid.late)} · COD {slaHours.cod}h: {fmtCount(kpis?.dispatchSla?.cod.late)}
               </span>
             </div>
           </div>
@@ -617,35 +616,16 @@ export function Dashboard() {
               <span className="dash-triage-kicker">Delivery guard</span>
               <div className="dash-triage-value-row">
                 <span className="dash-triage-num">{fmtCount(ndrExceptions)}</span>
-                <span className="dash-triage-title">NDR & RTO alerts</span>
+                <span className="dash-triage-title">NDR to action</span>
               </div>
               <span className={`dash-triage-desc ${ndrExceptions > 0 ? 'is-urgent red' : 'is-urgent green'}`}>
-                {ndrExceptions > 0 ? 'Failed attempts & returns' : 'No active delivery exceptions'}
+                {ndrExceptions > 0 ? 'Failed delivery attempts' : 'No active delivery exceptions'}
               </span>
             </div>
           </div>
           <span className="dash-triage-cta">Review</span>
         </button>
       </section>
-
-      {kpis?.dispatchSla && (
-        <section className="dash-sla" aria-label="Dispatch SLA">
-          <div className="dash-sla-head">
-            <strong>Dispatch SLA</strong>
-            <span>Packed and with the courier, counted from order received. All open orders.</span>
-          </div>
-          {(['prepaid', 'cod'] as const).map((key) => {
-            const sla = kpis.dispatchSla![key]
-            return (
-              <Link key={key} to="/orders?filter=DELAYED_DISPATCH" className={`dash-sla-item ${sla.late > 0 ? 'is-late' : ''}`}>
-                <span>{key === 'prepaid' ? 'Prepaid' : 'COD confirmed'} · {sla.hours}h</span>
-                <strong>{fmtCount(sla.late)} late</strong>
-                <small>{fmtCount(sla.waiting)} not yet picked up</small>
-              </Link>
-            )
-          })}
-        </section>
-      )}
 
       {/* ─── 3. Crisp 5-Card KPI Strip (Zero Truncation) ────────── */}
       <section className="dash-metrics-bar" aria-label="Key business metrics">
@@ -1564,8 +1544,6 @@ export function Dashboard() {
                       const totalForQueue =
                         queueModal === 'dispatch'
                           ? readyToDispatch
-                          : queueModal === 'prepaid'
-                          ? prepaidPendingCount
                           : queueModal === 'ndr'
                           ? ndrExceptions
                           : stage1Total
@@ -1602,7 +1580,7 @@ export function Dashboard() {
                 <div className="dash-modal-list">
                   {queueQuery.data!.map((order) => {
                     const isCod = order.paymentMethod === 'COD'
-                    const needsDispatchAction = queueModal === 'dispatch' || queueModal === 'prepaid'
+                    const needsDispatchAction = queueModal === 'dispatch'
                     const needsOrderConfirm =
                       queueModal === 'new' &&
                       !isApprovedForDispatch(order) &&
@@ -1711,7 +1689,7 @@ export function Dashboard() {
                 >
                   Close
                 </Button>
-                {(queueModal === 'dispatch' || queueModal === 'prepaid') && (queueQuery.data?.length ?? 0) > 0 && (
+                {queueModal === 'dispatch' && (queueQuery.data?.length ?? 0) > 0 && (
                   <Button
                     className="button-primary"
                     loading={isBulkDispatching}

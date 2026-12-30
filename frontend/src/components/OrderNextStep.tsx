@@ -1,4 +1,4 @@
-import { accountsStatus, classifyOrderTab, isActiveNdrOrder, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
+import { accountsStatus, classifyOrderTab, isActiveNdrOrder, isExchangeForward, isPrepaidConfirmed } from '../../../src/modules/orders/order-tabs'
 import { formatMoney, shortDate, isVelocityCourier, FAULT_SIDE_LABEL } from '../shared/lib'
 import type { Order } from '../shared/types'
 import { Button, Icon, type IconName } from './UI'
@@ -153,7 +153,14 @@ function nextStep(p: OrderNextStepProps): Step {
     }
   }
   if (tab === 'delivered' || tab === 'closed') {
+    const deliveredTitle = `Delivered${order.deliveredAt ? ` on ${shortDate(order.deliveredAt)}` : ''}`
+    if (isExchangeForward(order)) {
+      return { tone: 'success', title: deliveredTitle, text: 'Exchange replacement: nothing to collect, and it is not counted as a sale.' }
+    }
     const accounts = accountsStatus(order)
+    if (order.paymentMethod === 'COD' && order.shipment?.codAmount === 0 && !order.paymentReceivedAt) {
+      return { tone: 'warn', title: deliveredTitle, text: 'The parcel carried no cash. If it is a free replacement, link it to the original order on the Payments tab.' }
+    }
     const closesOn = accounts.returnWindowClosesAt ? shortDate(accounts.returnWindowClosesAt.toISOString()) : null
     if (accounts.state === 'CLOSED') {
       return {
@@ -176,7 +183,7 @@ function nextStep(p: OrderNextStepProps): Step {
     if (!accounts.returnWindowClosed && closesOn) waiting.push(`the return window closes on ${closesOn}`)
     return {
       tone: 'info',
-      title: `Delivered${order.deliveredAt ? ` on ${shortDate(order.deliveredAt)}` : ''}`,
+      title: deliveredTitle,
       text: waiting.length
         ? `Moves to Payment Received once ${waiting.join(' and ')}.`
         : 'Moves to Payment Received at the next hourly check.',

@@ -676,4 +676,23 @@ export async function provisionExchangeForwardOrder(returnId: number): Promise<{
   return response.data
 }
 
+export interface ExchangeCandidate {
+  id: number
+  orderName: string
+  status: string
+  createdAt: string
+}
 
+/** Earlier orders of the same customer that a replacement parcel could stand in for. */
+export async function getExchangeCandidates(orderId: number): Promise<ExchangeCandidate[]> {
+  const response = await api.get(`/api/orders/${orderId}/exchange-link`)
+  return response.data.candidates
+}
+
+export async function linkExchange(
+  orderId: number,
+  parentOrderName: string
+): Promise<{ orderName: string; parentOrderName: string; warning: string | null }> {
+  const response = await api.post(`/api/orders/${orderId}/exchange-link`, { parentOrderName })
+  return response.data
+}

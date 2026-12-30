@@ -336,6 +336,20 @@ export async function recordPaymentReceived(
       },
     });
     if (written.count !== 1) throw new Error('Payment changed concurrently. Reload and retry.');
+    // A person recording COD money means the courier has paid it out; without this the order
+    // list keeps saying "Collection pending". Courier imports set these flags themselves.
+    if (payment.source === 'MANUAL') {
+      await tx.shipment.updateMany({
+        where: { orderId, paymentMode: 'COD', codRemitted: false },
+        data: {
+          codCollected: true,
+          codRemitted: true,
+          codRemittedAt: payment.receivedAt,
+          ...(payment.amount != null ? { codRemittedAmount: payment.amount } : {}),
+          codRemittanceRef: payment.utr || payment.ref || null,
+        },
+      });
+    }
     await recordAccountTrailEvent({
       orderId, eventType: (recorded && !isLegacyVelocityPlaceholder) ? 'BANK_UTR_UPDATED' : 'PAYMENT_RECEIVED',
       actor: payment.actor, actorType: payment.actor?.uid ? 'USER' : payment.actor?.email ? 'EXTERNAL' : 'SYSTEM',

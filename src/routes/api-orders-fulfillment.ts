@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import orderService from '../modules/orders/order.service';
-import { DISPATCH_THIS_TAG, isHighRtoCancel, isPrepaidOrder } from '../modules/orders/order-tabs';
+import { DISPATCH_THIS_TAG, isApprovedForDispatch, isHighRtoCancel, isPrepaidOrder } from '../modules/orders/order-tabs';
 import trackingService from '../modules/tracking/tracking.service';
 import shopifyService from '../modules/shopify/shopify.service';
 import delhiveryService from '../modules/delhivery/delhivery.service';
@@ -890,7 +890,12 @@ const confirmOrderForDispatchHandler = async (req: AuthenticatedRequest, res: Re
     // Update in database
     const claimed = await prisma.order.updateMany({
       where: { id: orderId, status: order.status, tags: order.tags },
-      data: { tags: updatedTags, status: 'DISPATCH_PENDING' },
+      data: {
+        tags: updatedTags,
+        status: 'DISPATCH_PENDING',
+        // The COD 48h dispatch clock starts at the first approval, not at a repeat click.
+        ...(isApprovedForDispatch(order) ? {} : { confirmedAt: new Date() }),
+      },
     });
     if (claimed.count !== 1) {
       res.status(409).json({ error: 'Order changed while confirming. Reload before trying again.' });

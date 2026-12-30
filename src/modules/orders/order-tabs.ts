@@ -58,6 +58,8 @@ export interface OrderTabSnapshot {
   returns?: Array<{ status?: string | null; returnStatus?: string | null; isExchange?: boolean | null }> | null;
   /** When the order was received; the dispatch SLA counts from here. */
   shopifyCreatedAt?: Date | string | null;
+  /** When the order first became approved for dispatch. */
+  confirmedAt?: Date | string | null;
   // Accounts reconciliation (see accountsStatus)
   deliveredAt?: Date | string | null;
   paymentReceivedAt?: Date | string | null;
@@ -107,6 +109,29 @@ export function returnWindowClosesAt(order: Pick<OrderTabSnapshot, 'deliveredAt'
  *               says which.
  *   NOT_A_SALE  cancelled, returned to origin, or refunded: nothing to collect.
  */
+/** A ₹0 replacement parcel (`…-EX-FWD`, or linked to its original by tag): never money due. */
+export function isExchangeForward(order: {
+  paymentMethod?: string | null;
+  shopifyOrderId?: string | null;
+  shopifyOrderName?: string | null;
+  tags?: string | null;
+}): boolean {
+  return (
+    order.paymentMethod === 'EXCHANGE' ||
+    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
+    /-EX-FWD$/i.test((order.shopifyOrderName || '').replace(/^#+/, '').trim()) ||
+    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD')
+  );
+}
+
+/** The order an exchange replacement stands in for, from its `Parent:` tag or `-EX-FWD` name. */
+export function exchangeParentName(order: { shopifyOrderName?: string | null; tags?: string | null }): string | null {
+  const tagged = /(?:^|,)\s*Parent:#*([^,]+)/i.exec(order.tags || '')?.[1]?.trim();
+  if (tagged) return `#${tagged}`;
+  const named = /^#*(.+?)-EX-FWD(?:-R\d+)?$/i.exec((order.shopifyOrderName || '').trim())?.[1];
+  return named ? `#${named}` : null;
+}
+
 export function accountsStatus(order: OrderTabSnapshot, now: Date = new Date()): AccountsStatus {
   const closesAt = returnWindowClosesAt(order);
   const delivered =
@@ -122,14 +147,8 @@ export function accountsStatus(order: OrderTabSnapshot, now: Date = new Date()):
   const base = { delivered, paymentReceived, returnWindowClosesAt: closesAt, returnWindowClosed, openReturn };
 
   const status = order.status || '';
-  const bareName = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
-  const isExchangeForward =
-    order.paymentMethod === 'EXCHANGE' ||
-    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
-    /-EX-FWD$/i.test(bareName) ||
-    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD');
   if (
-    isExchangeForward ||
+    isExchangeForward(order) ||
     status === 'CANCELLED' ||
     status === 'REFUNDED' ||
     status === 'RTO_INITIATED' ||
@@ -659,7 +678,7 @@ export function classifyOrderTab(order: OrderTabSnapshot): OperationalTab {
 
 // ─── Dispatch SLA ──────────────────────────────────────────
 
-/** Hours from order received until the packed parcel must be with the courier. */
+/** Hours until the packed parcel must be with the courier: prepaid from order received, COD from confirmation. */
 export const DISPATCH_SLA_HOURS = { PREPAID: 24, COD: 48 } as const;
 
 /** Order statuses that can never be waiting for dispatch: a cheap database pre-filter. */
@@ -688,8 +707,9 @@ export interface DispatchSla {
 export function dispatchSla(order: OrderTabSnapshot, now: Date = new Date()): DispatchSla {
   const kind = isPrepaidOrder(order) ? 'PREPAID' : 'COD';
   const hours = DISPATCH_SLA_HOURS[kind];
-  const received = toDate(order.shopifyCreatedAt);
-  const dueAt = received ? new Date(received.getTime() + hours * 3_600_000) : null;
+  // shortcut: COD orders confirmed before confirmedAt existed fall back to the order time (shows late sooner).
+  const start = (kind === 'COD' && toDate(order.confirmedAt)) || toDate(order.shopifyCreatedAt);
+  const dueAt = start ? new Date(start.getTime() + hours * 3_600_000) : null;
   const tab = classifyOrderTab(order);
   const pending = tab === 'dispatch' || tab === 'ready';
   const lateMs = pending && dueAt ? now.getTime() - dueAt.getTime() : 0;

@@ -68,6 +68,7 @@ export interface ProviderInvoiceLike {
   sgst: number;
   totalAmount: number;
   note?: string | null;
+  files?: string[]; // names of the stored invoice files
 }
 
 export interface Consumption {
@@ -77,6 +78,23 @@ export interface Consumption {
   lines: number;     // transactions / shipment legs counted
   estimated: number; // legs still on an estimate or with no charge yet (freight only)
   basis: string;
+}
+
+/** One charge on an itemised provider bill. */
+export interface BillLine {
+  awb: string; // '' when the charge is not for one parcel
+  ref: string; // the provider's order reference
+  kind: 'Forward' | 'RTO' | 'Reverse' | 'Exchange' | 'Other';
+  total: number; // GST inclusive; negative for a credit
+  gst: number;
+  previous?: number; // already billed for this parcel on an earlier invoice
+}
+
+/** How an itemised bill compares, parcel by parcel, with our own records. */
+export interface BillOrderCheck {
+  matched: number;
+  notFound: Array<{ reference: string; ref: string; total: number }>;
+  differs: Array<{ reference: string; orderNo: string; billed: number; recorded: number }>;
 }
 
 export interface ProviderReconRow {
@@ -90,11 +108,22 @@ export interface ProviderReconRow {
   invoiceTotal: number;
   consumption: Consumption;
   variance: number | null; // invoice total − consumption total
-  status: 'MATCHED' | 'VARIANCE' | 'INVOICE_PENDING';
+  status: 'MATCHED' | 'VARIANCE' | 'INVOICE_PENDING' | 'NOT_USED';
+  orderCheck?: BillOrderCheck;
+  orders?: Array<{ orderNo: string; reference: string; category: string; total: number; actual: boolean }>;
   ledgers: (typeof PROVIDERS)[ProviderCode];
 }
 
 const n = (v: unknown): number => Number(v) || 0;
+
+/** Status wording for the Excel pack and reports. Matching totals still needs a look when billed parcels do not tally. */
+export function billStatusLabel(row: Pick<ProviderReconRow, 'status' | 'orderCheck'>): string {
+  if (row.status === 'VARIANCE') return 'Variance: check';
+  if (row.status === 'NOT_USED') return 'Not in use';
+  if (row.status === 'INVOICE_PENDING') return 'Bill not entered';
+  const issues = (row.orderCheck?.notFound.length || 0) + (row.orderCheck?.differs.length || 0);
+  return issues ? `Totals match, ${issues} parcel(s) to check` : 'Matched';
+}
 
 /** Compare one provider's invoices for the month with what it already deducted. Pure. */
 export function reconcileProvider(

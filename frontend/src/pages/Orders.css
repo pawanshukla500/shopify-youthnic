@@ -1561,6 +1561,7 @@
 
 .orders-triage-icon.is-danger { background: var(--tone-danger-bg); color: var(--tone-danger-fg); border: 1px solid var(--tone-danger-border); }
 .orders-triage-icon.is-amber { background: var(--tone-warning-bg); color: var(--tone-warning-fg); border: 1px solid var(--tone-warning-border); }
+.orders-triage-icon.is-info { background: var(--tone-info-bg); color: var(--tone-info-fg); border: 1px solid var(--tone-info-border); }
 
 .orders-triage-body {
   display: flex;

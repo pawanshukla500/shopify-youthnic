@@ -2957,6 +2957,8 @@ class ShopifyService {
       updatedAt: true,
       shopifyUpdatedAt: true,
       tags: true,
+      paymentMethod: true,
+      confirmedAt: true,
       additionalDetails: true,
       paymentProvider: true,
       paymentProviderPaymentId: true,
@@ -3131,13 +3133,23 @@ class ShopifyService {
     }
 
     const orderCreatedAt = new Date(order.created_at);
-    const slaHours = DISPATCH_SLA_HOURS[isPrepaidOrder(tagInput) ? 'PREPAID' : 'COD'];
-    const expectedDispatchAt = new Date(orderCreatedAt.getTime() + slaHours * 3600 * 1000);
+    const approvedForDispatch = isApprovedForDispatch(tagInput);
+    // Stamp the moment approval first shows up. A row that was already approved keeps what it has.
+    const previous = existingDispatch as { tags?: string | null; paymentMethod?: string; confirmedAt?: Date | null } | null;
+    const newlyApproved =
+      approvedForDispatch && !(previous && isApprovedForDispatch({ tags: previous.tags, paymentMethod: previous.paymentMethod }));
+    const confirmedAt =
+      previous?.confirmedAt ??
+      (newlyApproved ? (previous && order.updated_at ? new Date(order.updated_at) : orderCreatedAt) : null);
+    const isPrepaidSla = isPrepaidOrder(tagInput);
+    const slaStart = !isPrepaidSla && confirmedAt ? confirmedAt : orderCreatedAt;
+    const expectedDispatchAt = new Date(
+      slaStart.getTime() + DISPATCH_SLA_HOURS[isPrepaidSla ? 'PREPAID' : 'COD'] * 3600 * 1000
+    );
     const activeFulfillments = ((order as any).fulfillments || []).filter((f: any) => f.status !== 'cancelled');
     const hasActiveWaybill = activeFulfillments.some(
       (f: any) => f.tracking_number || (f.tracking_numbers && f.tracking_numbers.length > 0)
     );
-    const approvedForDispatch = isApprovedForDispatch(tagInput);
     const dispatchDelayed =
       approvedForDispatch && !hasActiveWaybill && Date.now() > expectedDispatchAt.getTime();
 
@@ -3291,6 +3303,7 @@ class ShopifyService {
           deliverOrderCount,
           rtoRiskLevel,
           rtoRiskReason,
+          confirmedAt,
           expectedDispatchAt,
           dispatchDelayed,
           financialStatus: order.financial_status || null,
@@ -3363,6 +3376,7 @@ class ShopifyService {
           deliverOrderCount,
           rtoRiskLevel,
           rtoRiskReason,
+          confirmedAt,
           expectedDispatchAt,
           dispatchDelayed,
           financialStatus: order.financial_status || null,

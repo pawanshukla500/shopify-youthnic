@@ -6,7 +6,8 @@ vi.mock('../src/utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const { prismaStub, gmailStub, velSyncStub, axiosGetMock } = vi.hoisted(() => ({
+const { prismaStub, gmailStub, velSyncStub, axiosGetMock, firebaseStub } = vi.hoisted(() => ({
+  firebaseStub: { uploadPrivateBuffer: vi.fn(async (path: string) => ({ path, bucket: 'test' })) },
   prismaStub: {
     providerInvoice: { findUnique: vi.fn(), upsert: vi.fn() },
     monthlyClosingSnapshot: { findUnique: vi.fn() },
@@ -23,6 +24,7 @@ const { prismaStub, gmailStub, velSyncStub, axiosGetMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/database/prisma', () => ({ default: prismaStub }));
+vi.mock('../src/modules/firebase/firebase.service', () => ({ default: firebaseStub }));
 vi.mock('../src/modules/accounts/gmail-settlement.service', () => ({ default: gmailStub }));
 vi.mock('../src/modules/velocity/velocity-financial-sync.service', () => ({
   velocityFinancialSyncService: velSyncStub,
@@ -58,8 +60,8 @@ async function makeVelocityXlsx(opts: { includeVas?: boolean } = {}): Promise<Bu
     'AWB Code', 'Order ID', 'Courier', 'GST', 'Billing Amount (Inclusive GST)',
     'Forward charges', 'RTO Charges', 'COD Charges', 'COD Adjusted',
   ]);
-  ship.addRow(['153957560440269', '#26YOU6612', 'Xpressbees', 12.04, 78.92, 34, 0, 32.88, 0]);
-  ship.addRow(['374826533173', '#26YOU6126', 'Amazon', -0.9, -5.9, 0, 22, 0, -27]);
+  ship.addRow(['900000000000001', '#26YOU0001', 'Xpressbees', 12.04, 78.92, 34, 0, 32.88, 0]);
+  ship.addRow(['900000000002', '#26YOU0002', 'Amazon', -0.9, -5.9, 0, 22, 0, -27]);
 
   if (opts.includeVas) {
     const vas = wb.addWorksheet('VAS Charges');
@@ -132,7 +134,7 @@ describe('Easebuzz & Velocity automated provider bill parsing', () => {
       sgst: 0,
       totalAmount: 75.38,
     });
-    expect(parsed.awbs).toEqual(['153957560440269', '374826533173']);
+    expect(parsed.awbs).toEqual(['900000000000001', '900000000002']);
   });
 
   it('parses Easebuzz PDF dates with full month names like July, June, April and March', () => {
@@ -253,7 +255,17 @@ describe('syncProviderBillsFromGmail', () => {
     expect(res.velocityChargesSynced).toBe(5);
     expect(prismaStub.providerInvoice.upsert).toHaveBeenCalledTimes(2);
     expect(velSyncStub.syncVelocityFinancials).toHaveBeenCalledWith({
-      awbs: ['153957560440269', '374826533173'],
+      awbs: ['900000000000001', '900000000002'],
     });
+    // Binned mail is still searched, and each bill keeps its file and parcel lines.
+    expect(axiosGetMock.mock.calls.filter(([url]) => String(url).endsWith('/messages')).every(([, opts]) => opts.params.q.includes('in:anywhere -in:spam'))).toBe(true);
+    expect(res.errors).toEqual([]);
+    const velocity = prismaStub.providerInvoice.upsert.mock.calls.map(([args]) => args.create).find((row) => row.provider === 'VELOCITY');
+    expect(velocity.documents).toEqual([expect.objectContaining({ path: expect.stringMatching(/^bills\/velocity\/2026-11\/[a-f0-9]{32}\.xlsx$/) })]);
+    expect(velocity.lines.map((l: any) => [l.awb, l.kind, l.total])).toEqual([
+      ['900000000000001', 'Forward', 78.92],
+      ['900000000002', 'RTO', -5.9],
+      ['', 'Other', 2.36],
+    ]);
   });
 });

@@ -13,6 +13,7 @@ import { readSpreadsheet } from '../modules/accounts/spreadsheet';
 import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
 import { getOrderAccountTrail, presentAccountTrailEvent, type RefundMode } from '../modules/accounts/account-trail.service';
 import { recordManualRefund } from '../modules/accounts/manual-refund.service';
+import { findExchangeCandidates, linkExchangeReplacement } from '../modules/orders/exchange-link';
 import { config } from '../config';
 import prisma from '../database/prisma';
 import logger from '../utils/logger';
@@ -102,7 +103,8 @@ const handle_get_orders = async (req: Request, res: Response): Promise<void> => 
       limit,
       offset,
     });
-    res.json({ orders });
+    // The courier wallet ledger is only shown on the order page, which loads it itself.
+    res.json({ orders: orders.map((o: any) => (o.shipment ? { ...o, shipment: { ...o.shipment, walletTransactions: undefined } } : o)) });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -926,6 +928,23 @@ export function registerOrdersCoreRoutes(router: Router): void {
   router.post('/orders/:id/refresh-shopify', handle_post_orders_id_refresh_shopify);
   router.get('/orders/:id/account-trail', handle_get_orders_id_account_trail);
   router.post('/orders/:id/refunds/manual', handle_post_orders_id_refunds_manual);
+  router.get('/orders/:id/exchange-link', async (req: Request, res: Response) => {
+    try {
+      res.json({ candidates: await findExchangeCandidates(Number(req.params.id) || 0) });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+  router.post('/orders/:id/exchange-link', async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await linkExchangeReplacement(Number(req.params.id) || 0, String(req.body?.parentOrderName || ''), req.user);
+      orderService.clearTabCountsCache();
+      invalidateDashboardStatsCache();
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  });
   router.post('/orders/:id/refund-details/sync', handle_post_orders_id_refund_details_sync);
   router.post('/orders/:id/refund-email', handle_post_orders_id_refund_email);
   router.get('/orders/:id/shipping-estimate', handle_get_orders_id_shipping_estimate);

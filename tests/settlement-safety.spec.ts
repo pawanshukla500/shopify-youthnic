@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { db } = vi.hoisted(() => ({
-  db: { order: { findUnique: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() }, reconciliationImport: { findUnique: vi.fn(), update: vi.fn() }, accountTrailEvent: { create: vi.fn() }, $transaction: vi.fn() },
+  db: { order: { findUnique: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() }, reconciliationImport: { findUnique: vi.fn(), update: vi.fn() }, accountTrailEvent: { create: vi.fn() }, shipment: { updateMany: vi.fn() }, $transaction: vi.fn() },
 }));
 vi.mock('../src/database/prisma', () => ({ default: db }));
 vi.mock('../src/modules/orders/order-activity.service', () => ({ recordOrderAction: vi.fn(async () => undefined) }));
@@ -43,6 +43,8 @@ describe('settlement evidence and corrections', () => {
     const { data } = db.order.updateMany.mock.calls[0][0];
     expect(data).toMatchObject({ paymentReceivedAt: at, paymentReceivedAmount: 480, paymentReceivedRef: 'R1', paymentReceivedSource: 'DELHIVERY_REMITTANCE', paymentReceivedUtr: 'U1' });
     expect(data).not.toHaveProperty('status'); expect(data).not.toHaveProperty('paymentReference');
+    // Hand-entered COD money also clears the parcel's "collection pending".
+    expect(db.shipment.updateMany.mock.calls[0][0]).toMatchObject({ where: { orderId: 1, paymentMode: 'COD', codRemitted: false }, data: { codCollected: true, codRemitted: true, codRemittanceRef: 'U1' } });
   });
   it('rejects conflicting UTRs and concurrent payment writes', async () => {
     db.order.findUnique.mockResolvedValueOnce({ ...awaitableOrder(), paymentReceivedUtr: 'OTHER' });

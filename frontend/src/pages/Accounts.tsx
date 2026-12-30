@@ -18,8 +18,12 @@ import {
   getGatewayBatches,
   getFreightBills,
   getProviderBills,
+  type ProviderBillRow,
   saveProviderBill,
   deleteProviderBill,
+  uploadProviderBill,
+  getMonthStatement,
+  getProviderBillFileUrl,
   summarizeGmailSyncResult,
   syncProviderBills,
   syncGmailSettlements,
@@ -42,6 +46,7 @@ import {
   useToast,
 } from '../components/UI'
 import { formatDate, formatMoney } from '../shared/lib'
+import { MonthStatement } from '../components/MonthStatement'
 import './Accounts.css'
 
 function defaultMonth(): string {
@@ -170,9 +175,43 @@ const BILL_STATUS: Record<string, { label: string; color: string }> = {
   MATCHED: { label: 'Matched', color: 'var(--tone-success-fg)' },
   VARIANCE: { label: 'Variance: check', color: 'var(--tone-danger-fg)' },
   INVOICE_PENDING: { label: 'Bill not entered', color: 'var(--muted)' },
+  NOT_USED: { label: 'Not in use', color: 'var(--muted)' },
 }
 
 const EMPTY_BILL = { provider: 'EASEBUZZ' as ProviderCode, invoiceNumber: '', invoiceDate: '', taxableAmount: '', igst: '', cgst: '', sgst: '', totalAmount: '' }
+
+/** Order-by-order view behind one provider's month: what was charged and what does not match our records. */
+function BillOrderDetails({ row }: { row: ProviderBillRow }) {
+  const { orders = [], orderCheck } = row
+  const issues = (orderCheck?.notFound.length ?? 0) + (orderCheck?.differs.length ?? 0)
+  if (!orders.length && !orderCheck) return null
+  return (
+    <details className="bill-orders">
+      <summary>
+        Order-wise ({orders.length})
+        {orderCheck && ` · ${orderCheck.matched} parcels found in our orders${issues ? ` · ${issues} to check` : ''}`}
+      </summary>
+      <div className="bill-orders-scroll">
+        {orderCheck?.notFound.map((item) => (
+          <div key={`n-${item.reference}`} className="is-issue">
+            Parcel {item.reference} ({item.ref || 'no order number'}) is billed {formatMoney(item.total)} but is not in our orders
+          </div>
+        ))}
+        {orderCheck?.differs.map((item) => (
+          <div key={`d-${item.reference}`} className="is-issue">
+            {item.orderNo} · {item.reference}: billed {formatMoney(item.billed)}, our record {formatMoney(item.recorded)}
+          </div>
+        ))}
+        {orders.map((line, index) => (
+          <div key={`${line.reference}-${index}`}>
+            {line.orderNo} · {line.category} · {formatMoney(line.total)}
+            {line.actual ? '' : ' (estimate)'}
+          </div>
+        ))}
+      </div>
+    </details>
+  )
+}
 
 /** Provider monthly bills (Easebuzz, PhonePe, Velocity, Delhivery) against the charges already in our books. */
 function ProviderBillsTab({ month }: { month: string }) {
@@ -209,6 +248,32 @@ function ProviderBillsTab({ month }: { month: string }) {
     onError: (error) => toast.toast('error', apiError(error)),
   })
 
+  const upload = useMutation({
+    mutationFn: uploadProviderBill,
+    onSuccess: (bill) => {
+      toast.toast('success', `${bill.provider} bill ${bill.invoiceNumber} saved for ${bill.period}: ${formatMoney(bill.totalAmount)}.`)
+      if (bill.warning) toast.toast('error', bill.warning)
+      queryClient.invalidateQueries({ queryKey: ['provider-bills'] })
+      queryClient.invalidateQueries({ queryKey: ['pack-checks'] })
+    },
+    onError: (error) => toast.toast('error', apiError(error)),
+  })
+
+  const openFile = async (id: number, index: number) => {
+    // Open the tab inside the click so the browser does not block it, then point it at the signed link.
+    const tab = window.open('', '_blank')
+    try {
+      const url = await getProviderBillFileUrl(id, index)
+      if (tab) {
+        tab.opener = null
+        tab.location.href = url
+      } else window.location.assign(url)
+    } catch (error) {
+      tab?.close()
+      toast.toast('error', apiError(error))
+    }
+  }
+
   const syncBills = useMutation({
     mutationFn: () => syncProviderBills({ month, syncVelocityApiCharges: true }),
     onSuccess: ({ sync }) => {
@@ -216,6 +281,7 @@ function ProviderBillsTab({ month }: { month: string }) {
         ? `Synced via API: ${sync.imported} new, ${sync.updated} updated${sync.velocityChargesSynced ? `, ${sync.velocityChargesSynced} Velocity AWBs audited` : ''}.`
         : 'Gmail API is not configured.'
       toast.toast(sync.errors.length && !sync.imported && !sync.updated ? 'error' : 'success', msg)
+      if (sync.errors[0]) toast.toast('error', sync.errors[0])
       queryClient.invalidateQueries({ queryKey: ['provider-bills'] })
       queryClient.invalidateQueries({ queryKey: ['pack-checks'] })
     },
@@ -230,7 +296,7 @@ function ProviderBillsTab({ month }: { month: string }) {
           title="Enter or fetch a provider's monthly tax invoice"
           action={
             <Button className="button-secondary" loading={syncBills.isPending} onClick={() => syncBills.mutate()}>
-              Fetch Easebuzz &amp; Velocity bills (API)
+              Fetch Easebuzz &amp; Velocity bills
             </Button>
           }
         />
@@ -238,6 +304,21 @@ function ProviderBillsTab({ month }: { month: string }) {
           Copy the totals from the invoice PDF (e.g. Easebuzz: Base 4426.11, IGST 796.70, Total 5222.81). The month's Tally Excel then carries a
           Purchase voucher for the bill and a Journal that cancels it against the charges already deducted, so the provider ledger closes to zero.
         </p>
+        <div style={{ marginBottom: '12px' }}>
+          <FormField label="Upload a PhonePe or Easebuzz invoice PDF">
+            <input
+              type="file"
+              accept="application/pdf"
+              disabled={upload.isPending}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) upload.mutate(file)
+              }}
+            />
+            <small className="field-hint">{upload.isPending ? 'Reading the invoice…' : 'The number, date and amounts are read from the PDF and the file is stored privately.'}</small>
+          </FormField>
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', alignItems: 'end' }}>
           <FormField label="Provider">
             <select value={form.provider} onChange={set('provider')}>
@@ -298,7 +379,10 @@ function ProviderBillsTab({ month }: { month: string }) {
               </tr>
             </thead>
             <tbody>
-              {bills.data?.rows.map((row) => (
+              {bills.data?.rows.map((row) => {
+                const issues = (row.orderCheck?.notFound.length ?? 0) + (row.orderCheck?.differs.length ?? 0)
+                const badge = row.status === 'MATCHED' && issues ? { label: `Totals match, ${issues} to check`, color: 'var(--tone-warning-fg)' } : BILL_STATUS[row.status]
+                return (
                 <tr key={row.provider}>
                   <td><strong>{row.label}</strong></td>
                   <td>
@@ -315,6 +399,11 @@ function ProviderBillsTab({ month }: { month: string }) {
                         >
                           <Icon name="close" size={13} />
                         </button>
+                        {inv.files?.map((name, index) => (
+                          <button key={name} type="button" className="bill-file-link" title={name} onClick={() => openFile(inv.id, index)}>
+                            {name.toLowerCase().endsWith('.xlsx') ? 'Excel' : 'PDF'}
+                          </button>
+                        ))}
                       </div>
                     ))}
                   </td>
@@ -324,13 +413,15 @@ function ProviderBillsTab({ month }: { month: string }) {
                   <td className="amount-cell" style={{ color: row.status === 'VARIANCE' ? 'var(--tone-danger-fg)' : undefined }}>
                     {row.variance === null ? '—' : formatMoney(row.variance)}
                   </td>
-                  <td><span style={{ color: BILL_STATUS[row.status].color, fontWeight: 600, fontSize: '12px' }}>{BILL_STATUS[row.status].label}</span></td>
+                  <td><span style={{ color: badge.color, fontWeight: 600, fontSize: '12px' }}>{badge.label}</span></td>
                   <td style={{ fontSize: '12px', color: 'var(--muted)' }}>
                     {row.consumption.basis} · {row.consumption.lines} line(s)
                     {row.consumption.estimated > 0 && <span style={{ color: 'var(--tone-danger-fg)' }}> · {row.consumption.estimated} still on estimate</span>}
+                    <BillOrderDetails row={row} />
                   </td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>
@@ -363,6 +454,13 @@ export function Accounts() {
     queryFn: () => getTrialBalance(month),
     enabled: activeTab === 'tally',
   })
+
+  const statementQuery = useQuery({
+    queryKey: ['month-statement'],
+    queryFn: getMonthStatement,
+    enabled: activeTab === 'tally',
+  })
+  const statement = statementQuery.data?.find((row) => row.month === month)
 
   const vouchersQuery = useQuery({
     queryKey: ['journal-vouchers', month],
@@ -897,7 +995,7 @@ export function Accounts() {
 
       {/* Charges & Bills: provider bills, gateway batches, freight invoices */}
       {activeTab === 'charges' && (
-        <section id="accounts-panel-charges" role="tabpanel" aria-labelledby="accounts-tab-charges" style={{ display: 'grid', gap: '16px' }}>
+        <section id="accounts-panel-charges" role="tabpanel" aria-labelledby="accounts-tab-charges" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px' }}>
           <ProviderBillsTab month={month} />
         <Panel className="table-panel">
           <PanelHeading
@@ -1002,7 +1100,15 @@ export function Accounts() {
 
       {/* Payments: bank & UTR reconcile, uploads */}
       {activeTab === 'payments' && (
-        <section id="accounts-panel-payments" role="tabpanel" aria-labelledby="accounts-tab-payments" style={{ display: 'grid', gap: '16px' }}>
+        <section id="accounts-panel-payments" role="tabpanel" aria-labelledby="accounts-tab-payments" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px' }}>
+        <Panel>
+          <PanelHeading eyebrow="What this tab is for" title="Checking that the money reached your bank" />
+          <ol style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', lineHeight: 1.8 }}>
+            <li>Upload a COD remittance, gateway settlement or bank statement file under "Bring in payments" below.</li>
+            <li>Each credit is matched to its order by the bank reference (UTR). Matched orders move to Payment Received.</li>
+            <li>The table lists bank statement lines. A line that is not verified is money, or an order, still to be traced.</li>
+          </ol>
+        </Panel>
         <Panel className="table-panel">
           <PanelHeading eyebrow="Authorized Bank Statements" title="Bank Credit & UTR Verification Lines" />
           <div className="table-wrap">
@@ -1054,10 +1160,18 @@ export function Accounts() {
             </Link>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
-            {UPLOADS.map((upload) => (
+            {UPLOADS.filter((upload) => !upload.kind.startsWith('DELHIVERY')).map((upload) => (
               <UploadCard key={upload.kind} upload={upload} onDone={refresh} />
             ))}
           </div>
+          <details>
+            <summary style={{ cursor: 'pointer', fontSize: '13px', color: 'var(--muted)' }}>Delhivery uploads (courier stopped 1 Nov 2026, for older parcels only)</summary>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px', marginTop: '10px' }}>
+              {UPLOADS.filter((upload) => upload.kind.startsWith('DELHIVERY')).map((upload) => (
+                <UploadCard key={upload.kind} upload={upload} onDone={refresh} />
+              ))}
+            </div>
+          </details>
           <Panel>
             <PanelHeading eyebrow="Connections" title="Active Financial Integrations" />
             <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', lineHeight: 1.7 }}>
@@ -1075,7 +1189,7 @@ export function Accounts() {
 
       {/* Tally & Ledger */}
       {activeTab === 'tally' && (
-        <section id="accounts-panel-tally" role="tabpanel" aria-labelledby="accounts-tab-tally" style={{ display: 'grid', gap: '16px' }}>
+        <section id="accounts-panel-tally" role="tabpanel" aria-labelledby="accounts-tab-tally" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px' }}>
           <Panel>
             <PanelHeading eyebrow="Tally" title="Exports" />
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1105,10 +1219,14 @@ export function Accounts() {
               </Button>
             </div>
           </Panel>
+      {statementQuery.isLoading && <LoadingState label="Building the month statement…" />}
+      {statementQuery.isError && <ErrorBox message={apiError(statementQuery.error)} />}
+      {statementQuery.data && <MonthStatement rows={statementQuery.data} month={month} />}
+
       {tbData && (
         <Panel style={{ padding: '24px' }}>
           <PanelHeading eyebrow="Operating Statement" title={`Monthly Profit & Loss (${month})`} />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginTop: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '24px', marginTop: '16px' }}>
             <div style={{ border: '1px solid var(--line)', borderRadius: '8px', padding: '16px' }}>
               <h4 style={{ margin: '0 0 12px', color: 'var(--tone-success-fg)' }}>Income &amp; Net Turnover</h4>
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--line)' }}>
@@ -1129,15 +1247,19 @@ export function Accounts() {
               <h4 style={{ margin: '0 0 12px', color: 'var(--tone-danger-fg)' }}>Direct Operational Expenses</h4>
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--line)' }}>
                 <span>Gateway Processing Fees (Easebuzz/GoKwik/PhonePe)</span>
-                <strong>{formatMoney(tbData.rows.filter(r => r.accountCode.startsWith('EXPENSE_PG')).reduce((a, b) => a + b.periodDebit, 0))}</strong>
+                <strong>{formatMoney(statement?.gatewayFees ?? 0)}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--line)' }}>
                 <span>Logistics &amp; Freight (Delhivery/Velocity)</span>
-                <strong>{formatMoney(tbData.rows.filter(r => r.accountCode.startsWith('EXPENSE_FREIGHT')).reduce((a, b) => a + b.periodDebit, 0))}</strong>
+                <strong>{formatMoney(statement ? statement.forward + statement.rto + statement.returnFreight + statement.otherFreight : 0)}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--line)' }}>
+                <span>Ads &amp; other expenses</span>
+                <strong>{formatMoney(statement?.otherExpenses ?? 0)}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontWeight: 800, fontSize: '15px', color: 'var(--tone-danger-fg)' }}>
                 <span>Total Operational Deductions</span>
-                <span>{formatMoney(tbData.rows.filter(r => r.accountType === 'EXPENSE').reduce((a, b) => a + b.periodDebit, 0))}</span>
+                <span>{formatMoney(statement ? statement.gatewayFees + statement.forward + statement.rto + statement.returnFreight + statement.otherFreight + statement.otherExpenses : 0)}</span>
               </div>
             </div>
           </div>

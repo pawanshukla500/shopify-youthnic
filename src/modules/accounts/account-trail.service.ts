@@ -98,25 +98,25 @@ export async function backfillMissingRefundTrailEvents(limit = 50): Promise<numb
   return created;
 }
 
-export function decodeEvidence(evidence: AccountTrailEvidenceInput): {
+export function decodeEvidence(evidence: AccountTrailEvidenceInput, label = 'Refund proof'): {
   buffer: Buffer;
   extension: string;
   fileName: string;
 } {
   const extension = ALLOWED_EVIDENCE_TYPES[evidence.contentType as keyof typeof ALLOWED_EVIDENCE_TYPES];
-  if (!extension) throw new Error('Refund proof must be a PNG, JPEG, WebP image, or PDF document.');
+  if (!extension) throw new Error(label + ' must be a PNG, JPEG, WebP image, or PDF document.');
   // Bound check base64 length first to prevent ReDoS stack overflow
   const maxBase64Chars = Math.ceil((MAX_EVIDENCE_BYTES * 4) / 3) + 8;
   if (!evidence.contentBase64 || evidence.contentBase64.length > maxBase64Chars) {
-    throw new Error('Refund proof must be smaller than 5 MB.');
+    throw new Error(label + ' must be smaller than 5 MB.');
   }
   if (evidence.contentBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(evidence.contentBase64)) {
-    throw new Error('Refund proof is not valid base64 data.');
+    throw new Error(label + ' is not valid base64 data.');
   }
 
   const buffer = Buffer.from(evidence.contentBase64, 'base64');
   if (!buffer.length || buffer.length > MAX_EVIDENCE_BYTES) {
-    throw new Error('Refund proof must be smaller than 5 MB.');
+    throw new Error(label + ' must be smaller than 5 MB.');
   }
 
   const isPng = buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -129,7 +129,7 @@ export function decodeEvidence(evidence: AccountTrailEvidenceInput): {
     (evidence.contentType === 'image/webp' && !isWebp) ||
     (evidence.contentType === 'application/pdf' && !isPdf)
   ) {
-    throw new Error('Refund proof content does not match its file type.');
+    throw new Error(label + ' content does not match its file type.');
   }
 
   const fileName = evidence.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120) || `refund-proof.${extension}`;

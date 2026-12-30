@@ -31,13 +31,13 @@ services:
       - "traefik.http.routers.shopify.entrypoints=websecure"
       - "traefik.http.routers.shopify.tls=true"
       - "traefik.http.routers.shopify.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.shopify.middlewares=shopify-headers"
+      - "traefik.http.routers.shopify.middlewares=shopify-headers,shopify-compress"
       - "traefik.http.routers.shopify.service=shopify"
       - "traefik.http.routers.shopify-fallback.rule=Host(`shopify.srv1845788.hstgr.cloud`)"
       - "traefik.http.routers.shopify-fallback.entrypoints=websecure"
       - "traefik.http.routers.shopify-fallback.tls=true"
       - "traefik.http.routers.shopify-fallback.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.shopify-fallback.middlewares=shopify-headers"
+      - "traefik.http.routers.shopify-fallback.middlewares=shopify-headers,shopify-compress"
       - "traefik.http.routers.shopify-fallback.service=shopify"
       # HTTP -> HTTPS Automatic 301 Redirect
       - "traefik.http.routers.shopify-http.rule=Host(`shopify.youthnic.shop`)"
@@ -48,6 +48,8 @@ services:
       - "traefik.http.routers.shopify-fallback-http.middlewares=shopify-redirect-https"
       - "traefik.http.middlewares.shopify-redirect-https.redirectscheme.scheme=https"
       - "traefik.http.middlewares.shopify-redirect-https.redirectscheme.permanent=true"
+      # Gzip responses: the order list and dashboard JSON are large and repetitive
+      - "traefik.http.middlewares.shopify-compress.compress=true"
       # Security & HSTS Headers Middleware
       - "traefik.http.middlewares.shopify-headers.headers.sslredirect=true"
       - "traefik.http.middlewares.shopify-headers.headers.stsseconds=31536000"

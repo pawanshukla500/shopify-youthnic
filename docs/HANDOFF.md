@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-30 (dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
+> **Last Verified**: 2026-12-30 (exchange linking, payment screenshots, courier bills and month statement; dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -320,11 +320,21 @@ cmd.exe /c "cd frontend && npm run build"
 - Knowledge graph fully rebuilt the same day (`python scripts/build_graphify.py`, 4178 nodes).
 
 ### 2026-12-30 — Dispatch SLA (24h / 48h) and delivery leakage report
-- **SLA:** prepaid and exchange replacements 24h, confirmed COD 48h, counted from order received until the courier picks the parcel up (a printed label does not stop it). Shown on Home, Orders and Order Detail; `dispatchSla` in `order-tabs.ts` is the only rule. Before this, every order had 24h and the clock stopped at label.
+- **SLA:** prepaid and exchange replacements 24h from order received, confirmed COD 48h from confirmation, until the courier picks the parcel up (a printed label does not stop it). Shown on Home, Orders and Order Detail; `dispatchSla` in `order-tabs.ts` is the only rule. Before this, every order had 24h and the clock stopped at label.
 - **Delivery leakage** (`/leakage`, `GET /api/leakage`): open NDRs and RTOs with the courier's reason, fault side (courier / our side / customer / not clear), late hand-over, value and freight; manual side override (`PATCH /api/leakage/:orderId`); strip under the Home pipeline.
 - **Velocity reasons:** saved on `Shipment.failureReason` by tracking sync and webhooks; **Refresh reasons from Velocity** (`POST /api/leakage/refresh`) reads the shipment list (`ndr_reason` / `rto_reason`) and then scans, without changing statuses. Velocity's docs do not show these fields in a response, so confirm on live data that reasons arrive.
 - **Schema:** two new nullable columns on `Shipment` (`failureReason`, `faultSide`), applied by the deploy's `prisma db push`.
 - **Verified locally:** 96 Vitest files / 1057 tests, both type checks, frontend build; PostgreSQL run with made-up orders and a fake courier; Home, Orders, Order Detail and report checked in Chromium. Not run against live Velocity.
+
+### 2026-12-30 — Exchange linking, payment screenshots, courier bills and month statement
+- **SLA and Home:** COD's 48h counts from confirmation (`Order.confirmedAt`; older orders fall back to the order time). Home queue numbers now cover all open orders, so they match the late list whatever period is picked.
+- **Replacement parcels booked as COD:** order page → **Payments → This is an exchange replacement** links it to the original order (tags Shopify, sets `paymentMethod` `EXCHANGE`, marks the open return as replacement shipped). Orders has an **Exchange orders** card and `/orders?filter=EXCHANGE`. An exchange no longer shows a payment due or a refund source.
+- **Manual COD capture:** **Mark payment received** now sets the shipment's COD flags, and takes an optional screenshot kept privately in Firebase Storage. The storage path check was rejecting PDF refund proofs and return-issue photos; fixed.
+- **Provider bills:** **Fetch Easebuzz & Velocity bills** searches all Gmail including Bin, keeps the PDF/Excel privately, and reads Velocity's parcel lines so the books match the bill, with an order-wise check. Because the books come from those lines, a bill with parcels that are not in our orders (or differ) shows **Totals match, N to check** instead of **Matched**, on screen, in the pack and in reports. PhonePe and Easebuzz PDFs can be uploaded. Delhivery shows **Not in use** from November 2026.
+- **Month statement:** **Accounts & Tally → Tally & Ledger** shows opening, collected, gateway fees, freight, other expenses (typed per month, e.g. ads), net and closing, carried month to month.
+- **Speed:** the dashboard loads orders once, the order list no longer sends wallet transactions, and Traefik compresses responses.
+- **Schema:** `Order.confirmedAt`, `ProviderInvoice.lines`, `ProviderInvoice.documents` (nullable; applied by the deploy's `prisma db push`).
+- **Verified locally:** 99 Vitest files / 1080 tests, both type checks, frontend build, 7 browser checks, and a PostgreSQL walkthrough with made-up data. Not run against live Gmail, Firebase Storage, Velocity or production data; speed not measured in production.
 
 ### 2026-12-30 — Monthly Financial & Status Reconciliation ₹ Bridge Fix & Interactive Table Redesign
 - **Root cause of `Received + Pending > Net Deliv.` on live Sep–Dec 2026 (`src/modules/analytics/analytics.service.ts`, `src/modules/analytics/order-metrics.ts`):** `analytics.service.ts` accumulated `bankCredits - monthRefunds` across **all** orders in a month (including `CANCELLED`, `RTO`, and `CUSTOMER_RETURN` orders with unrefunded bank receipts), while `pendingPayment` and `expectedCollectible` covered only `DELIVERED + IN_TRANSIT` orders (and `openAmount` was hidden from the table).
@@ -357,7 +367,8 @@ cmd.exe /c "cd frontend && npm run build"
 1. **Reconnect Gmail once** in **Support Desk → Gmail** (`contact@youthnic.com`) so the stored OAuth refresh token carries `gmail.send` scope.
 2. **Top up KwikEngage wallet** (last checked: `₹ 425.85 | Low Balance`) and **rotate `KWIKENGAGE_API_KEY`** (still present in earlier git history before PR #145 redacted the doc).
 3. **Firebase security hardening:** lock down public RTDB rules (`database.rules.json`), deploy `firestore.rules`, and enable Firestore TTL policy on `expiresAtTs` for the 4 `support_*` collections.
-4. **UPI name lookup keys:** get Verification Suite keys from Easebuzz and set the repository variable `EASEBUZZ_VERIFY_KEY` and secret `EASEBUZZ_VERIFY_SALT`, then redeploy. Easebuzz may also need the VPS IP allowlisted. Until then the refund page takes the UPI ID without showing a name.
+4. **After the exchange and bills release:** link older replacement parcels that were booked as COD (order page → Payments), press **Fetch Easebuzz & Velocity bills** for each closed month, and upload the PhonePe invoice PDFs.
+5. **UPI name lookup keys:** get Verification Suite keys from Easebuzz and set the repository variable `EASEBUZZ_VERIFY_KEY` and secret `EASEBUZZ_VERIFY_SALT`, then redeploy. Easebuzz may also need the VPS IP allowlisted. Until then the refund page takes the UPI ID without showing a name.
 
 ---
 

@@ -98,3 +98,13 @@
     padding: 8px 12px;
   }
 }
+
+/* Provider bills: stored-file links and the order-wise drill-down */
+.bill-file-link { border: 1px solid var(--line); background: var(--panel); color: var(--tone-info-fg); border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+.bill-orders { margin-top: 4px; }
+.bill-orders summary { cursor: pointer; color: var(--tone-info-fg); }
+.bill-orders-scroll { max-height: 220px; overflow: auto; margin-top: 4px; color: var(--ink-secondary); line-height: 1.6; }
+.bill-orders-scroll .is-issue { color: var(--tone-danger-fg); }
+
+/* Heading buttons drop under the title on phones instead of being clipped. */
+#accounts-panel-tally .panel-heading { flex-wrap: wrap; }

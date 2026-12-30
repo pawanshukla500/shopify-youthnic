@@ -1,3 +1,4 @@
+import { isExchangeForward } from '../orders/order-tabs';
 import prisma from '../../database/prisma';
 import { config } from '../../config';
 import { isVelocityCourier } from '../../utils/courier';
@@ -108,11 +109,7 @@ export function isExchangeReplacement(order: {
   shopifyOrderName?: string | null;
   tags?: string | null;
 }): boolean {
-  if (order.paymentMethod === 'EXCHANGE') return true;
-  if (/^EX-FWD-/.test(order.shopifyOrderId || '')) return true;
-  const bareName = (order.shopifyOrderName || '').replace(/^#+/, '').trim();
-  if (/-EX-FWD$/i.test(bareName)) return true;
-  return (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD');
+  return isExchangeForward(order);
 }
 
 /** Duplicate Shopify draft order linked to a parent order (`paymentVerificationSource: 'duplicate_draft_of:#...'`). */

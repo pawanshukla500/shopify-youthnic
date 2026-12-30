@@ -1,4 +1,5 @@
 import { orderFinancialSummary } from '../../../src/modules/orders/order-financials'
+import { isExchangeForward } from '../../../src/modules/orders/order-tabs'
 import { formatMoney } from '../shared/lib'
 import type { Order, OrderItem } from '../shared/types'
 
@@ -21,7 +22,9 @@ export function OrderFinancialSummary({ order, items, currency }: { order: Order
           ? 'is-paid-ok'
           : 'is-paid-part'
   const paidCaption =
-    order.financialStatus === 'refunded'
+    isExchangeForward(order)
+      ? 'Exchange replacement · nothing to collect'
+      : order.financialStatus === 'refunded'
       ? 'Refunded to customer'
       : paidAmount <= 0
         ? 'No payment captured'

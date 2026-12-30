@@ -50,7 +50,7 @@ import {
   getReportCcRecipients,
 } from './accounts-helpers';
 import { financialEventService } from './financial-event.service';
-import type { ProviderReconRow } from './provider-invoice.service';
+import { billStatusLabel, type ProviderReconRow } from './provider-invoice.service';
 
 export {
   IST_OFFSET_MS,
@@ -1750,7 +1750,7 @@ export async function renderWorkbook(data: ReportData): Promise<Buffer> {
         bookGst: b.consumption.gst,
         bookTotal: b.consumption.total,
         variance: b.variance,
-        status: b.status === 'MATCHED' ? 'Matched' : b.status === 'VARIANCE' ? 'Variance: check' : 'Bill not entered',
+        status: billStatusLabel(b),
         lines: b.consumption.lines,
         estimated: b.consumption.estimated,
         basis: b.consumption.basis,

@@ -61,6 +61,8 @@ Shopify ऑर्डर → OMS intake (New Order) → confirm → Ready to Disp
 
 सुबह का पहला पेज। Period tabs (7/30 दिन/all) से सारे नंबर बदलते हैं।
 
+- **Dispatch SLA कार्ड**: **Prepaid** order (और exchange replacement) मिलने के **24 घंटे** में, और **COD** order confirm होने के **48 घंटे** में pack होकर कूरियर के पास होना चाहिए। कार्ड बताता है कितने late हैं (prepaid और COD अलग); क्लिक करके late list खोलें। Label print होने से घड़ी नहीं रुकती, कूरियर pickup से रुकती है। Period बदलने से sales/payment के आँकड़े बदलते हैं; काम की कतारें (label बाकी, NDR, late) हमेशा सभी खुले ऑर्डर गिनती हैं।
+- **Leakage after dispatch** (pipeline के नीचे): failed delivery और RTO, उनकी कीमत, मुख्य कारण और गलती किस तरफ़ की; पूरी रिपोर्ट के लिए क्लिक करें (3.5a)।
 - **5 KPI कार्ड**: Net Delivered Sales · Total Sale Orders (exchanges/duplicate drafts अलग दिखते हैं) · Cancel · RTO · Customer Return · **Payment Received (Bank/UTR)** · **Pending Payment (Due)**।
 - **Order Lifecycle Reconciliation bar** साबित करती है कि गिनती मिलती है: Delivered + Open/Transit/NDR + Cancel + RTO + Return = Total Sale Orders।
 - **Trend chart** — Revenue ₹ / Orders / Unit Qty modes।
@@ -75,7 +77,7 @@ Shopify ऑर्डर → OMS intake (New Order) → confirm → Ready to Disp
 ### 3.2 Orders — `02-orders*.png`
 
 सबसे ज़्यादा काम का पेज। ऊपर के buttons: **Sync Shopify · Sync Delhivery channel · Fetch external AWBs · Sync NDRs · Sync #DISPATCH_THIS · Export report**।
-Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics cost) और triage कार्ड (**Needs dispatch · Delhivery channel · SLA overdue · NDR exceptions** — कार्ड पर क्लिक = table filter)।
+Revenue row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics cost) और triage कार्ड (**Needs dispatch · Delhivery channel · SLA overdue · NDR exceptions · Exchange orders** — जिस कार्ड में कुछ हो वही दिखता है; क्लिक = table filter)।
 
 **9 queue tabs:**
 
@@ -132,6 +134,13 @@ RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **R
 
 AWB या order name पड़ें। लाइव Delhivery/Velocity status, 5-step stepper (Manifested → Picked Up → In Transit → Out for Delivery → Delivered), NDR alerts, पूरा scan timeline, POD images।
 
+### 3.5a Delivery leakage (Fulfillment → Delivery leakage)
+
+हर भेजा हुआ order जिसकी delivery fail (NDR) है या RTO हुआ: कूरियर का कारण, गलती किस **side** की, कितने attempts, हमने late भेजा या नहीं, amount और freight। Side से filter करें, CSV export करें।
+
+- **Refresh reasons from Velocity** ताज़ा कारण और scans order पर सेव करता है। इससे कोई order status नहीं बदलता और किसी को message नहीं जाता।
+- **Side** अपने-आप तय होती है: *Courier* (खोया, damaged, attempt नहीं किया, pincode service नहीं, या out-for-delivery scan के बिना "customer not reachable"), *Our side* (गलत या खराब packing, address check नहीं किया), *Customer* (मना किया, cash तैयार नहीं, बाद में देने को कहा, delivery पर निकलने के बाद भी नहीं मिला), *Not clear* (कारण नहीं दिया)। आपको सही पता हो तो row में side बदल दें।
+
 ### 3.6 Products — `06-products.png`
 
 Shopify का कैटलॉग OMS में: titles, variants/SKU, images और inventory (support desk की stock check यहीं से होती है)।
@@ -182,6 +191,18 @@ GST register और Tally export भी इसी पेज से।
 Tabs के स्क्रीनशॉट: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
 ![Analytics](../../../app-screenshots/10-analytics.png)
+
+### Accounts & Tally (Finance & reporting) — `/accounts`
+
+पहले महीना चुनें, फिर:
+
+- **Sales & Settlement Bridge** — state-wise sales बनाम मिला हुआ पैसा।
+- **Charges & Provider Bills** — **Fetch Easebuzz & Velocity bills** Gmail से invoice पढ़ता है; PhonePe (या Easebuzz) का PDF upload करें। हर provider का bill total हमारे books से मिलता है; **Order-wise** खोलकर देखें कौन सा parcel गायब है या अलग billed है। **Totals match, N to check** का मतलब है कि रकम मिलती है, पर N parcel देखने होंगे। November 2026 से Delhivery इस्तेमाल में नहीं है।
+- **Bank & Reconcile** — पैसा bank में पहुँचा या नहीं, इसकी जाँच। Remittance, settlement या bank statement file upload करें; हर credit UTR से अपने ऑर्डर से match होता है।
+- **Tally & Ledger** — Tally export, महीने-दर-महीने का statement (opening + collected − खर्च = closing; ads जैसे खर्च हर महीने जोड़ें), profit & loss, trial balance।
+
+**Exchange replacement जो गलती से COD बन गया:** उस ऑर्डर के **Payments** tab में **This is an exchange replacement** दबाकर original order number डालें।
+**हाथ से payment दर्ज करना:** **Mark payment received** में UTR, amount और (चाहें तो) screenshot डालें।
 
 ### 3.11 Tools — `11-tools.png`
 
@@ -237,8 +258,9 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 
 1. Orders पेज → **Sync NDRs** (या NDR triage कार्ड / `02-orders-tab-ndr.png` व्यू)।
 2. ऑर्डर खोलें → **Shipment** tab → NDR actions (या row का NDR modal)।
-3. जो कस्टमर ने कहा वह resolution चुनें (WhatsApp `youthnic_ndr_reschedule` अपने-आप जाता है): **reschedule**, **address/phone बदलें**, **re-attempt**, या return स्वीकार करें।
-4. *Delivered* या RTO तक फॉलो करें। RTO पर अपने-आप refund **न करें** — prepaid का पार्सल वापस आए तभी आगे बढ़ें; COD बस बंद हो जाता है (पैसा लिया ही नहीं गया)।
+3. **Delivery leakage** पर कारण और side देखें; *Courier* वाले मामले Velocity/Delhivery के सामने उठाएँ।
+4. जो कस्टमर ने कहा वह resolution चुनें (WhatsApp `youthnic_ndr_reschedule` अपने-आप जाता है): **reschedule**, **address/phone बदलें**, **re-attempt**, या return स्वीकार करें।
+5. *Delivered* या RTO तक फॉलो करें। RTO पर अपने-आप refund **न करें** — prepaid का पार्सल वापस आए तभी आगे बढ़ें; COD बस बंद हो जाता है (पैसा लिया ही नहीं गया)।
 
 ### SOP 3 — Returns
 

@@ -41,6 +41,7 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/orders', label: 'Orders', icon: 'box', hasPendingBadge: true },
       { to: '/returns', label: 'Returns & exchanges', icon: 'return' },
       { to: '/tracking', label: 'Tracking', icon: 'route' },
+      { to: '/leakage', label: 'Delivery leakage', icon: 'alert' },
     ],
   },
   {

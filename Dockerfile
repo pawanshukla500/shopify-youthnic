@@ -23,17 +23,13 @@ RUN npx prisma generate
 # Build Frontend
 COPY frontend/package*.json ./frontend/
 RUN cd frontend && npm ci
-# Frontend imports these shared order helpers and their type-only dependencies.
-# The rest of the backend is copied after the frontend build.
-COPY src/modules/orders/order-tabs.ts ./src/modules/orders/order-tabs.ts
-COPY src/modules/orders/order-financials.ts ./src/modules/orders/order-financials.ts
-COPY src/types ./src/types
+# The frontend imports shared helpers and types from src, so all of it must be there first.
+COPY src ./src
 COPY frontend ./frontend
 RUN cd frontend && npm run build
 
 # Build Backend
 COPY tsconfig.json ./
-COPY src ./src
 RUN npm run build
 
 # STAGE 2: Production Runtime

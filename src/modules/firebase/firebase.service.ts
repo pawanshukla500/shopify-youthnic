@@ -54,6 +54,13 @@ export interface CustomerHistoryEvent {
   metadata?: any;
 }
 
+/**
+ * The only private objects the app writes or signs: per-order evidence (refund proof, payment
+ * proof, return-issue photo) and provider bill files. Anything else is refused.
+ */
+export const PRIVATE_OBJECT_PATH =
+  /^(orders\/\d+\/(refund-proof|payment-proof|return-issue-\d+)-[a-f0-9-]+\.(png|jpg|webp|pdf)|bills\/(easebuzz|phonepe|velocity|delhivery)\/\d{4}-\d{2}\/[a-f0-9]{16,64}\.(pdf|xlsx))$/i;
+
 export class FirebaseService {
   private baseUrl: string;
 
@@ -377,8 +384,8 @@ export class FirebaseService {
     buffer: Buffer,
     contentType: string
   ): Promise<{ path: string; bucket: string }> {
-    if (!/^orders\/\d+\/refund-proof-[a-f0-9-]+\.(png|jpg|webp)$/i.test(destinationPath)) {
-      throw new Error('Invalid private refund-evidence storage path.');
+    if (!PRIVATE_OBJECT_PATH.test(destinationPath)) {
+      throw new Error('Invalid private storage path.');
     }
     const bucket = this.getStorageBucket();
     await bucket.file(destinationPath).save(buffer, {
@@ -392,8 +399,8 @@ export class FirebaseService {
 
   /** Create a short-lived read URL for an authenticated account-trail request. */
   public async createPrivateDownloadUrl(destinationPath: string): Promise<string> {
-    if (!/^orders\/\d+\/refund-proof-[a-f0-9-]+\.(png|jpg|webp)$/i.test(destinationPath)) {
-      throw new Error('Invalid private refund-evidence storage path.');
+    if (!PRIVATE_OBJECT_PATH.test(destinationPath)) {
+      throw new Error('Invalid private storage path.');
     }
     const file = this.getStorageBucket().file(destinationPath);
     const [url] = await file.getSignedUrl({ action: 'read', expires: Date.now() + 5 * 60 * 1000 });

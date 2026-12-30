@@ -43,7 +43,7 @@ export interface CaseFacts {
 
 const STALE_SCAN_DAYS = 3;
 
-const REASONS: Array<[FailureReason, RegExp]> = [
+export const REASONS: Array<[FailureReason, RegExp]> = [
   ['REFUSED', /refus|reject|denied|not\s+interested|cancel(?:l?ed)?\s+by\s+(?:consignee|customer|receiver)/i],
   ['ADDRESS', /(?:bad|wrong|incorrect|incomplete|invalid|insufficient)\s+(?:\w+\s+)?address|address\s+(?:issue|problem|incomplete|incorrect|not\s+found|unlocatable)|wrong\s+pin/i],
   ['PAYMENT', /(?:cod|cash)\s+(?:amount\s+)?not\s+(?:ready|available)|payment\s+not\s+ready/i],
@@ -70,7 +70,7 @@ function reasonsIn(text: string): FailureReason[] {
 }
 
 /** Courier scans from both stores, newest first. */
-function scans(shipment: any): Array<{ text: string; location: string | null; at: string | null }> {
+export function scans(shipment: any): Array<{ text: string; location: string | null; at: string | null }> {
   const rows = [
     ...(Array.isArray(shipment?.trackingLogs) ? shipment.trackingLogs : []),
     ...(Array.isArray(shipment?.trackingHistory) ? shipment.trackingHistory : []),

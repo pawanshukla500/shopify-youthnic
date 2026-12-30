@@ -155,7 +155,7 @@ export function OrderPaymentEvidence({ order }: { order: Order }) {
                 <dd><CopyableBadge text={order.paymentReference} monospace /></dd>
               </div>
             )}
-            {(order.refundSummary?.isRefunded || refundRrn || refundArn || refundSource) && (
+            {!isExchangeOrder && (order.refundSummary?.isRefunded || refundRrn || refundArn || refundSource) && (
               <>
                 <div>
                   <dt>Refund RRN (Bank / UPI)</dt>

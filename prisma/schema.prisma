@@ -87,6 +87,7 @@ model Order {
   rtoRiskReason     String? // Reason from GoKwik / WhatsApp verification
 
   // Dispatch SLA tracking
+  confirmedAt            DateTime? // first became approved for dispatch; the COD 48h clock starts here
   expectedDispatchAt DateTime? // Expected dispatch deadline (default: shopifyCreatedAt + 24 hours)
   dispatchDelayed    Boolean   @default(false) // True if overdue past expectedDispatchAt
 
@@ -269,6 +270,10 @@ model Shipment {
   trackingUpdatedAt    DateTime?
   expectedDeliveryDate DateTime? // Delhivery ExpectedDeliveryDate / PromisedDeliveryDate
   trackingHistory      Json? // Full tracking timeline
+
+  // Failed delivery (NDR / RTO): the courier's stated reason and the team's fault-side override.
+  failureReason String?
+  faultSide     String? // COURIER | OURS | CUSTOMER | UNKNOWN; null = read from the reason
 
   // Label
   labelUrl String? // External Delhivery PDF label URL (kept for fallback)
@@ -1084,6 +1089,8 @@ model ProviderInvoice {
   sgst          Decimal  @default(0) @db.Decimal(15, 2)
   totalAmount   Decimal  @db.Decimal(15, 2)
   note          String?
+  lines         Json? // itemised per-parcel charges, when the provider sends them
+  documents     Json? // invoice files in private Firebase Storage: [{ path, fileName, contentType }]
   createdBy     String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

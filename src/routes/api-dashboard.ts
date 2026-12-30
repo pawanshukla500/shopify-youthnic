@@ -2,9 +2,11 @@ import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import {
   classifyOrderTab,
+  DISPATCH_SLA_CLOSED_STATUSES,
   isActiveNdrOrder,
   isPrepaidOrder,
   resolveCourierStage,
+  summarizeDispatchSla,
 } from '../modules/orders/order-tabs';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { isDuplicateDraft, isExchangeReplacement, isRealSaleOrder } from '../modules/accounts/accounts-helpers';
@@ -50,19 +52,11 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const orderWhere: any = range.gte || range.lt ? { shopifyCreatedAt: range } : {};
 
     const hasRangeFilter = Boolean(range.gte || range.lt);
-    const [allOrders, shipments, returns, latestSettlement] = await Promise.all([
+    const [allOrders, latestSettlement] = await Promise.all([
       prisma.order.findMany({
         where: orderWhere,
-        include: { items: true, shipment: true, returns: true },
+        include: { items: true, shipment: true, returns: { include: { items: true } } },
         orderBy: { shopifyCreatedAt: 'desc' },
-      }),
-      prisma.shipment.findMany({
-        where: hasRangeFilter ? { order: orderWhere } : undefined,
-        include: { order: true },
-      }),
-      prisma.return.findMany({
-        where: hasRangeFilter ? { order: orderWhere } : undefined,
-        include: { items: true },
       }),
       prisma.gatewaySettlementBatch.findFirst({
         orderBy: { settlementDate: 'desc' },
@@ -110,9 +104,9 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const prepaidRatio = saleOrdersCount > 0 ? (prepaidCount / saleOrdersCount) * 100 : 0;
     const codRatio = saleOrdersCount > 0 ? (codCount / saleOrdersCount) * 100 : 0;
 
-    const orderIdSet = period === 'all' ? null : new Set(allOrders.map((o) => o.id));
-    const periodShipments = orderIdSet ? shipments.filter((s) => orderIdSet.has(s.orderId)) : shipments;
-    const periodReturns = orderIdSet ? returns.filter((r) => orderIdSet.has(r.orderId)) : returns;
+    // Parcels and returns already came with the orders; reading them again doubled the database work.
+    const periodShipments = allOrders.flatMap((o) => (o.shipment ? [o.shipment] : []));
+    const periodReturns = allOrders.flatMap((o) => o.returns || []);
 
     // Mutually exclusive lifecycle partition of saleOrders (count, qty, amount all reconcile to total!)
     const lifecycle = {
@@ -177,18 +171,19 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const deliveredCount = lifecycle.delivered.count;
     const transitOrders = allOrders.filter((o) => tabOf(o) === 'transit');
     const activeShipments = transitOrders.length;
-    const readyToDispatch = allOrders.filter((o) => tabOf(o) === 'dispatch').length;
-    const prepaidPendingDispatch = allOrders.filter((o) => tabOf(o) === 'dispatch' && isPrepaidOrder(o));
-    const readyToShip = allOrders.filter((o) => tabOf(o) === 'ready').length;
-    const delayedDispatchOrders = allOrders.filter((o) => {
-      if (tabOf(o) !== 'dispatch') return false;
-      if (o.dispatchDelayed) return true;
-      if (o.expectedDispatchAt) return new Date(o.expectedDispatchAt) < now;
-      const orderAgeHours = (now.getTime() - new Date(o.shopifyCreatedAt).getTime()) / (1000 * 60 * 60);
-      return orderAgeHours > 24;
-    });
-    const delayedDispatchCount = delayedDispatchOrders.length;
-    const ndrExceptions = allOrders.filter((o) => isActiveNdrOrder(o)).length;
+    // The queue cards describe what is waiting right now, so they ignore the period picker.
+    const openOrders = hasRangeFilter
+      ? await prisma.order.findMany({
+          where: { status: { notIn: [...DISPATCH_SLA_CLOSED_STATUSES] as any } },
+          include: { shipment: true, returns: true },
+        })
+      : allOrders;
+    const readyToDispatch = openOrders.filter((o) => classifyOrderTab(o) === 'dispatch').length;
+    const prepaidPendingDispatch = openOrders.filter((o) => classifyOrderTab(o) === 'dispatch' && isPrepaidOrder(o));
+    const readyToShip = openOrders.filter((o) => classifyOrderTab(o) === 'ready').length;
+    const slaSummary = summarizeDispatchSla(openOrders, now);
+    const delayedDispatchCount = slaSummary.prepaid.late + slaSummary.cod.late;
+    const ndrExceptions = openOrders.filter((o) => isActiveNdrOrder(o)).length;
     // Exclude exchanges and cancelled returns from customer return totals; report exchanges separately.
     const customerReturns = periodReturns.filter(
       (r) => !r.isExchange && r.returnStatus !== 'CANCELLED' && saleOrderIdSet.has(r.orderId)
@@ -484,6 +479,7 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
         readyToDispatch,
         prepaidPendingDispatchCount: prepaidPendingDispatch.length,
         delayedDispatchCount,
+        dispatchSla: slaSummary,
         activeShipments,
         deliveredCount,
         ndrExceptions,

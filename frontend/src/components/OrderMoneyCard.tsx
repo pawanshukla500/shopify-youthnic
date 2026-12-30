@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { accountsStatus, RETURN_WINDOW_DAYS } from '../../../src/modules/orders/order-tabs'
-import { apiError, markPaymentReceived } from '../shared/api'
+import { accountsStatus, isExchangeForward, RETURN_WINDOW_DAYS } from '../../../src/modules/orders/order-tabs'
+import { apiError, fileToBase64, getExchangeCandidates, linkExchange, markPaymentReceived, type ExchangeCandidate } from '../shared/api'
 import { formatDate, formatMoney, isVelocityCourier, shortDate } from '../shared/lib'
 import type { Order } from '../shared/types'
 import { Button, FormField, Icon, Panel, PanelHeading, useToast } from './UI'
@@ -48,6 +48,11 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
   const [amount, setAmount] = useState('')
   const [receivedAt, setReceivedAt] = useState('')
   const [saving, setSaving] = useState(false)
+  const [proof, setProof] = useState<File | null>(null)
+  // null = the exchange form is closed
+  const [candidates, setCandidates] = useState<ExchangeCandidate[] | null>(null)
+  const [parentName, setParentName] = useState('')
+  const [linking, setLinking] = useState(false)
 
   const shipment = order.shipment
   const returnCharge = (order.returns || []).reduce((sum, r) => sum + (r.shippingCharge || 0), 0)
@@ -71,20 +76,56 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
       toast.toast('error', 'Enter the amount as a number, e.g. 1299.50.')
       return
     }
+    if (proof && proof.size > 5 * 1024 * 1024) {
+      toast.toast('error', 'The screenshot must be smaller than 5 MB.')
+      return
+    }
     setSaving(true)
     try {
       const result = await markPaymentReceived(order.id, {
         utr: utr.trim(),
         amount: parsedAmount,
         receivedAt: receivedAt || undefined,
+        evidence: proof ? { fileName: proof.name, contentType: proof.type, contentBase64: await fileToBase64(proof) } : undefined,
       })
       toast.toast('success', result.closedNow ? 'Payment recorded. The order is now in Payment Received.' : 'Payment recorded.')
       setEditing(false)
+      setProof(null)
       onChanged()
     } catch (error) {
       toast.toast('error', apiError(error))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const openExchangeForm = async () => {
+    setCandidates([])
+    try {
+      const found = await getExchangeCandidates(order.id)
+      setCandidates(found)
+      setParentName((typed) => typed || found[0]?.orderName || '')
+    } catch (error) {
+      toast.toast('error', apiError(error))
+    }
+  }
+
+  const saveExchange = async () => {
+    if (!parentName.trim()) {
+      toast.toast('error', 'Enter the original order number.')
+      return
+    }
+    setLinking(true)
+    try {
+      const result = await linkExchange(order.id, parentName.trim())
+      toast.toast('success', `${result.orderName} is now the exchange replacement for ${result.parentOrderName}.`)
+      if (result.warning) toast.toast('error', result.warning)
+      setCandidates(null)
+      onChanged()
+    } catch (error) {
+      toast.toast('error', apiError(error))
+    } finally {
+      setLinking(false)
     }
   }
 
@@ -95,11 +136,7 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
         ? { text: 'Open', className: 'money-badge money-badge-open' }
         : { text: 'Not a sale', className: 'money-badge' }
 
-  const isExchangeOrder =
-    order.paymentMethod === 'EXCHANGE' ||
-    /^EX-FWD-/.test(order.shopifyOrderId || '') ||
-    /-EX-FWD$/i.test((order.shopifyOrderName || '').replace(/^#+/, '').trim()) ||
-    (order.tags || '').toUpperCase().includes('EXCHANGE_FORWARD')
+  const isExchangeOrder = isExchangeForward(order)
   const bankCreditVal = order.paymentReceivedAt
     ? formatMoney(order.paymentReceivedAmount, order.currency)
     : shipment?.codRemittedAmount
@@ -507,9 +544,36 @@ export function OrderMoneyCard({ order, onChanged }: { order: Order; onChanged: 
               <FormField label="Received on">
                 <input type="date" value={receivedAt} onChange={(e) => setReceivedAt(e.target.value)} />
               </FormField>
+              <FormField label="Payment screenshot (optional)">
+                <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" onChange={(e) => setProof(e.target.files?.[0] ?? null)} />
+              </FormField>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
                 <Button className="button-primary button-small" loading={saving} onClick={save}>Save</Button>
                 <Button className="button-secondary button-small" onClick={() => setEditing(false)}>Cancel</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isExchangeOrder && order.paymentMethod === 'COD' && !order.paymentReceivedAt && !shipment?.codRemitted && !['CANCELLED', 'REFUNDED'].includes(order.status) && (
+        <div style={{ marginTop: '10px' }}>
+          {candidates === null ? (
+            <Button className="button-secondary button-small" onClick={openExchangeForm}>This is an exchange replacement</Button>
+          ) : (
+            <div className="money-form">
+              <FormField label="Original order number">
+                <input value={parentName} onChange={(e) => setParentName(e.target.value)} placeholder="#1001" list="exchange-candidates" />
+                <datalist id="exchange-candidates">
+                  {candidates.map((c) => (
+                    <option key={c.id} value={c.orderName}>{`${shortDate(c.createdAt)} · ${c.status.replace(/_/g, ' ').toLowerCase()}`}</option>
+                  ))}
+                </datalist>
+                <small className="field-hint">Marks this parcel as a free replacement: no COD to collect and not counted as a sale. It also tags the order in Shopify.</small>
+              </FormField>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
+                <Button className="button-primary button-small" loading={linking} onClick={saveExchange}>Link as exchange</Button>
+                <Button className="button-secondary button-small" onClick={() => setCandidates(null)}>Cancel</Button>
               </div>
             </div>
           )}

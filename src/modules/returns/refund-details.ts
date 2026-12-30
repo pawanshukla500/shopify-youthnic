@@ -158,6 +158,8 @@ export function formatRefundSource(input: {
   if (input.manualMode && input.manualMode !== 'ORIGINAL_PAYMENT_METHOD') {
     return formatManualRefundSource(input.manualMode, input.accountUsed);
   }
+  // An exchange replacement took no money, so it has nowhere to refund to.
+  if (input.paymentGateway === 'exchange_replacement') return null;
   const instrument = cleanStr(input.paymentInstrument);
   const provider =
     normalizeProviderName(input.paymentProvider) ||

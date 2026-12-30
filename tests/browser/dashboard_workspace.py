@@ -51,7 +51,8 @@ STATS_ALL = {
         "prepaidCount": 345, "prepaidRevenue": 360000, "prepaidRatio": 42.8,
         "codCount": 460, "codRevenue": 455636.86, "codRatio": 57.2,
         "readyToDispatch": 3, "prepaidPendingDispatchCount": 2,
-        "delayedDispatchCount": 1, "activeShipments": 38, "deliveredCount": 466,
+        "delayedDispatchCount": 1, "activeShipments": 38,
+        "dispatchSla": {"prepaid": {"hours": 24, "late": 1, "waiting": 2}, "cod": {"hours": 48, "late": 0, "waiting": 1}}, "deliveredCount": 466,
         "ndrExceptions": 19, "totalReturnsCount": 41, "returnRate": 5.09,
         "totalEstimatedLogisticsCost": 96149.62,
     },
@@ -215,9 +216,12 @@ def run():
                 page.route("**/api/**", handle_api)
                 page.goto(BASE + "/", wait_until="networkidle")
 
-                # 1. Verify header, actual prepaid unshipped count (2, NOT 345), and Period filter
+                # 1. Verify header, late-to-dispatch count with its 24h/48h split, and Period filter
                 expect(page.get_by_role("heading", name="Good evening, Pawan.") if "evening" in page.content() else page.locator(".dash-title")).to_be_visible()
-                expect(page.locator(".dash-triage-card").nth(1)).to_contain_text("2Prepaid unshipped")
+                late_card = page.locator(".dash-triage-card").nth(1)
+                expect(late_card).to_contain_text("1Late to dispatch")
+                expect(late_card).to_contain_text("Prepaid 24h: 1 · COD 48h: 0")
+                expect(page.get_by_role("button", name="1 late to dispatch", exact=True)).to_be_visible()
                 expect(page.locator("body")).not_to_contain_text("345 Prepaid")
                 page.screenshot(path=str(artifacts / "01-dashboard-light.png"), full_page=True)
 

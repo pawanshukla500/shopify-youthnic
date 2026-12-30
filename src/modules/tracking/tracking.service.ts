@@ -7,6 +7,7 @@ import resendService from '../email/resend.service';
 import logger from '../../utils/logger';
 import { config } from '../../config';
 import { isDelhiveryCourier, isVelocityCourier } from '../../utils/courier';
+import { betterReason, velocityFailureReason } from './delivery-failure';
 import { ShipmentStatus } from '@prisma/client';
 import {
   MOVING_SHIPMENT_STATUSES,
@@ -863,9 +864,13 @@ case 'IN_TRANSIT':
       vTracking.origin ||
       shipment.trackingLocation ||
       null;
+    const failureReason = ['FAILED', 'RTO', 'RTO_DELIVERED'].includes(mapped.shipmentStatus)
+      ? betterReason(shipment.failureReason, velocityFailureReason(vTracking.raw))
+      : null;
     const updatedShipment = await prisma.shipment.update({
       where: { id: shipment.id },
       data: {
+        ...(failureReason ? { failureReason } : {}),
         courier: 'Velocity',
         trackingStatus: trackingText,
         trackingLocation: latestLoc,

@@ -36,7 +36,7 @@ import {
 } from './accounts-helpers';
 export { monthOf, paymentStatus };
 import { registerChannel, REGISTER_CHANNELS, type RegisterChannel } from './gst-register.service';
-import { reconcileProvider, PROVIDER_CODES, type Consumption, type ProviderCode, type ProviderReconRow } from './provider-invoice.service';
+import { reconcileProvider, PROVIDER_CODES, type BillLine, type BillOrderCheck, type Consumption, type ProviderCode, type ProviderReconRow } from './provider-invoice.service';
 
 export const PACK_SENT_PREFIX = 'accounts_pack_sent:';
 export const PACK_HELD_PREFIX = 'accounts_pack_held:';
@@ -59,7 +59,7 @@ const split18 = (total: number) => {
 const freightProvider = (courier?: string | null, labelUrl?: string | null, awb?: string | null): ProviderCode =>
   isVelocityCourier(courier || '', labelUrl || '', awb || '') ? 'VELOCITY' : 'DELHIVERY';
 const returnProvider = (carrier?: string | null): ProviderCode => (/velocity/i.test(carrier || '') ? 'VELOCITY' : 'DELHIVERY');
-const isCodOrder = (o: any) => o.paymentMethod === 'COD' || (o.paymentGateway || '').toLowerCase().includes('cash');
+export const isCodOrder = (o: any) => o.paymentMethod === 'COD' || (o.paymentGateway || '').toLowerCase().includes('cash');
 
 // ─── Data ──────────────────────────────────────────────────
 
@@ -161,7 +161,7 @@ export interface ReturnRow {
   lines: GstLine[] | null; gstError?: string; refundStatus: string; refundDate: Date | null; awb: string; charges: number | null;
 }
 export interface ChargeLine {
-  category: 'Gateway' | 'Forward' | 'RTO' | 'Reverse' | 'Exchange'; provider: ProviderCode; orderNo: string; reference: string;
+  category: 'Gateway' | 'Forward' | 'RTO' | 'Reverse' | 'Exchange' | 'Other'; provider: ProviderCode; orderNo: string; reference: string;
   date: Date | null; taxable: number; gst: number; total: number; actual: boolean; basis: string;
 }
 export interface LedgerRow {
@@ -223,6 +223,72 @@ export function returnValue(ret: any, order: any): { value: number; basis: strin
   if (ret.refundStatus === 'PROCESSED' && n(ret.refundAmount) > 0) return { value: money(n(ret.refundAmount))!, basis: 'Refund processed', items, discounts, qty };
   if (returned.length && subtotal > 0) return { value: money(n(order.totalAmount) * share)!, basis: 'Returned items share of order value', items, discounts, qty };
   return { value: money(n(order.totalAmount))!, basis: 'Order value (no item detail)', qty };
+}
+
+/** Delhivery was stopped on 1 Nov 2026; later months only carry leftover charges on older parcels. */
+const DELHIVERY_LAST_MONTH = '2026-10';
+
+const bareOrderRef = (ref: string) => ref.replace(/^#+/, '').replace(/-R\d+$/i, '').trim().toUpperCase();
+
+/**
+ * Where a courier's itemised bill is on file it is the record of what was actually deducted, so it
+ * replaces our per-parcel entries for that month and each billed parcel is checked against our order.
+ */
+export function applyBillLines(charges: ChargeLine[], data: Pick<PackData, 'orders' | 'invoices'>, month: string) {
+  const byAwb = new Map<string, { orderNo: string; recorded: number | null }>();
+  const byName = new Map<string, string>();
+  for (const o of data.orders) {
+    byName.set(bareOrderRef(String(o.shopifyOrderName || '')), o.shopifyOrderName);
+    const s = o.shipment;
+    if (s?.waybillNumber) {
+      const recorded = s.forwardCharge == null && s.rtoCharge == null ? null : n(s.forwardCharge) + n(s.rtoCharge);
+      byAwb.set(s.waybillNumber, { orderNo: o.shopifyOrderName, recorded });
+    }
+    for (const r of o.returns || []) {
+      if (r.returnWaybillNumber) byAwb.set(r.returnWaybillNumber, { orderNo: o.shopifyOrderName, recorded: r.shippingCharge ?? null });
+    }
+  }
+
+  let out = charges;
+  const checks = new Map<ProviderCode, BillOrderCheck>();
+  for (const provider of PROVIDER_CODES) {
+    const itemised = data.invoices.filter((i: any) => i.provider === provider && i.period === month && Array.isArray(i.lines) && i.lines.length);
+    if (!itemised.length) continue;
+    // Keep the day each parcel was shipped or returned, where we have it; the bill date otherwise.
+    const dates = new Map(out.filter((c) => c.provider === provider).map((c) => [String(c.reference).split(' ').pop()!, c.date]));
+    out = out.filter((c) => c.provider !== provider);
+    const check: BillOrderCheck = { matched: 0, notFound: [], differs: [] };
+    const parcels = new Map<string, { ref: string; billed: number; previous: number }>();
+    for (const invoice of itemised as any[]) {
+      for (const line of invoice.lines as BillLine[]) {
+        const orderNo = byAwb.get(line.awb)?.orderNo || byName.get(bareOrderRef(line.ref || ''));
+        out.push({
+          category: line.kind, provider, orderNo: orderNo || line.ref || '—', reference: line.awb || invoice.invoiceNumber,
+          date: dates.get(line.awb) || invoice.invoiceDate, taxable: money(line.total - line.gst)!, gst: money(line.gst)!, total: money(line.total)!,
+          actual: true, basis: `Bill ${invoice.invoiceNumber}`,
+        });
+        if (!line.awb) continue;
+        const parcel = parcels.get(line.awb) || { ref: line.ref, billed: 0, previous: 0 };
+        parcel.billed += line.total;
+        parcel.previous += line.previous || 0;
+        parcels.set(line.awb, parcel);
+      }
+    }
+    for (const [awb, parcel] of parcels) {
+      const ours = byAwb.get(awb);
+      if (!ours && !byName.has(bareOrderRef(parcel.ref || ''))) {
+        check.notFound.push({ reference: awb, ref: parcel.ref, total: money(parcel.billed)! });
+        continue;
+      }
+      check.matched++;
+      const billed = money(parcel.billed + parcel.previous)!;
+      if (ours && ours.recorded !== null && Math.abs(billed - ours.recorded) > 1) {
+        check.differs.push({ reference: awb, orderNo: ours.orderNo, billed, recorded: money(ours.recorded)! });
+      }
+    }
+    checks.set(provider, check);
+  }
+  return { charges: out, checks };
 }
 
 export function computeMonth(data: PackData, month: string, now: Date): MonthFigures {
@@ -399,24 +465,33 @@ export function computeMonth(data: PackData, month: string, now: Date): MonthFig
   // shortcut: settlement rows not linked to an order are not added; in Oct 2026 they were copies of transactions already
   // on orders (order fees alone = Easebuzz invoice ₹5,222.81 to the paisa). Revisit if a bill shows a shortfall.
 
+  const billed = applyBillLines(charges, data, month);
+
   // Provider bills against this month's actual lines
   const bills = PROVIDER_CODES.map((provider) => {
-    const lines = charges.filter((c) => c.provider === provider && c.actual);
+    const lines = billed.charges.filter((c) => c.provider === provider && c.actual);
     const taxable = sum(lines.map((l) => l.taxable));
     const gst = sum(lines.map((l) => l.gst));
     const consumption: Consumption = {
       taxable, gst, total: money(taxable + gst)!, lines: lines.length,
-      estimated: charges.filter((c) => c.provider === provider && !c.actual).length,
-      basis: 'Actual lines in the Other Charges report',
+      estimated: billed.charges.filter((c) => c.provider === provider && !c.actual).length,
+      basis: billed.checks.has(provider) ? "Parcel lines on the provider's own bill" : 'Actual lines in the Other Charges report',
     };
     const invoices = data.invoices.filter((i) => i.provider === provider && i.period === month).map((i) => ({
       id: i.id, invoiceNumber: i.invoiceNumber, invoiceDate: i.invoiceDate, taxableAmount: n(i.taxableAmount),
       igst: n(i.igst), cgst: n(i.cgst), sgst: n(i.sgst), totalAmount: n(i.totalAmount), note: i.note,
+      files: ((i as any).documents as Array<{ fileName: string }> | null)?.map((d) => d.fileName) || [],
     }));
-    return reconcileProvider(provider, month, invoices, consumption);
+    const row = reconcileProvider(provider, month, invoices, consumption);
+    const orderCheck = billed.checks.get(provider);
+    if (provider === 'DELHIVERY' && month > DELHIVERY_LAST_MONTH && !invoices.length) {
+      row.status = 'NOT_USED';
+      row.consumption.basis = 'Not used since 1 Nov 2026: any lines are leftover charges on older parcels';
+    }
+    return orderCheck ? { ...row, orderCheck } : row;
   });
 
-  return { month, sales, returns, charges, bills, inTransit };
+  return { month, sales, returns, charges: billed.charges, bills, inTransit };
 }
 
 // ─── Ledger (roll-forward) ─────────────────────────────────
@@ -486,7 +561,13 @@ export function buildLedger(data: PackData, month: string, now: Date): LedgerRow
  */
 export async function getProviderReconciliation(period: string): Promise<ProviderReconRow[]> {
   monthRange(period);
-  return computeMonth(await loadPackData(period), period, new Date()).bills;
+  const figures = computeMonth(await loadPackData(period), period, new Date());
+  return figures.bills.map((bill) => ({
+    ...bill,
+    orders: figures.charges
+      .filter((c) => c.provider === bill.provider)
+      .map((c) => ({ orderNo: c.orderNo, reference: c.reference, category: c.category, total: c.total, actual: c.actual })),
+  }));
 }
 
 export interface MonthlyPack {
@@ -563,6 +644,10 @@ export function buildMonthlyPack(data: PackData, month: string, now: Date = new 
   if (current.inTransit.length) warnings.push(`${current.inTransit.length} order(s) placed in ${label} not delivered yet (counted when delivered)`);
   const pending = current.bills.filter((b) => b.status === 'INVOICE_PENDING' && b.consumption.total > 0);
   if (pending.length) warnings.push(`Provider bill not entered: ${pending.map((b) => b.label).join(', ')}`);
+  for (const b of current.bills) {
+    const issues = (b.orderCheck?.notFound.length || 0) + (b.orderCheck?.differs.length || 0);
+    if (issues) warnings.push(`${b.label} bill: ${issues} billed parcel(s) are not in our orders or differ from our record (see Order-wise on Provider Bills)`);
+  }
   const gstDiff = current.sales.filter((s) => s.lines && s.shopifyRate !== null && !s.lines.some((l) => l.rate === s.shopifyRate));
   if (gstDiff.length) warnings.push(`${gstDiff.length} order(s) where Shopify/GoKwik tax lines differ from the government slab (fix GoKwik tax settings)`);
   const noUtr = current.sales.filter((s) => s.order.paymentReceivedAt && !s.order.paymentReceivedUtr);

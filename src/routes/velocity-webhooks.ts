@@ -4,6 +4,7 @@ import prisma from '../database/prisma';
 import config from '../config';
 import velocityService from '../modules/velocity/velocity.service';
 import trackingService from '../modules/tracking/tracking.service';
+import { betterReason, velocityFailureReason } from '../modules/tracking/delivery-failure';
 import logger from '../utils/logger';
 import { recordAccountTrailEvent } from '../modules/accounts/account-trail.service';
 import { orderStatusForReturn, shouldAdvanceReturnStatus, CarrierReturnStatus } from '../modules/returns/return-tracking';
@@ -301,9 +302,14 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
     }
 
     // 4. Update shipment details (location, EDD, tracking history)
+    const statedReason = velocityFailureReason(data);
+    const failureReason = ['FAILED', 'RTO', 'RTO_DELIVERED'].includes(newShipmentStatus)
+      ? betterReason(shipment.failureReason, statedReason)
+      : null;
     await prisma.shipment.update({
       where: { id: shipment.id },
       data: {
+        ...(failureReason ? { failureReason } : {}),
         courier: 'Velocity',
         trackingStatus: mapped.description,
         trackingUpdatedAt: new Date(),
@@ -345,7 +351,7 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
         shipmentId: shipment.id,
         status: mapped.description,
         location: data.location || data.city || data.destination || data.origin || 'Velocity Hub',
-        remark: data.sub_status || data.status,
+        remark: statedReason || data.sub_status || data.status,
         scannedAt: data.delivered_at
           ? new Date(data.delivered_at)
           : req.body.event_timestamp

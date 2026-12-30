@@ -20,7 +20,7 @@ import {
   syncNdrStatuses,
 } from '../shared/api'
 import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../shared/lib'
-import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isExchangeForward, exchangeParentName, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../shared/api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
@@ -32,7 +32,7 @@ import type { NdrActionType, Order, OrderStatus } from '../shared/types'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import './Orders.css'
 
-export type PaymentChannelFilter = 'ALL' | 'DELHIVERY_PENDING_AWB' | 'NEEDS_DISPATCH' | 'DELAYED_DISPATCH' | 'NDR' | 'PREPAID_PENDING' | 'COD' | 'GOKWIK' | 'PHONEPE'
+export type PaymentChannelFilter = 'ALL' | 'DELHIVERY_PENDING_AWB' | 'NEEDS_DISPATCH' | 'DELAYED_DISPATCH' | 'NDR' | 'EXCHANGE' | 'PREPAID_PENDING' | 'COD' | 'GOKWIK' | 'PHONEPE'
 
 export function renderRtoRiskBadge(order: Order) {
   if (order.paymentMethod !== 'COD') {
@@ -143,6 +143,8 @@ export function Orders() {
       ? 'DELAYED_DISPATCH'
       : searchParams.get('filter') === 'NDR'
       ? 'NDR'
+      : searchParams.get('filter') === 'EXCHANGE'
+      ? 'EXCHANGE'
       : resolveGatewayFilter(searchParams.get('gateway')) ?? 'ALL'
   const initialTab: OrderTabKey = (searchParams.get('tab') as OrderTabKey) ||
     tabForStatus(searchParams.get('status') as OrderStatus | null)
@@ -223,6 +225,8 @@ export function Orders() {
       setChannelFilter('DELAYED_DISPATCH')
     } else if (f === 'NDR') {
       setChannelFilter('NDR')
+    } else if (f === 'EXCHANGE') {
+      setChannelFilter('EXCHANGE')
     } else if (gw) {
       setChannelFilter(gw)
     }
@@ -531,19 +535,16 @@ export function Orders() {
     } else if (channelFilter === 'PREPAID_PENDING' || channelFilter === 'NEEDS_DISPATCH') {
       list = list.filter((o) => isDispatchNeeded(o))
     } else if (channelFilter === 'DELAYED_DISPATCH') {
-      list = list.filter(
-        (o) =>
-          o.isDispatchOverdue ||
-          o.dispatchDelayed ||
-          (['NEW', 'DISPATCH_PENDING'].includes(o.status) && (o.dispatchOverdueHours ?? 0) > 0)
-      )
+      list = list.filter((o) => o.isDispatchOverdue)
     } else if (channelFilter === 'NDR') {
       list = list.filter((o) => isActiveNdrOrder(o))
+    } else if (channelFilter === 'EXCHANGE') {
+      list = list.filter((o) => isExchangeForward(o))
     } else if (channelFilter === 'COD') {
-      list = list.filter((o) => !isPrepaidOrder(o))
+      list = list.filter((o) => !isPrepaidOrder(o) && !isExchangeForward(o))
     } else if (channelFilter === 'GOKWIK') {
       list = list.filter((o) => {
-        if (!isPrepaidOrder(o)) return false
+        if (!isPrepaidOrder(o) || isExchangeForward(o)) return false
         const gw = (o.paymentGateway || '').toLowerCase()
         const sc = (o.salesChannel || '').toLowerCase()
         const tags = (o.tags || '').toLowerCase()
@@ -554,7 +555,7 @@ export function Orders() {
       })
     } else if (channelFilter === 'PHONEPE') {
       list = list.filter((o) => {
-        if (!isPrepaidOrder(o)) return false
+        if (!isPrepaidOrder(o) || isExchangeForward(o)) return false
         const gw = (o.paymentGateway || '').toLowerCase()
         const tags = (o.tags || '').toLowerCase()
         const agg = (o.paymentAggregator || '').toLowerCase()
@@ -655,6 +656,7 @@ export function Orders() {
     let ndrVelocityCount = 0
     let ndrDelhiveryCount = 0
     let pendingAwbCount = 0
+    let exchangeCount = 0
 
     for (const o of all) {
       if (
@@ -667,11 +669,7 @@ export function Orders() {
       if (isDispatchNeeded(o)) {
         needsDispatchCount++
       }
-      if (
-        o.isDispatchOverdue ||
-        o.dispatchDelayed ||
-        (['NEW', 'DISPATCH_PENDING'].includes(o.status) && (o.dispatchOverdueHours ?? 0) > 0)
-      ) {
+      if (o.isDispatchOverdue) {
         delayedDispatchCount++
       }
       if (isActiveNdrOrder(o)) {
@@ -683,8 +681,13 @@ export function Orders() {
         }
       }
 
-      totalAmt += o.totalAmount || 0
       totalShippingCost += o.estimatedShippingCost || 106.44
+      // A free replacement costs freight but is not a sale.
+      if (isExchangeForward(o)) {
+        exchangeCount++
+        continue
+      }
+      totalAmt += o.totalAmount || 0
       const isCod = o.paymentMethod === 'COD' || o.shipment?.paymentMode === 'COD'
       const gw = (o.paymentGateway || '').toLowerCase()
       const sc = (o.salesChannel || '').toLowerCase()
@@ -731,6 +734,7 @@ export function Orders() {
       ndrVelocityCount,
       ndrDelhiveryCount,
       pendingAwbCount,
+      exchangeCount,
       totalShippingCost,
       avgShippingCost,
     }
@@ -1076,6 +1080,18 @@ export function Orders() {
     const agg = (order.paymentAggregator || '').toLowerCase()
     const provider = order.paymentProvider || ''
 
+    if (isExchangeForward(order)) {
+      const parent = exchangeParentName(order)
+      return (
+        <div className="pay-cell">
+          <span className="pay-pill is-cod" title="Exchange replacement: a free parcel, not a sale">
+            <span>Exchange</span>
+          </span>
+          <span className="pay-sub is-ok">{parent ? `Replaces ${parent}` : 'Replacement'} · nothing to collect</span>
+        </div>
+      )
+    }
+
     if (isCod) {
       const isRemitted = order.shipment?.codRemitted
       const isCollected = order.shipment?.codCollected
@@ -1101,7 +1117,9 @@ export function Orders() {
                 : 'Remitted · UTR missing'
               : isCollected
                 ? 'Collected at door'
-                : 'Collection pending'}
+                : order.status === 'DELIVERED' && !(Number(order.shipment?.codAmount) > 0)
+                  ? 'Parcel carried no cash · check order'
+                  : 'Collection pending'}
           </span>
         </div>
       )
@@ -1385,7 +1403,7 @@ export function Orders() {
             className={`orders-triage-card is-danger ${channelFilter === 'DELAYED_DISPATCH' ? 'is-active' : ''}`}
             aria-pressed={channelFilter === 'DELAYED_DISPATCH'}
             onClick={() => setChannelFilter(channelFilter === 'DELAYED_DISPATCH' ? 'ALL' : 'DELAYED_DISPATCH')}
-            title="Orders past the 24-hour dispatch SLA"
+            title="Orders past the dispatch SLA: prepaid 24h, confirmed COD 48h"
           >
             <span className="orders-triage-icon is-danger" aria-hidden="true"><Icon name="clock" size={14} /></span>
             <span className="orders-triage-body">
@@ -1393,7 +1411,7 @@ export function Orders() {
                 <span className="orders-triage-label">SLA overdue</span>
                 <strong>{metrics.delayedDispatchCount} {metrics.delayedDispatchCount === 1 ? 'order' : 'orders'}</strong>
               </span>
-              <small>&gt;24h dispatch SLA</small>
+              <small>Prepaid 24h · COD 48h</small>
             </span>
           </button>
         )}
@@ -1416,6 +1434,25 @@ export function Orders() {
             </span>
           </button>
         )}
+
+        {(metrics.exchangeCount > 0 || channelFilter === 'EXCHANGE') && (
+          <button
+            type="button"
+            className={`orders-triage-card ${channelFilter === 'EXCHANGE' ? 'is-active' : ''}`}
+            aria-pressed={channelFilter === 'EXCHANGE'}
+            onClick={() => setChannelFilter(channelFilter === 'EXCHANGE' ? 'ALL' : 'EXCHANGE')}
+            title="Free replacement parcels sent for an exchange"
+          >
+            <span className="orders-triage-icon is-info" aria-hidden="true"><Icon name="refresh" size={14} /></span>
+            <span className="orders-triage-body">
+              <span className="orders-triage-head">
+                <span className="orders-triage-label">Exchange orders</span>
+                <strong>{metrics.exchangeCount} {metrics.exchangeCount === 1 ? 'order' : 'orders'}</strong>
+              </span>
+              <small>Replacements · not counted as sales</small>
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Slim dismissible SLA strip — replaces the old heavy red banner */}
@@ -1426,7 +1463,7 @@ export function Orders() {
           </span>
           <span className="sla-strip-text">
             <strong>{metrics.delayedDispatchCount} order{metrics.delayedDispatchCount > 1 ? 's' : ''} overdue for dispatch</strong>
-            {' '}: past the 24h SLA without AWB generation. Expedite to protect delivery timelines.
+            {' '}: not with the courier within 24h (prepaid) or 48h (COD). Expedite to protect delivery timelines.
           </span>
           <button
             type="button"
@@ -1681,7 +1718,7 @@ export function Orders() {
                               </button>
                             )}
                             {order.isDispatchOverdue && (
-                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (>24h SLA). Expedite shipping.`}>
+                              <span className="flag-chip is-warning" title={`Overdue for dispatch by ${order.dispatchOverdueHours}h (${order.dispatchSlaHours}h SLA). Expedite shipping.`}>
                                 +{order.dispatchOverdueHours}h
                               </span>
                             )}

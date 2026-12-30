@@ -319,7 +319,7 @@ export async function saveAccountsRecipients(recipients: string, ccRecipients?: 
   return response.data
 }
 
-function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''))
@@ -341,7 +341,7 @@ export async function importAccountsFile(
 
 export async function markPaymentReceived(
   orderId: number,
-  payload: { utr: string; amount?: number; receivedAt?: string; ref?: string }
+  payload: { utr: string; amount?: number; receivedAt?: string; ref?: string; evidence?: { fileName: string; contentType: string; contentBase64: string } }
 ): Promise<{ success: boolean; closedNow: number }> {
   const response = await api.post(`/api/accounts/orders/${orderId}/payment-received`, payload)
   return response.data
@@ -577,13 +577,19 @@ export interface ProviderBillRow {
   label: string
   kind: 'GATEWAY' | 'FREIGHT'
   period: string
-  invoices: Array<Omit<ProviderBillInput, 'provider' | 'period'> & { id: number }>
+  invoices: Array<Omit<ProviderBillInput, 'provider' | 'period'> & { id: number; files?: string[] }>
   invoiceTaxable: number
   invoiceGst: number
   invoiceTotal: number
   consumption: { taxable: number; gst: number; total: number; lines: number; estimated: number; basis: string }
   variance: number | null
-  status: 'MATCHED' | 'VARIANCE' | 'INVOICE_PENDING'
+  status: 'MATCHED' | 'VARIANCE' | 'INVOICE_PENDING' | 'NOT_USED'
+  orderCheck?: {
+    matched: number
+    notFound: Array<{ reference: string; ref: string; total: number }>
+    differs: Array<{ reference: string; orderNo: string; billed: number; recorded: number }>
+  }
+  orders?: Array<{ orderNo: string; reference: string; category: string; total: number; actual: boolean }>
   ledgers: { partyLedger: string; expenseLedger: string; consumedFromLedger: string }
 }
 
@@ -596,6 +602,18 @@ export async function getProviderBills(month: string): Promise<{ month: string; 
 export async function saveProviderBill(payload: ProviderBillInput): Promise<unknown> {
   const response = await api.post('/api/accounts/provider-bills', payload)
   return response.data
+}
+
+/** Read and record an uploaded PhonePe or Easebuzz invoice PDF. */
+export async function uploadProviderBill(file: File): Promise<{ provider: ProviderCode; period: string; invoiceNumber: string; totalAmount: number; warning: string | null }> {
+  const contentBase64 = await fileToBase64(file)
+  const response = await api.post('/api/accounts/provider-bills/upload', { fileName: file.name, contentBase64 })
+  return response.data
+}
+
+export async function getProviderBillFileUrl(id: number, index: number): Promise<string> {
+  const response = await api.get(`/api/accounts/provider-bills/${id}/documents/${index}`)
+  return response.data.url
 }
 
 export async function deleteProviderBill(id: number): Promise<unknown> {
@@ -731,3 +749,35 @@ export async function sendCodRefundDigest(): Promise<{
   return response.data
 }
 
+export interface OtherExpense { label: string; amount: number }
+
+export interface StatementRow {
+  month: string
+  opening: number
+  collected: number
+  gatewayFees: number
+  codShortfall: number
+  refunds: number
+  forward: number
+  rto: number
+  returnFreight: number
+  otherFreight: number
+  otherExpenses: number
+  otherItems: OtherExpense[]
+  expenses: number
+  net: number
+  closing: number
+  unbilledFreight: number
+  outstanding: number
+}
+
+/** Every month from the first order: opening, money collected, expenses, net carried forward. */
+export async function getMonthStatement(): Promise<StatementRow[]> {
+  const response = await api.get('/api/accounts/month-statement')
+  return response.data.rows
+}
+
+export async function saveOtherExpenses(month: string, items: OtherExpense[]): Promise<OtherExpense[]> {
+  const response = await api.put('/api/accounts/month-statement/expenses', { month, items })
+  return response.data.items
+}

@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -23,11 +23,18 @@ describe('Docker frontend shared dependencies', () => {
   it('copies shared helpers and their transitive type imports before the frontend build', () => {
     const copies = [...frontendStage.matchAll(/^COPY\s+(\S+)\s+(\S+)/gm)]
       .map((match) => resolve(root, match[1]));
-    for (const helper of ['order-tabs.ts', 'order-financials.ts']) {
-      for (const dependency of sharedDependencies(resolve(root, 'src/modules/orders', helper))) {
-        expect(copies.some((source) => source === dependency || dependency.startsWith(source + '/')
-          || dependency.startsWith(source + '\\')), `Missing Docker frontend dependency: ${dependency}`).toBe(true);
+    // Start from the frontend's own files, so a newly shared module cannot be forgotten.
+    const shared = new Set<string>();
+    for (const file of readdirSync(resolve(root, 'frontend/src'), { recursive: true, encoding: 'utf8' })) {
+      if (!/\.tsx?$/.test(file)) continue;
+      for (const dependency of sharedDependencies(resolve(root, 'frontend/src', file))) {
+        if (dependency.startsWith(resolve(root, 'src'))) shared.add(dependency);
       }
+    }
+    expect(shared.size).toBeGreaterThan(0);
+    for (const dependency of shared) {
+      expect(copies.some((source) => source === dependency || dependency.startsWith(source + '/')
+        || dependency.startsWith(source + '\\')), `Missing Docker frontend dependency: ${dependency}`).toBe(true);
     }
   });
 

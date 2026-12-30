@@ -921,7 +921,7 @@ export function OrderDetail() {
         </div>
       </div>
       <div className="order-hero-total">
-        <span className="order-hero-total-label">{order.paymentMethod || 'Order'} total</span>
+        <span className="order-hero-total-label">{order.paymentMethod === 'EXCHANGE' ? 'Replacement value' : `${order.paymentMethod || 'Order'} total`}</span>
         <strong className="order-hero-total-val">{formatMoney(order.totalAmount, order.currency)}</strong>
       </div>
     </div>
@@ -1055,6 +1055,8 @@ export function OrderDetail() {
           onChanged={() => {
             queryClient.invalidateQueries({ queryKey: ['order', id] })
             queryClient.invalidateQueries({ queryKey: ['orders'] })
+            queryClient.invalidateQueries({ queryKey: ['account-trail', order.id] })
+            queryClient.invalidateQueries({ queryKey: ['order-activity', String(order.id)] })
           }}
         />
           <Panel>
@@ -2674,7 +2676,8 @@ function AccountTrailPanel({
             {event.note ? <p className="account-trail-note">{event.note}</p> : null}
             {event.evidenceUrl ? (
               <a className="account-trail-evidence" href={event.evidenceUrl} target="_blank" rel="noreferrer">
-                {event.evidenceContentType === 'application/pdf' ? 'View payout PDF' : 'View payout screenshot'}
+                View {event.eventType === 'PAYMENT_PROOF' ? 'payment' : event.eventType === 'RETURN_ISSUE_DECISION' ? 'return' : 'payout'}{' '}
+                {event.evidenceContentType === 'application/pdf' ? 'PDF' : event.eventType === 'RETURN_ISSUE_DECISION' ? 'photo' : 'screenshot'}
                 {event.evidenceFileName ? ` · ${event.evidenceFileName}` : ''}
               </a>
             ) : null}

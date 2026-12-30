@@ -266,6 +266,8 @@ export interface Order {
   dispatchDelayed?: boolean
   isDispatchOverdue?: boolean
   dispatchOverdueHours?: number
+  dispatchSlaHours?: number
+  deliveryFailure?: DeliveryFailure | null
   hasNdrException?: boolean
   ndrReason?: string | null
   ndrAttempts?: number | null
@@ -738,6 +740,8 @@ export interface DashboardStats {
     readyToDispatch: number
     prepaidPendingDispatchCount?: number
     delayedDispatchCount?: number
+    /** Orders not yet with the courier; `waiting` includes `late`. */
+    dispatchSla?: Record<'prepaid' | 'cod', { hours: number; waiting: number; late: number }>
     activeShipments: number
     deliveredCount: number
     ndrExceptions: number
@@ -1825,4 +1829,15 @@ export interface SupportAutomationConfig {
   autoAcknowledge: boolean
   aiReturnAssistant: boolean
   autoCreateOrders: boolean
+}
+
+import type { DeliveryFailure, FaultSide, LeakageRow, summarizeLeakage } from '../../../src/modules/tracking/delivery-failure'
+export type { DeliveryFailure, FaultSide, LeakageRow }
+
+/** GET /api/leakage: dates arrive as ISO strings. */
+export interface LeakageReport {
+  period: string
+  dispatched: number
+  summary: ReturnType<typeof summarizeLeakage>
+  rows: Array<Omit<LeakageRow, 'orderDate' | 'dispatchedAt'> & { orderDate: string; dispatchedAt: string | null }>
 }

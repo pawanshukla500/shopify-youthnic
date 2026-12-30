@@ -638,19 +638,18 @@ describe('Phase 2 & 3 Regression Suite — Reports, Overview, Reconciliation, Pa
     ];
 
     prismaMock.order.findMany.mockResolvedValue(orders);
-    prismaMock.shipment.findMany.mockResolvedValue(orders.map((o) => ({ ...o.shipment, order: o })));
-    prismaMock.return.findMany.mockResolvedValue([]);
     prismaMock.gatewaySettlementBatch.findFirst.mockResolvedValue(null);
     prismaMock.setting.findUnique.mockResolvedValue(null);
 
     const router = Router();
     registerDashboardRoutes(router);
 
-    // 1. First call with period=7days should scope shipment & return queries via orderWhere
+    // 1. First call with period=7days scopes the order query; parcels and returns come with those orders
     const first = await invokeRoute(router, 'GET', '/dashboard/stats', { period: '7days' });
     expect(first.status).toBe(200);
-    expect(prismaMock.shipment.findMany.mock.calls[0][0].where).toHaveProperty('order.shopifyCreatedAt');
-    expect(prismaMock.return.findMany.mock.calls[0][0].where).toHaveProperty('order.shopifyCreatedAt');
+    expect(prismaMock.order.findMany.mock.calls[0][0].where).toHaveProperty('shopifyCreatedAt');
+    expect(prismaMock.shipment.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.return.findMany).not.toHaveBeenCalled();
 
     // Velocity COD is cleanly separated from Delhivery COD
     expect(first.body.reconciliation.velocityCod).toMatchObject({
@@ -677,16 +676,17 @@ describe('Phase 2 & 3 Regression Suite — Reports, Overview, Reconciliation, Pa
     expect(lc.delivered.amount + lc.open.amount + lc.cancelled.amount + lc.rto.amount + lc.customerReturn.amount).toBe(lc.total.amount);
     expect(first.body.kpis.bankReceivedAmount + first.body.kpis.pendingPaymentTotal + first.body.kpis.gatewayFeesDeducted).toBe(first.body.kpis.expectedCollectible);
 
-    // 2. All-time call populates cache; second all-time call does NOT re-hit Prisma
+    // 2. All-time call populates cache; second all-time call does NOT re-hit Prisma.
+    // (The 7-day call above made two queries: the period's orders and the all-open SLA list.)
     await invokeRoute(router, 'GET', '/dashboard/stats', { period: 'all' });
-    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(2);
+    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(3);
     await invokeRoute(router, 'GET', '/dashboard/stats', { period: 'all' });
-    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(2);
+    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(3);
 
     // 3. invalidateDashboardStatsCache forces fresh query on next all-time request
     invalidateDashboardStatsCache();
     await invokeRoute(router, 'GET', '/dashboard/stats', { period: 'all' });
-    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(3);
+    expect(prismaMock.order.findMany).toHaveBeenCalledTimes(4);
   });
 
   it('Overview aligns bankReceivedAmount & bankReceivedPercent to collectible population (DELIVERED + IN_TRANSIT) and isolates unrefunded cancelled receipts', async () => {

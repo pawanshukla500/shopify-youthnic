@@ -345,6 +345,9 @@ export function downloadSafeCsv(fileName: string, headers: string[], rows: Array
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+/** Whose miss a failed delivery was. */
+export const FAULT_SIDE_LABEL = { COURIER: 'Courier', OURS: 'Our side', CUSTOMER: 'Customer', UNKNOWN: 'Not clear' } as const
+
 // Real Indian UPI handles are 3+ chars (ybl, ibl, axl, upi, paytm, okaxis, okhdfcbank, ...) and end with a letter/digit.
 export const UPI_PATTERN = /^[a-z0-9._-]{2,64}@[a-z](?:[a-z0-9]|[.-](?=[a-z0-9])){1,62}[a-z0-9]$/
 

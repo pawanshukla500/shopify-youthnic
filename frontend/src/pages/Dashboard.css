@@ -203,6 +203,27 @@
   font-weight: 700;
 }
 
+/* ─── Leakage strip under the fulfilment pipeline ─────────────── */
+.dash-leak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.dash-leak:hover { border-color: var(--border-strong); }
+.dash-leak:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.dash-leak > span { display: flex; flex-direction: column; font-size: 12px; }
+.dash-leak strong { color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.dash-leak .dash-leak-title { flex: 1 1 240px; }
+.dash-leak .dash-leak-cta { color: var(--blue); font-weight: 700; }
+
 /* ─── Urgency-Differentiated Action Triage Strip ──────────────── */
 .dash-triage-grid {
   display: grid;

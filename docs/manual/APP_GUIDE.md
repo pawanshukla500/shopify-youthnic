@@ -59,8 +59,10 @@ Shopify order → OMS intake (New Order) → confirm → Ready to Dispatch
 
 ### 3.1 Home (Dashboard) — `01-home.png`
 
-Your morning page. Period tabs (7/30 days/all) change every number.
+Your morning page. Period tabs (7/30 days/all) change the sales and payment numbers; the work queues (awaiting label, NDR, late to dispatch) always cover every open order.
 
+- **Dispatch SLA card**: a **prepaid** order (and an exchange replacement) must be packed and with the courier within **24h** of being received, a **COD** order within **48h** of being confirmed. The card shows how many are late, split prepaid and COD; click to open the late list. A printed label does not stop the clock, only courier pickup does.
+- **Leakage after dispatch** (under the pipeline): failed deliveries and RTOs, their value, top reasons and whose side they are on; click for the full report (3.5a).
 - **5 KPI cards**: Net Delivered Sales · Total Sale Orders (with exclusion badge for exchanges/duplicate drafts) · Cancel · RTO · Customer Return · **Payment Received (Bank/UTR)** · **Pending Payment (Due)**.
 - **Order Lifecycle Reconciliation bar** proves the funnel adds up: Delivered + Open/Transit/NDR + Cancel + RTO + Return = Total Sale Orders.
 - **Trend chart** with Revenue ₹ / Orders / Unit Qty modes and stacked lifecycle breakdown.
@@ -75,7 +77,7 @@ Your morning page. Period tabs (7/30 days/all) change every number.
 ### 3.2 Orders — `02-orders*.png`
 
 The workhorse. Command header: **Sync Shopify · Sync Delhivery channel · Fetch external AWBs · Sync NDRs · Sync #DISPATCH_THIS · Export report**.
-Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics cost) and triage cards (**Needs dispatch · Delhivery channel · SLA overdue · NDR exceptions** — click a card to filter the table).
+Revenue bento row (All orders / COD / GoKwik prepaid / PhonePe prepaid / AWB logistics cost) and triage cards (**Needs dispatch · Delhivery channel · SLA overdue · NDR exceptions · Exchange orders** — a card appears when it has something; click it to filter the table).
 
 **The 9 queue tabs:**
 
@@ -107,7 +109,7 @@ Six tabs:
 
 1. **Overview** — items, money summary (Paid bar), the return/refund card, activity feed, **Next Step** banner (what to do now).
 2. **Shipment** — courier booking, AWB, live 4-step carrier milestone stepper, **Refetch label** (for expired Velocity links), NDR actions, OMS Guru status.
-3. **Payments** — gateway evidence (GoKwik → Easebuzz connector rail), settlement/UTR facts, refund details card (RRN/ARN/source chips).
+3. **Payments** — gateway evidence (GoKwik → Easebuzz connector rail), settlement/UTR facts, refund details card (RRN/ARN/source chips). **Mark payment received** records a UTR by hand, with an optional screenshot. A free replacement that was booked as COD: **This is an exchange replacement**, then enter the original order number.
 4. **Returns** — return eligibility checklist (recorded → delivered → within 7-day window), return cards with pickup-issue badge and actions.
 5. **Details** — full customer data, RTO risk gauge, tags, notes, additional details.
 6. **Packing Video** — VMS station recordings for this order (play, refresh link, sync from VMS).
@@ -131,6 +133,13 @@ Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Recor
 ### 3.5 Tracking — `05-tracking.png`
 
 Paste an AWB or order name. Live Delhivery/Velocity status, 5-stage transit stepper (Manifested → Picked Up → In Transit → Out for Delivery → Delivered), NDR alerts, full scan-events timeline, POD images.
+
+### 3.5a Delivery leakage (Fulfillment → Delivery leakage)
+
+Every shipped order with an open failed delivery (NDR) or an RTO: the courier's reason, the **side** it falls on, attempts, whether we shipped it late, amount and billed freight. Filter by side, export to CSV.
+
+- **Refresh reasons from Velocity** pulls the latest reason and scans onto the orders. It changes no order status and messages nobody.
+- **Sides** are read automatically: *Courier* (lost, damaged, not attempted, pincode not serviced, or "customer not reachable" with no out-for-delivery scan), *Our side* (wrong or badly packed item, address not checked), *Customer* (refused, cash not ready, asked for later, not reachable after going out), *Not clear* (no reason given). Change the side in the row if you know better.
 
 ### 3.6 Products — `06-products.png`
 
@@ -182,6 +191,15 @@ GST register (`/api/accounts/gst-register?month=`) and Tally exports are availab
 Tab screenshots: `10-analytics-tab-courier.png` · `10-analytics-tab-state.png` · `10-analytics-tab-customer-ltv.png` · `10-analytics-tab-distribution.png` · `10-analytics-tab-account-team-report.png`
 
 ![Analytics](../../../app-screenshots/10-analytics.png)
+
+### 3.10a Accounts & Tally (Finance & reporting) — `/accounts`
+
+Pick the accounting month, then:
+
+- **Sales & Settlement Bridge** — state-wise sales against money received.
+- **Charges & Provider Bills** — **Fetch Easebuzz & Velocity bills** reads the invoices from Gmail; upload PhonePe (or Easebuzz) invoice PDFs. Each provider shows bill total against our books; open **Order-wise** to see any parcel that is missing or billed differently. **Totals match, N to check** means the amounts agree but N parcels need a look. Stored files open from the **PDF / Excel** links. Delhivery is not in use from November 2026.
+- **Bank & Reconcile** — checks that money reached the bank. Upload remittance, settlement or bank statement files; each credit is matched to its order by UTR. A line that is not verified still needs tracing.
+- **Tally & Ledger** — Tally exports, the month-by-month statement (opening + collected − expenses = closing; add ad spend and other costs per month), profit and loss, trial balance.
 
 ### 3.11 Tools — `11-tools.png`
 
@@ -237,8 +255,9 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 1. Orders page → **Sync NDRs** (or open the NDR triage card / `02-orders-tab-ndr.png` view).
 2. Open the order → **Shipment** tab → NDR actions, or the row's NDR modal.
-3. Pick the resolution the customer confirmed (WhatsApp `youthnic_ndr_reschedule` is sent automatically): **reschedule delivery**, **edit address/phone**, **re-attempt**, or accept return.
-4. Follow until *Delivered* or the parcel shows RTO. RTO parcels: do **not** refund automatically — prepaid waits for the parcel back, COD simply closes (money never collected).
+3. Check the reason and side on **Delivery leakage**; raise *Courier* cases with Velocity/Delhivery.
+4. Pick the resolution the customer confirmed (WhatsApp `youthnic_ndr_reschedule` is sent automatically): **reschedule delivery**, **edit address/phone**, **re-attempt**, or accept return.
+5. Follow until *Delivered* or the parcel shows RTO. RTO parcels: do **not** refund automatically — prepaid waits for the parcel back, COD simply closes (money never collected).
 
 ### SOP 3 — Returns
 
@@ -246,7 +265,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 2. Pickup is booked automatically (Delhivery/Velocity reverse AWB). Watch the **Return in Transit** segment.
 3. **Pickup issue** badge (failed attempt / 72h SLA): the customer gets one automated fix message with the portal popup. If still stuck → **Cancel & Re-raise** (new AWB, works for both couriers; Velocity's cancel is async and verified on the tracking cron) or **Reschedule** (Delhivery only).
 4. On arrival, warehouse QC scan decides: **approved** → prepaid refunds automatically (`RETURN_REFUND` email with RRN/ARN); **issue** (partial/rejected) → the *Received with Issue* segment, owner decides Full/Partial/Hold/Reject (never auto).
-5. **Exchange**: created from the return (or the support desk). On pickup completion the system creates the Shopify replacement order `#<order>-EX-FWD` at **₹0** which lands in *Ready to Dispatch* — dispatch it like any order, but it is **never a sale and never refunded**.
+5. **Exchange**: created from the return (or the support desk). On pickup completion the system creates the Shopify replacement order `#<order>-EX-FWD` at **₹0** which lands in *Ready to Dispatch* — dispatch it like any order, but it is **never a sale and never refunded**. If someone booked a replacement as a normal COD order, link it from its **Payments** tab so it stops showing as money due.
 
 ### SOP 4 — Refunds (the one-refund rule)
 
@@ -267,7 +286,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 **Monthly (12th, 09:00 IST automatic)** — the **accounts pack**:
 1. Six workbooks + ZIP (Sales, Returns, Net Sales, Other Charges, Order-Level, Reconciliation) are generated. All **7 reconciliation checks** must pass, otherwise the pack is **held** and only goes to the hold list.
 2. Download from *Reports → Account Team Report* (ZIP or single files), or use **Send** (with *force* to override a hold after review).
-3. Provider bills (Easebuzz/PhonePe/Velocity/Delhivery) are compared against booked charges; Tally export and the GST register (state-wise, `24AERPB8666E1ZB`) come from the same page.
+3. In **Accounts & Tally → Charges & Provider Bills**, fetch or upload the month's Easebuzz, Velocity and PhonePe bills. They are compared against booked charges; Tally export and the GST register (state-wise, `24AERPB8666E1ZB`) come from the same page.
 
 **Revenue invariants**: exchange `-EX-FWD` orders and duplicate drafts are excluded from every sales number; payment received = bank-UTR-evidenced only.
 

@@ -11,12 +11,15 @@
  *   GET  /gst-register?month=      state-wise Sales & Returns register per channel (.xlsx, Tally format)
  *   GET  /provider-bills?month=    Easebuzz/PhonePe/Velocity/Delhivery bill vs charges in our books
  *   POST /provider-bills           { provider, period, invoiceNumber, invoiceDate, taxableAmount, igst, cgst, sgst, totalAmount }
+ *   POST /provider-bills/upload    { fileName, contentBase64 } PhonePe/Easebuzz invoice PDF
+ *   GET  /provider-bills/:id/documents/:index   short-lived link to a stored bill file
  *   DELETE /provider-bills/:id
  *   GET  /pack?month=              monthly accounts pack (.zip of the 5 reports, same as the 12th email)
  *   GET  /pack/file?month=&file=1  one report of the pack (.xlsx), file 1-5
  *   GET  /pack/checks?month=       pack checks, warnings, roll-forward and send status
  *   POST /pack/email               { month, force? } send it (held for review when checks fail, unless force)
  */
+import { randomUUID } from 'crypto';
 import { Router, Response } from 'express';
 import { BankReconciliationStatus } from '@prisma/client';
 import prisma from '../database/prisma';
@@ -62,7 +65,11 @@ import { istDateRange } from '../modules/accounts/settlement-summary';
 import { financialEventService } from '../modules/accounts/financial-event.service';
 import { generateGstRegister } from '../modules/accounts/gst-register.service';
 import { validateProviderInvoice } from '../modules/accounts/provider-invoice.service';
-import { syncProviderBillsFromGmail } from '../modules/accounts/provider-bill-sync.service';
+import { getMonthStatement, saveOtherExpenses } from '../modules/accounts/month-statement.service';
+import { importUploadedBill, syncProviderBillsFromGmail } from '../modules/accounts/provider-bill-sync.service';
+import { decodeEvidence } from '../modules/accounts/account-trail.service';
+import { recordAccountTrailEvent } from '../modules/accounts/account-trail.writer';
+import firebaseService from '../modules/firebase/firebase.service';
 import {
   buildMonthlyPackData,
   generateMonthlyPack,
@@ -419,6 +426,32 @@ router.post('/provider-bills', async (req: AuthenticatedRequest, res: Response):
       update: bill,
     });
     res.json(saved);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+router.post('/provider-bills/upload', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const buffer = Buffer.from(String(req.body?.contentBase64 || ''), 'base64');
+    if (!buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('Upload a PDF smaller than 5 MB.');
+    res.json(await importUploadedBill(String(req.body?.fileName || 'invoice.pdf'), buffer, req.user?.email || undefined));
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+/** A short-lived link to the stored copy of a bill file. */
+router.get('/provider-bills/:id/documents/:index', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const id = parsePositiveInt(req.params.id);
+    const bill = id ? await prisma.providerInvoice.findUnique({ where: { id }, select: { documents: true } }) : null;
+    const file = (bill?.documents as Array<{ path: string }> | null)?.[Number(req.params.index)];
+    if (!file) {
+      res.status(404).json({ error: 'Bill file not found' });
+      return;
+    }
+    res.json({ url: await firebaseService.createPrivateDownloadUrl(file.path) });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
@@ -783,6 +816,21 @@ router.post('/orders/:id/payment-received', async (req: AuthenticatedRequest, re
       res.status(400).json({ error: 'Enter the actual net amount credited to the bank.' });
       return;
     }
+    // Optional screenshot of the credit. Stored privately first: if the upload fails nothing is recorded.
+    let proof: { path: string; fileName: string; contentType: string } | null = null;
+    if (req.body?.evidence) {
+      const evidence = req.body.evidence;
+      const decoded = decodeEvidence(
+        { fileName: String(evidence.fileName || ''), contentType: evidence.contentType, contentBase64: String(evidence.contentBase64 || '') },
+        'Payment screenshot'
+      );
+      const uploaded = await firebaseService.uploadPrivateBuffer(
+        `orders/${orderId}/payment-proof-${randomUUID()}.${decoded.extension}`,
+        decoded.buffer,
+        evidence.contentType
+      );
+      proof = { path: uploaded.path, fileName: decoded.fileName, contentType: evidence.contentType };
+    }
     await recordPaymentReceived(orderId, {
       receivedAt,
       amount,
@@ -791,6 +839,22 @@ router.post('/orders/:id/payment-received', async (req: AuthenticatedRequest, re
       source: 'MANUAL',
       actor: req.user,
     });
+    if (proof) {
+      await recordAccountTrailEvent({
+        orderId,
+        eventType: 'PAYMENT_PROOF',
+        actorType: 'USER',
+        actor: req.user,
+        source: 'OMS_UI',
+        status: 'COMPLETED',
+        amount,
+        externalReference: proof.path,
+        note: `Payment screenshot for UTR ${utr}`,
+        evidenceStoragePath: proof.path,
+        evidenceFileName: proof.fileName,
+        evidenceContentType: proof.contentType,
+      });
+    }
     await prisma.syncLog.create({
       data: {
         orderId,
@@ -1067,6 +1131,23 @@ router.get('/settlement-bridge', async (req: AuthenticatedRequest, res: Response
     const month = requestedMonth(req.query.month);
     const data = await financialEventService.getStateSettlementBridge(month);
     res.json(data);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+router.get('/month-statement', async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    res.json({ rows: await getMonthStatement() });
+  } catch (error: any) {
+    logger.error('Month statement failed', { error: error.message });
+    res.status(500).json({ error: 'The month statement could not be built.' });
+  }
+});
+
+router.put('/month-statement/expenses', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    res.json({ items: await saveOtherExpenses(requestedMonth(req.body?.month), req.body?.items) });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }

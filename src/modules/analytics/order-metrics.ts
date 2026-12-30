@@ -158,12 +158,23 @@ export function actualForwardShippingCost(order: AnalyticsOrderLike): number {
   return Number.isFinite(cost) && cost > 0 ? cost : 0;
 }
 
-export function actualReverseShippingCost(order: AnalyticsOrderLike): number {
+export function actualRtoShippingCost(order: AnalyticsOrderLike): number {
   const rtoCost = Number(order.shipment?.rtoCharge || 0);
+  return Number.isFinite(rtoCost) && rtoCost > 0 ? rtoCost : 0;
+}
+
+export function actualReturnShippingCost(order: AnalyticsOrderLike): number {
   const returnCost = (order.returns || [])
     .filter((r) => r.returnStatus !== 'CANCELLED')
-    .reduce((sum, r) => sum + Number(r.shippingCharge || 0), 0);
-  return Math.max(0, rtoCost) + Math.max(0, returnCost);
+    .reduce((sum, r) => {
+      const charge = Number(r.shippingCharge || 0);
+      return sum + (Number.isFinite(charge) && charge > 0 ? charge : 0);
+    }, 0);
+  return returnCost;
+}
+
+export function actualReverseShippingCost(order: AnalyticsOrderLike): number {
+  return actualRtoShippingCost(order) + actualReturnShippingCost(order);
 }
 
 const STATE_CANONICAL_MAP: Record<string, string> = {

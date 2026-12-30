@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-30 (bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
+> **Last Verified**: 2026-12-30 (Monthly Financial & Status Reconciliation ₹ bridge fix + redesigned interactive table UI on top of bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), 49 real-data page screenshots in `../../app-screenshots/`, and order support automation in `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -314,12 +314,18 @@ cmd.exe /c "cd frontend && npm run build"
 - **Verified locally:** 95 Vitest files / 1047 tests after merging `main`; 56 new and 64 earlier end-to-end checks on PostgreSQL with fake Gmail, Shopify and courier booking; Support Desk in Chromium. **Not tested** against live Gmail, Shopify, couriers or the Muse model, and no production tickets were reviewed.
 - **Security follow-up:** reviewed examples are kept in Firestore only. Older learning data still uses the Realtime Database; see pending operator action 3.
 
----
-
 ### 2026-12-30 — Bilingual app guide & SOP (`docs/manual/`)
 - Added `docs/manual/APP_GUIDE.md` (English) and `docs/manual/APP_GUIDE_HI.md` (हिंदी): page-by-page reference for all 16 staff pages + the customer return portal, and 7 SOPs (daily order processing, NDR, returns, refunds, revenue/settlement check, support desk, automated comms), invariants and troubleshooting. Text only — committed.
 - Screenshots are **not** in the repo: 49 full-page captures of the live app (real customer data — every staff page, all 9 order queues, the 5 extra Order Detail tabs, all 6 report tabs, Support Desk ticket/Rules/Gmail views, the customer return portal, plus mobile 375px and dark-theme passes of the five most-used pages) live in `../../app-screenshots/` next to the repository, with a local `index.html` gallery and `manifest.json`. Never commit that folder. `app-screenshots/tour.py` + `fixup.py` + `tabs.py` + `ticket.py` + `modes2.py` (Playwright, persistent Chrome profile) regenerate them read-only against `https://shopify.youthnic.shop`. Note: production order rows no longer render `<a>` links — open an order by clicking the row (`modes2.py` does this).
 - Knowledge graph fully rebuilt the same day (`python scripts/build_graphify.py`, 4178 nodes).
+
+### 2026-12-30 — Monthly Financial & Status Reconciliation ₹ Bridge Fix & Interactive Table Redesign
+- **Root cause of `Received + Pending > Net Deliv.` on live Sep–Dec 2026 (`src/modules/analytics/analytics.service.ts`, `src/modules/analytics/order-metrics.ts`):** `analytics.service.ts` accumulated `bankCredits - monthRefunds` across **all** orders in a month (including `CANCELLED`, `RTO`, and `CUSTOMER_RETURN` orders with unrefunded bank receipts), while `pendingPayment` and `expectedCollectible` covered only `DELIVERED + IN_TRANSIT` orders (and `openAmount` was hidden from the table).
+- **Backend ₹ bridge & freight split:** Aligned monthly `receivedPayment` (`receivedPrepaid + receivedCod`), `refundsOnCollectible`, `gatewayFeesDeducted`, and `pendingPayment` (`pendingOnDelivered + pendingOnOpen`) strictly to the collectible population (`DELIVERED + IN_TRANSIT`) matching `api-dashboard.ts` (`receivedPayment + refundsOnCollectible + gatewayFeesDeducted + pendingPayment === collectibleAmount`), and routed unrefunded bank receipts on `CANCELLED`/`RTO`/`CUSTOMER_RETURN` orders to `unrefundedOnLostAmount`. Added additive per-month fields (`netDeliveredAmount`, `cancelAmount`/`cancelQty`, `discountAmount`, `collectibleAmount`, `refundsOnCollectible`, `gatewayFeesDeducted`, `receivedPrepaid`, `receivedCod`, `pendingOnDelivered`, `pendingOnOpen`, `unrefundedOnLostAmount`, `forwardFreight`, `rtoFreight`, `returnFreight`, `actualFreight`, `manifestedCount`) and matching KPI totals (`totalDiscounts`, `totalOpenAmount`, `totalCollectibleAmount`, `totalRefundsOnCollectible`, `totalUnrefundedOnLostAmount`, freight/receipt splits).
+- **Redesigned Monthly Reconciliation UI (`frontend/src/components/MonthlyReconTable.tsx`, `frontend/src/components/MonthlyReconTable.css`, `frontend/src/shared/monthly-recon.ts`, `frontend/src/pages/Analytics.tsx`):** Rebuilt Tab 1 reconciliation table using `Inter` + `tabular-nums`, compact 2-line cells, short month labels + inline status/Prepaid-COD bars, 6-metric summary strip, `Qty | % | Qty · %` and `₹ Rounded | Exact .00` toggles, newest/oldest sort, bulk expand/collapse, keyboard-accessible 3-card exact-paise drawers (Revenue Bridge showing `Before Discounts − Discounts = Post-Discount Total`, Bank Settlement Check, Status Quality & Freight) constrained to the visible scroll container width, focusable scroll region, `scope="colgroup"`/`scope="col"` headers, `TOTAL` row with Discounts total, compact legend footer, and formula-safe CSV export covering all new ₹ bridge and freight split columns.
+- **Verification:** `prisma generate`, backend `tsc --noEmit` & `tsc`, frontend `tsc -b` & `vite build`, and full Vitest suite (`96` files / `1,052` tests passed after merging `origin/main`, incl. `tests/monthly-reconciliation.spec.ts`). Live browser rendering and live PostgreSQL spot-check remain for post-deploy/staging review.
+
+---
 
 ## 6. Pending Operator Actions
 

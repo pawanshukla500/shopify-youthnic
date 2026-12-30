@@ -21,6 +21,7 @@ export const FS_CUSTOMER_MEMORY = 'support_customer_memory';
 export const FS_TICKET_MEMORY = 'support_ticket_memory';
 export const FS_AGENT_TRACES = 'support_agent_traces';
 export const FS_KNOWLEDGE_PATTERNS = 'support_knowledge_patterns';
+export const FS_SUPPORT_EXAMPLES = 'support_examples';
 
 export interface TimedFact {
   fact: string;
@@ -182,7 +183,7 @@ export class FirebaseLearningStoreService {
       rtdbMode: hasAdmin ? 'admin' : 'rest',
       ttlDays: LEARNING_TTL_DAYS,
       project: 'shopify-134b9',
-      collections: [FS_CUSTOMER_MEMORY, FS_TICKET_MEMORY, FS_AGENT_TRACES, FS_KNOWLEDGE_PATTERNS],
+      collections: [FS_CUSTOMER_MEMORY, FS_TICKET_MEMORY, FS_AGENT_TRACES, FS_KNOWLEDGE_PATTERNS, FS_SUPPORT_EXAMPLES],
     };
   }
 
@@ -422,6 +423,28 @@ export class FirebaseLearningStoreService {
         .catch((err) => logger.warn('[LearningStore] Firestore pattern sync failed', { key, error: err.message }));
     }
     await this.writeRtdb(`knowledge_base/patterns/${key}`, { ...pattern, updatedAt: nowIso }).catch(() => {});
+  }
+
+  /**
+   * Reviewed, redacted support examples. Firestore only, with no Realtime Database
+   * mirror: these go into the model's prompt, so only the server may write them.
+   * They hold no personal data, so they do not expire.
+   */
+  public async saveSupportExample(example: { id: string; createdAt: string }): Promise<void> {
+    const fs = this.getFirestore();
+    if (!fs) {
+      logger.warn('[LearningStore] No Firebase service account: support example not stored', { id: example.id });
+      return;
+    }
+    await fs.collection(FS_SUPPORT_EXAMPLES).doc(sanitizeFirebaseKey(example.id)).set(example);
+  }
+
+  /** Newest first. */
+  public async listSupportExamples<T extends { createdAt: string }>(limit = 100): Promise<T[]> {
+    const fs = this.getFirestore();
+    if (!fs) return [];
+    const snap = await fs.collection(FS_SUPPORT_EXAMPLES).orderBy('createdAt', 'desc').limit(limit).get();
+    return snap.docs.map((doc) => doc.data() as T);
   }
 
   public async pruneExpiredMemories(nowMs = Date.now()): Promise<{ deletedFirestore: number; deletedRtdb: number }> {

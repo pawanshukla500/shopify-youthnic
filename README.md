@@ -279,6 +279,7 @@ Test suites include:
 - `GET|PUT|DELETE /api/extensions/:key` — Meta Ads, Google Ads & Search Console extensions
 - `GET /api/communications/track/:id` — Public customer email/SMS tracking link redirect (Velocity / Delhivery / NDR)
 - Support Desk & Gmail OAuth routes live under `/api/support/*` (UI at `/support`, `gmail.readonly` + `gmail.send` against `contact@youthnic.com`)
+- `POST /api/support/emails/:id/actions` (reshipment, return, exchange) and `GET /api/support/evaluation`; how order support works and its policies: [`docs/SUPPORT_AUTOMATION.md`](docs/SUPPORT_AUTOMATION.md)
 
 ---
 

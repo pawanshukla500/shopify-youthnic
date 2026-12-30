@@ -23,6 +23,8 @@ export interface ReturnPlan {
   /** True when a person has to act next, so the ticket stays open. */
   needsHuman: boolean;
   body: string;
+  /** Why they want it back, when this message said. */
+  reason?: ReturnReason | null;
 }
 
 export interface ReturnPlanInput {
@@ -83,6 +85,21 @@ export function classifyReturnReason(text: string, answeringWhy = false): Exclud
   if (answeringWhy && /\b(?:size|fit|fitting)\b/i.test(clean)) return 'SIZE';
   if (answeringWhy && /\b(?:colou?r|shade|rang)\b/i.test(clean)) return 'COLOR';
   return null;
+}
+
+const STATUS_QUESTION_RE =
+  /\b(?:status|where\s+is|where'?s|track(?:ing)?|when\s+(?:will|can|do|is)|will\s+(?:i|we)\s+(?:get|receive)|not\s+(?:yet\s+)?(?:received|delivered|reached|arrived)|kab|kahan|kidhar|fake|genuine|scam)\b/i;
+
+/**
+ * Check the model's (or keyword rules') intent against the customer's own words.
+ * A plain "where is my order" must never open a return.
+ */
+export function verifyIntent(intent: string, text: string): string {
+  const own = String(text || '');
+  if (!STATUS_QUESTION_RE.test(own) || isReturnRequest(own, '') || REFUND_STATUS_RE.test(own)) return intent;
+  return ['RETURN_REQUEST', 'SIZE_EXCHANGE', 'EXCHANGE_REQUEST', 'DAMAGED_ITEM', 'GENERAL_INQUIRY'].includes(intent)
+    ? 'ORDER_STATUS'
+    : intent;
 }
 
 export function isReturnRequest(text: string, category: string): boolean {
@@ -258,7 +275,7 @@ export async function planAssistantReply(input: ReturnPlanInput): Promise<Return
   }
 
   const plan = planReturnReply({ ...input, reason });
-  return plan ? { ...plan, body: await phraseNaturally(plan.body, text) } : null;
+  return plan ? { ...plan, reason, body: await phraseNaturally(plan.body, text) } : null;
 }
 
 export const ACKNOWLEDGEMENT_BODY =

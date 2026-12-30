@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   apiError,
@@ -22,6 +22,11 @@ import type { CustomerAccountItem } from '../shared/types'
 
 type ActiveTab = 'monthly' | 'courier' | 'state' | 'accounts' | 'distribution' | 'account-team'
 type DatePreset = 'all' | 'this_month' | 'last_3m' | 'last_6m' | 'custom'
+
+const VALID_TABS: readonly ActiveTab[] = ['monthly', 'courier', 'state', 'accounts', 'distribution', 'account-team']
+const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const parseTabParam = (raw: string | null): ActiveTab | null =>
+  raw && (VALID_TABS as readonly string[]).includes(raw) ? (raw as ActiveTab) : null
 
 const PACK_FILE_LABELS = ['Sales (state-wise)', 'Returns (state-wise)', 'Net sales (state-wise)', 'Other charges', 'Order level', 'Reconciliation']
 
@@ -55,7 +60,8 @@ export function Analytics() {
   useDocumentTitle('Reports & Analytics')
   const toast = useToast()
   const queryClient = useQueryClient()
-  const [activeTab, setActiveTab] = useState<ActiveTab>('monthly')
+  const [searchParams] = useSearchParams()
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => parseTabParam(searchParams.get('tab')) ?? 'monthly')
   const [stateSearch, setStateSearch] = useState('')
 
   // Global IST Date Filter + Date Basis + Empty Month Toggle (applies to Tabs 1-4)
@@ -77,8 +83,18 @@ export function Analytics() {
   }, [debouncedAccountSearch, accountSegmentFilter, datePreset, customStart, customEnd, dateBasis])
 
   // Account Team Report (Monthly Pack) State
-  const [packMonth, setPackMonth] = useState<string>(defaultAccountReportMonth)
+  const [packMonth, setPackMonth] = useState<string>(() => {
+    const param = searchParams.get('month')
+    return param && MONTH_PARAM_RE.test(param) ? param : defaultAccountReportMonth()
+  })
   const isValidPackMonth = /^\d{4}-\d{2}$/.test(packMonth)
+
+  useEffect(() => {
+    const tabParam = parseTabParam(searchParams.get('tab'))
+    if (tabParam) setActiveTab(tabParam)
+    const monthParam = searchParams.get('month')
+    if (monthParam && MONTH_PARAM_RE.test(monthParam)) setPackMonth(monthParam)
+  }, [searchParams])
 
   // Report Distribution Form State (on-demand only — no daily/weekly crons)
   const [distRecipient, setDistRecipient] = useState('accounts@youthnic.com')

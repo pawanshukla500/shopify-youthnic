@@ -501,7 +501,11 @@ export function Accounts() {
         description="State-wise settlement bridge, provider monthly tax bills, bank statement verification, and TallyPrime XML exports."
         action={
           <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-            <Link to="/analytics" className="button button-secondary" style={{ textDecoration: 'none' }}>
+            <Link
+              to={`/analytics?tab=account-team${/^\d{4}-\d{2}$/.test(month) ? `&month=${encodeURIComponent(month)}` : ''}`}
+              className="button button-secondary"
+              style={{ textDecoration: 'none' }}
+            >
               <Icon name="mail" size={14} />
               Monthly Pack (12th Email)
             </Link>
@@ -703,8 +707,16 @@ export function Accounts() {
                       <td className="amount-cell">{(stateData.totals.rtoAdjustments || 0) > 0 ? ('-' + formatMoney(stateData.totals.rtoAdjustments || 0)) : '₹0.00'}</td>
                       <td className="amount-cell">{(stateData.totals.customerReturns ?? stateData.totals.returnsDeducted) > 0 ? ('-' + formatMoney(stateData.totals.customerReturns ?? stateData.totals.returnsDeducted)) : '₹0.00'}</td>
                       <td className="amount-cell">{formatMoney(stateData.totals.expectedGrossSettlement || 0)}</td>
-                      <td className="amount-cell">-{formatMoney((stateData.totals.gokwikEasebuzzFeeDeducted || 0) + (stateData.totals.phonepeFeeDeducted || 0))}</td>
-                      <td className="amount-cell">-{formatMoney(stateData.totals.codSettlementDeductions || 0)}</td>
+                      <td className="amount-cell">
+                        {((stateData.totals.gokwikEasebuzzFeeDeducted || 0) + (stateData.totals.phonepeFeeDeducted || 0)) > 0
+                          ? ('-' + formatMoney((stateData.totals.gokwikEasebuzzFeeDeducted || 0) + (stateData.totals.phonepeFeeDeducted || 0)))
+                          : '₹0.00'}
+                      </td>
+                      <td className="amount-cell">
+                        {(stateData.totals.codSettlementDeductions || 0) > 0
+                          ? ('-' + formatMoney(stateData.totals.codSettlementDeductions || 0))
+                          : '₹0.00'}
+                      </td>
                       <td className="amount-cell" style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(stateData.totals.netExpectedBankSettlement || 0)}</td>
                       <td className="amount-cell" style={{ color: 'var(--tone-success-fg)' }}>{formatMoney(stateData.totals.verifiedPaymentReceived ?? stateData.totals.paymentReceived)}</td>
                       <td className="amount-cell">{formatMoney(stateData.totals.outstandingSettlement ?? stateData.totals.closingBalance ?? stateData.totals.outstanding)}</td>

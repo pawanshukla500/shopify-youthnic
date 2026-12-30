@@ -181,6 +181,7 @@ export interface StateAccountingRow {
   state: string;
   gstStateCode: string;          // 2-digit GST Place of Supply Code (e.g. '27', '07')
   orderCount: number;
+  totalQty?: number;
   openingBalance: number;        // Balance brought forward from prior months (B/F)
   grossSales: number;            // Orders placed in month M
   taxableSales: number;          // Gross sales excluding GST (Verified taxable value; excludes unresolved GST)
@@ -226,6 +227,7 @@ export interface StateAccountingRow {
 
 export interface StateAccountingTotals {
   totalOrders: number;
+  totalQty?: number;
   openingBalance: number;
   grossSales: number;
   taxableSales: number;
@@ -376,6 +378,7 @@ export function buildStateAccountingSummary(
         state: clean,
         gstStateCode: getGstStateCode(clean),
         orderCount: 0,
+        totalQty: 0,
         openingBalance: money(openBal) || 0,
         grossSales: 0,
         taxableSales: 0,
@@ -439,6 +442,10 @@ export function buildStateAccountingSummary(
     }
 
     row.orderCount += 1;
+    const itemsQty = Array.isArray(order.items) && order.items.length > 0
+      ? order.items.reduce((acc: number, it: any) => acc + Math.max(0, Number(it?.quantity) || 0), 0)
+      : 1;
+    row.totalQty = (row.totalQty || 0) + (itemsQty > 0 ? itemsQty : 1);
     row.grossSales += gross;
     row.grossOrderSales = (row.grossOrderSales || 0) + gross;
 
@@ -619,6 +626,7 @@ export function buildStateAccountingSummary(
 
   const totals: StateAccountingTotals = {
     totalOrders: sum(states.map((s) => s.orderCount)),
+    totalQty: sum(states.map((s) => s.totalQty || 0)),
     openingBalance: sum(states.map((s) => s.openingBalance)),
     grossSales: sum(states.map((s) => s.grossSales)),
     taxableSales: sum(states.map((s) => s.taxableSales)),

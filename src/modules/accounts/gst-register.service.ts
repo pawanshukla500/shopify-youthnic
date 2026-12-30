@@ -14,7 +14,7 @@
 import ExcelJS from 'exceljs';
 import prisma from '../../database/prisma';
 import { gstService } from './gst.service';
-import { isExchangeReplacement, istDay, money, monthRange, resolvePaymentRailName } from './accounts-helpers';
+import { isRealSaleOrder, istDay, money, monthRange, resolvePaymentRailName } from './accounts-helpers';
 
 export type RegisterChannel = 'Delivery-COD' | 'Velocity-COD' | 'EaseBuzz-Prepaid' | 'PhonePe-Prepaid';
 export const REGISTER_CHANNELS: RegisterChannel[] = ['Delivery-COD', 'Velocity-COD', 'EaseBuzz-Prepaid', 'PhonePe-Prepaid'];
@@ -131,7 +131,7 @@ export function buildGstRegister(month: string, orders: any[], periodReturns: an
 
   const saleLines: Line[] = [];
   for (const o of orders) {
-    if (isExchangeReplacement(o) || (o.status === 'CANCELLED' && !o.paymentReceivedAmount) || !(o.totalAmount > 0)) continue;
+    if (!isRealSaleOrder(o) || (o.status === 'CANCELLED' && !o.paymentReceivedAmount) || !(o.totalAmount > 0)) continue;
     const channel = registerChannel(o);
     const rate = rateOf(o);
     if (typeof rate === 'string') {
@@ -143,7 +143,7 @@ export function buildGstRegister(month: string, orders: any[], periodReturns: an
 
   const returnLines: Line[] = [];
   for (const r of periodReturns) {
-    if (r.isExchange || r.returnStatus === 'CANCELLED' || !r.order) continue;
+    if (r.isExchange || r.returnStatus === 'CANCELLED' || !r.order || !isRealSaleOrder(r.order)) continue;
     const amount = r.refundAmount && r.refundAmount > 0 ? r.refundAmount : r.order.totalAmount || 0;
     if (!(amount > 0)) continue;
     const channel = registerChannel(r.order);

@@ -1,0 +1,100 @@
+/* Accounts & Tally tabs and segmented view controls */
+
+.accounts-tablist {
+  display: flex;
+  gap: 4px;
+  border-bottom: 2px solid var(--line);
+  margin-bottom: 20px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.accounts-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 16px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  white-space: nowrap;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.accounts-tab:hover {
+  color: var(--ink);
+}
+
+.accounts-tab[aria-selected="true"] {
+  font-weight: 700;
+  color: var(--tone-info-fg);
+  border-bottom-color: var(--tone-info-fg);
+}
+
+.accounts-tab:focus-visible,
+.accounts-view-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.accounts-view-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--surface-elevated);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.accounts-view-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: none;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.accounts-view-btn:hover {
+  color: var(--ink);
+}
+
+/* Paired theme tokens keep contrast readable in both light (#161b26 / #fff) and dark (#f4f4f5 / #19191e) */
+.accounts-view-btn[aria-pressed="true"] {
+  background: var(--blue);
+  color: var(--panel);
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .accounts-tablist {
+    gap: 6px;
+  }
+
+  .accounts-tab {
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+
+  .accounts-view-toggle {
+    gap: 6px;
+    padding: 4px;
+  }
+
+  .accounts-view-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+}

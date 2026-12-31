@@ -554,7 +554,7 @@ export function Orders() {
       (order): order is Order =>
         order !== undefined &&
         (activeTab === 'all' || classifyOrderTab(order) === activeTab) &&
-        matchesOrderFilters(order, { channel: channelFilter, state: selectedState, search })
+        matchesOrderFilters(order, { channel: channelFilter, state: selectedState, search: listSearch })
     )
 
   // Checkbox selection state (operates on currently visible page rows)
@@ -673,7 +673,7 @@ export function Orders() {
     if (selectedOrderIds.size > 0) return exportCsv(selectedOrders())
     setIsExporting(true)
     try {
-      exportCsv((await getOrderPage({ ...listParams, search: search.trim(), page: 1, pageSize: 0 })).orders)
+      exportCsv((await getOrderPage({ ...listParams, page: 1, pageSize: 0 })).orders)
     } catch (err: any) {
       toast.toast('error', apiError(err))
     } finally {

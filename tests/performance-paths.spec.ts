@@ -48,6 +48,17 @@ describe('shared report cache', () => {
     expect(build).toHaveBeenCalledTimes(2);
   });
 
+  it('gives a request made after a write its own build, even while an older one is running', async () => {
+    let finishOld!: (value: string) => void;
+    const before = cached('slow', 1000, () => new Promise<string>((resolve) => { finishOld = resolve; }));
+    clearDataCache();
+    const after = cached('slow', 1000, async () => 'new');
+    finishOld('old');
+    expect(await after).toBe('new');
+    expect(await before).toBe('old');
+    expect(await cached('slow', 1000, async () => 'unused')).toBe('new');
+  });
+
   it('does not keep a failed build, and rebuilds after the time limit', async () => {
     await expect(cached('bad', 1000, async () => { throw new Error('db down'); })).rejects.toThrow('db down');
     expect(await cached('bad', 1000, async () => 'ok')).toBe('ok');

@@ -1,8 +1,8 @@
 /**
  * Read-through cache for the heavy reports. Requests that arrive together share one
- * build, and any database write (see prisma.ts) drops every entry, so a result is
- * never older than the last write. ttlMs bounds values that move with the clock,
- * such as overdue hours.
+ * build, and any database write (see prisma.ts) drops every entry, so a request made
+ * after a write never gets a result built before it. Requests already waiting on a
+ * build get that build. ttlMs bounds values that move with the clock, such as overdue hours.
  *
  * shortcut: per process. With more than one app instance, move invalidation to the database.
  */

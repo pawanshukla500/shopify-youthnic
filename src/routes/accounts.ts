@@ -81,8 +81,10 @@ import {
 } from '../modules/accounts/monthly-pack.service';
 import { isPrepaidOrder } from '../modules/orders/order-tabs';
 import { invalidateDashboardStatsCache } from './api-dashboard';
+import { databaseId } from './request-guards';
 
 const router = Router();
+router.param('id', databaseId);
 
 function parsePositiveInt(val: any): number | null {
   // Whole string must be digits: parseInt('12junk') would otherwise act on record 12.

@@ -4,7 +4,7 @@
 
 In e-commerce operations, Cash on Delivery (COD) orders present a financial reconciliation risk:
 1. **No Online Gateway In Shopify**: Unlike prepaid orders (processed via Razorpay, PhonePe, or Shopify Payments), COD orders do not have an automated refund rails in Shopify. Attempting an automated API refund on a COD order results in a zero-money ledger entry on Shopify while leaving the customer unpaid.
-2. **Mandatory Proof of Payout**: COD returns must be settled manually by the finance/accounts team via IMPS, NEFT, or UPI. Every manual payout must be accompanied by non-repudiable audit evidence: either a Bank UTR (Unique Transaction Reference) / Transaction ID or an uploaded payout receipt / screenshot.
+2. **Proof of Payout**: a COD refund is paid through Cashfree Payouts ([CASHFREE_PAYOUTS.md](CASHFREE_PAYOUTS.md), off until `CASHFREE_PAYOUTS_ENABLED=true`) or by hand via IMPS, NEFT or UPI. A hand payout must carry audit evidence: a Bank UTR / Transaction ID or an uploaded payout receipt.
 3. **Single-Refund Invariant**: Under no circumstance may an order receive more than one refund. If an order has been refunded once (either automatically via payment gateway or manually via bank transfer), all subsequent refund attempts across all endpoints and UI triggers must be strictly blocked.
 4. **Exchange vs. Return Separation**: When a customer requests a size exchange (`isExchange === true`), the returned item is inspected at QC to trigger a replacement order dispatch. Monetary refund logic is barred for exchange returns.
 
@@ -41,6 +41,7 @@ Customer Return Initiated
                                      └── Tag Shopify: COD_MANUAL_REFUND_DUE
                                               │
                                               ▼
+                             Cashfree payout (automatic or by an admin), or
                                    Operator Opens Manual Refund Modal
                                    - Validates Bank UTR or Uploads Screenshot
                                    - Enforces Single-Refund Invariant
@@ -64,6 +65,9 @@ Across all five refund entry points:
 - `POST /api/returns/:id/refund`
 - `POST /api/returns/scan`
 - `POST /api/returns/:id/issue-decision`
+- `POST /api/returns/:id/payout` and the payout run (Cashfree)
+
+The prepaid RTO auto-refund (`processRtoRefund`) is separate: its own key `oms-rto-<id>`, and only after Delhivery confirms `RTO_DELIVERED`.
 
 The order-level part of the check (simplified):
 ```typescript
@@ -84,7 +88,7 @@ if (priorCompletedRefund) {
 ```
 
 ### 3.2 Concurrency Lock and Idempotency
-The app runs as a PM2 cluster, so an in-memory set does not stop two workers. Direct order refunds and manual COD payouts take a DB lock on the order row:
+The app runs as a PM2 cluster, so an in-memory set does not stop two workers. Order refunds, return refunds, manual COD payouts and Cashfree payouts take a DB lock on the order row:
 ```typescript
 // withOrderRefundLock(orderId, fn)
 const claimed = await prisma.order.updateMany({
@@ -109,14 +113,8 @@ if (!hasUtr && !hasEvidence) {
 }
 ```
 
-### 3.5 Approved WhatsApp Templates (KwikEngage `UTILITY` / `GREEN`)
-- Return created (Prepaid): `youthnic_return_created_prepaid` (Meta `4179473279012617`, `Track Return` CTA)
-- Return created (COD): `youthnic_return_created_cod` (Meta `1718387083333191`, `Track Return` CTA, mentions post-pickup refund form)
-- Exchange created: `youthnic_exchange_created` (Meta `2008153870143877`, 2 CTAs: `Track Return` + `Track Exchange`)
-- Return received at hub: `youthnic_return_received` (Meta `1151878771186612`)
-- COD refund form: `youthnic_cod_refund_form` (Meta `1198887202836312`, `Add Refund Details` CTA)
-- Refund processed / RRN update: `youthnic_refund_processed` and `youthnic_refund_rrn_update` (Meta `2078178042869542`, `View Refund Status` CTA)
-- Full payload docs: `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.
+### 3.5 Customer messages
+Which WhatsApp template is sent when, and its approval status: [KWIKENGAGE_WHATSAPP_INTEGRATION.md](KWIKENGAGE_WHATSAPP_INTEGRATION.md) (**Who sends what**). Refund and COD-form updates go into the customer's open support email thread first.
 
 ---
 
@@ -124,7 +122,7 @@ if (!hasUtr && !hasEvidence) {
 
 The `/returns` workspace has three segments only (`frontend/src/return-segments.ts`, `?tab=IN_TRANSIT|RECEIVED|ISSUE`):
 1. **Return in Transit**: pickup booked or moving, not at the warehouse. Shows courier, tracking ID, status and last update. A **Pickup Issue** badge appears after a failed courier attempt/exception or `RETURN_PICKUP_SLA_HOURS` without pickup; then **Cancel & Re-raise** (confirmation modal) and **Reschedule** (Delhivery only) are enabled, otherwise disabled with a tooltip saying why.
-2. **Return Received**: scanned with no issue. Exchange = no refund; prepaid = automatic refund; COD = **COD refund pending** list with `Record COD Refund`.
+2. **Return Received**: scanned with no issue. Exchange = no refund; prepaid = automatic refund of the returned pieces; COD = **COD refund pending** list with `Pay with Cashfree` (admin) or `Record COD Refund`. The row shows a payout that is waiting, failed or on its way, with the reason.
 3. **Received with Issue**: QC PARTIAL/REJECTED. `Decide` opens the owner decision (Full refund, Partial refund with amount, Hold, Reject; reason sent to the customer, internal notes, up to 3 photos).
 3. **Hands-Free Warehouse Scanner Intake**:
    - Waybill input listener triggers submission when the warehouse barcode gun sends `Enter` keypress.
@@ -152,24 +150,11 @@ The `/returns` workspace has three segments only (`frontend/src/return-segments.
 
 ## 6. Size Exchange Replacement Forward Orders (`-EX-FWD`)
 
-When an exchange is initiated:
-1. **Automated Order Provisioning**: The OMS automatically synthesizes and creates a dedicated replacement forward order in the database:
-   - **Order Name**: `{ParentOrder}-EX-FWD` (e.g., `26YOU6128-EX-FWD`)
-   - **Payment Method**: `EXCHANGE` (Price: ₹0, `financialStatus: 'paid'`)
-   - **Revised Size & SKU**: Extracted from customer exchange selection (e.g., Size `S`, SKU `BT216-Geomi-Kattha_S`)
-   - **Status & Operational Queue**: `DISPATCHED` with forward AWB, automatically mapped to **"Ready to Ship"** tab
-2. **Shipment Constraint Safety**: If the carrier forward AWB was already temporarily recorded, the shipment is safely transferred to the forward replacement order with zero constraint collision (`P2002`).
-3. **Cross-Linked Navigation**: The Parent Order Detail workspace provides a direct one-click link to the exchange forward order with a "Ready to Ship" badge, and the forward order links back to the parent.
+The ₹0 replacement `#<order>-EX-FWD` is created once the reverse pickup completes and lands in the Dispatch queue. It is never a sale and never refunded. Full behaviour: [EXCHANGE_ORDERS_INTEGRATION_SPEC.md](EXCHANGE_ORDERS_INTEGRATION_SPEC.md).
 
 ---
 
-## 7. Prepaid Received Returns (DTO / Delivered to Warehouse) & Refund Action
+## 7. Prepaid Received Returns
 
-1. **Warehouse Intake Status**: When reverse tracking transitions to Delivered to Origin (`DTO`) or package arrives, return is marked `QC_PENDING`.
-2. **One-Click QC Approval & Push Refund**: The Returns table displays an **Approve QC & Refund** action button for any received prepaid return. Clicking it calls `POST /api/returns/:id/refund` with `{ approveQc: true }`, approving QC and pushing the automated refund to Shopify in one step.
-3. **Audited Invariant Enforcement**:
-   - Total Prepaid Returns in System: 12
-   - Fully Refunded: 4 (`#26YOU5804`, `#26YOU5867`, `#26YOU5868`, `#26YOU5967`)
-   - In Transit / Scheduled: 6 (`#26YOU6038`, `#26YOU6052`, `#26YOU6056`, `#26YOU6063`, `#26YOU6104`, `#26YOU6166`)
-   - Cancelled: 1 (`#26YOU6141`)
-   - **Received & Unrefunded**: 1 (`#26YOU5892`, Return ID 6, AWB `30100810012681`, received at Surat on 2026-10-16).
+- A clean warehouse check refunds the returned pieces through Shopify at once; the hourly retry picks up failures.
+- **Approve QC & Refund** on `/returns` is for a parcel nobody inspected (`POST /api/returns/:id/refund` with `{ approveQc: true }`).

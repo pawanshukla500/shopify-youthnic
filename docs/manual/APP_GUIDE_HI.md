@@ -123,10 +123,10 @@ Tabs के स्क्रीनशॉट: `03-order-detail-tab-shipment.png` �
 सिर्फ़ तीन segments:
 
 - **Return in Transit** — reverse pickup चल रहा है। **Pickup Issue** badge (failed attempt या 72 घंटे से ज़्यादा): **Cancel & Re-raise** (दोनों courier) और **Reschedule** (सिर्फ़ Delhivery; Velocity के पास API नहीं)।
-- **Return Received** — QC scan साफ़। Prepaid → refund अपने-आप; exchange → replacement order; COD → *COD refund pending* लिस्ट।
+- **Return Received** — QC scan साफ़। Prepaid → refund अपने-आप, सिर्फ़ लौटाए गए pieces का; exchange → replacement order, refund नहीं; COD → *COD refund pending*। Cashfree चालू हो और सारी checks pass हों तो payout अपने-आप जाता है; नहीं तो row पर **Payout waiting** और वजह दिखती है।
 - **Received with Issue** — QC `PARTIAL`/`REJECTED`। **Full / Partial / Hold / Reject** फ़ैसला लें (reason, note, photos के साथ)। ये कभी अपने-आप refund नहीं होते।
 
-RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **Record COD Refund** (masked bank/UPI details + audited **Reveal**)।
+RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (सिर्फ़ admin), **Record COD Refund** (masked bank/UPI details + audited **Reveal**)।
 
 ![Returns](../../../app-screenshots/04-returns.png)
 
@@ -264,17 +264,17 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 
 ### SOP 3 — Returns
 
-1. Order पेज → **Returns** tab → return बनाएँ (items + reason)। कस्टमर को WhatsApp/email (`youthnic_return_created_prepaid` / `_cod`) portal link के साथ मिलता है।
+1. Order पेज → **Returns** tab → return बनाएँ (items + reason)। कस्टमर को WhatsApp/email (`youthnic_return_created_prepaid` / `_cod`) **Track Return** link के साथ मिलता है। COD में refund form तब जाता है जब courier parcel उठा लेता है।
 2. Reverse pickup अपने-आप बुक होता है। **Return in Transit** segment देखते रहें।
 3. **Pickup Issue** badge (fail / 72 घंटे SLA): कस्टमर को एक fix message portal popup के साथ जाता है। फिर भी अटके → **Cancel & Re-raise** (नया AWB, दोनों courier; Velocity का cancel async है, tracking cron verify करता है) या **Reschedule** (सिर्फ़ Delhivery)।
-4. Warehouse QC scan: **approved** → prepaid में refund अपने-आप (`RETURN_REFUND` email में RRN/ARN); **issue** (partial/rejected) → *Received with Issue* segment में मालिक फ़ैसला ले (Full/Partial/Hold/Reject)।
+4. Warehouse QC scan: **approved** → prepaid में refund अपने-आप, सिर्फ़ लौटाए गए pieces का; **issue** (partial/rejected), या system तय न कर पाए कि कौन सा piece लौटा → मालिक फ़ैसला ले (Full/Partial/Hold/Reject)।
 5. **Exchange**: return से (या support desk से) बनता है। Pickup पूरा होने पर Shopify पर `#<order>-EX-FWD` replacement **₹0** पर बनता है और *Ready to Dispatch* में आता है — इसे भेजें, लेकिन यह **sale नहीं, refund भी नहीं**।
 
 ### SOP 4 — Refunds (एक refund का नियम)
 
-- सारे refund रास्ते एक ही DB lock + Shopify check बाँटते हैं: **एक ही ऑर्डर/lines का दूसरा refund मना** हो जाता है, साथ में पहले वाला Ref ID दिखता है। दो बार refund की कोशिश कभी न करें।
-- **Prepaid**: Shopify से refund → RRN/ARN अपने-आप capture → कस्टमर को email (`youthnic_refund_processed`, बाद में `youthnic_refund_rrn_update`)।
-- **COD**: कस्टमर portal पर UPI/bank भरता है → return पर *COD refund pending* → **Record COD Refund** (Reveal audit होता है) → paid चुनें, RRN हो तो डालें।
+- Order refund, return refund, manual COD payout और Cashfree payout एक ही DB lock + Shopify check बाँटते हैं: **एक ही ऑर्डर/lines का दूसरा refund मना** हो जाता है, साथ में पहले वाला Ref ID दिखता है। दो बार refund की कोशिश कभी न करें।
+- **Prepaid**: Shopify से refund → RRN/ARN अपने-आप capture → कस्टमर की support email thread खुली हो तो उसी में, नहीं तो email और WhatsApp (`youthnic_refund_processed`, बाद में `youthnic_refund_rrn_update`)।
+- **COD**: कस्टमर portal पर UPI/bank भरता है → Cashfree से payment (चालू हो और limit के अंदर हो तो अपने-आप; bank account, नाम का mismatch, बड़ी या पुरानी रकम पर admin **Pay with Cashfree** दबाता है), या हाथ से payment → **Record COD Refund** (Reveal audit होता है)। Cashfree payout चल रहा हो तो हाथ से payment कभी न करें। पूरी जानकारी: [`../CASHFREE_PAYOUTS.md`](../CASHFREE_PAYOUTS.md)।
 - Exchange replacement (`-EX-FWD`) कभी refund न करें; वही RTO जिसका Shopify ने refund कर दिया, दोबारा न करें।
 
 ### SOP 5 — Revenue और settlement check (रोज़ / हफ़्ते / महीने)
@@ -303,7 +303,7 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 
 ### SOP 7 — Messages जो आप कभी हाथ से नहीं भेजते
 
-13 approved WhatsApp templates अपने-आप चलते हैं (email के साथ): order confirmed, dispatched, out for delivery, delivered, NDR reschedule, delay apologies, return created (prepaid/COD), exchange created, return received, COD refund form, refund processed, refund RRN update। Emails हमेशा **Youthnic \<contact@youthnic.com\>** से। Template fail हो तो KwikEngage wallet देखें (Troubleshooting)।
+WhatsApp KwikEngage से जाता है। Order confirmed, shipped, delivered और cancelled उसके अपने **Flows** भेजते हैं। App ये भेजता है: out for delivery, delivery attempt fail, courier delay, courier ने parcel नहीं उठाया, return to origin, return/exchange बना, return pickup fail, return मिला, COD refund form, inspection का फ़ैसला, refund हुआ और bank reference। Support email thread खुली हो तो refund और COD form के updates उसी में जाते हैं। `youthnic_rto_alert` 31 Dec 2026 को Meta approval के इंतज़ार में था। Emails हमेशा **Youthnic \<contact@youthnic.com\>** से। पूरी list: [`../KWIKENGAGE_WHATSAPP_INTEGRATION.md`](../KWIKENGAGE_WHATSAPP_INTEGRATION.md)।
 
 ---
 
@@ -329,7 +329,8 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 | PDF की जगह "Label pending" पेज | **Shipment → Refetch label** (Velocity links एक्स्पायर होते हैं; fresh PDF आ जाएगा) |
 | Google Ads / Search Console में `—` | Connect with Google दोबारा; Developer Token का access level देखें (`../GOOGLE_ADS_SEARCH_CONSOLE.md`) |
 | Support Desk से reply नहीं जा रहा | Gmail tab से reconnect करें ताकि `gmail.send` scope वापस आए |
-| WhatsApp templates नहीं पहुँच रहे | **KwikEngage wallet** top-up करें; template `GREEN`/approved है या नहीं देखें |
+| WhatsApp message नहीं पहुँचा | KwikEngage → **Report & Logs → Logs** देखें (accepted का मतलब delivered नहीं); **wallet** top-up करें; template approved है या नहीं देखें |
+| Return पर **Payout waiting** या **Payout failed** | वजह badge के नीचे लिखी है। ठीक करके **Pay with Cashfree**, या हाथ से payment करके **Record COD Refund** |
 | ऑर्डर queue में अटका दिखे | Order Detail → Next Step banner देखें; पहले पेज के sync buttons दबाएँ |
 | पैसा आया पर pending दिखे | Remittance पेज पर UTR ऑर्डर से match होना चाहिए (settlement import या ledger) |
 | Portal पर UPI name नहीं दिखे | Easebuzz Verification keys अभी set नहीं — UPI ID जैसी है वैसी लें और ख़ुद verify करें |
@@ -342,5 +343,7 @@ Stack telemetry, webhook setup (one-click Shopify registration), Delhivery picku
 2. **KwikEngage wallet** top-up + API key rotate।
 3. **Firebase security rules** lockdown।
 4. **Easebuzz Verification Suite keys** — UPI name lookup के लिए।
+5. **COD payouts चालू करें** (Cashfree keys): [`../CASHFREE_PAYOUTS.md`](../CASHFREE_PAYOUTS.md)।
+6. Settings से **एक WhatsApp test** भेजें और KwikEngage में **Delivered** देखें।
 
 *(पूरा तकनीकी हाल: [`../HANDOFF.md`](../HANDOFF.md)।)*

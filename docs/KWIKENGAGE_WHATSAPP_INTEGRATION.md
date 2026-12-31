@@ -1,8 +1,10 @@
 # KwikEngage WhatsApp Integration Documentation & Runbook
 
-**Branch:** `main` (deployed via PR #145 & PR #147)  
+**Branch:** `main` (PR #145, #147, #161)  
 **Repository:** `shopify-youthnic`  
-**Last Verified:** December 29, 2026  
+**Last Verified:** December 31, 2026  
+
+> **Quick read:** the sender is `src/modules/whatsapp/kwikengage.service.ts`; template names are in `src/config/index.ts` (`kwikengage.templates`). Who sends each message: **Who sends what** in section 6. `201` means accepted, not delivered. Never test against customers.
 
 ---
 
@@ -134,7 +136,7 @@ All requests use:
 
 ## 4. Multi-Channel Synchronization (Email + WhatsApp)
 
-Every customer transactional email sent through `Resend` is paired with an equivalent WhatsApp utility message:
+Which email and WhatsApp trigger belong together. Whether the app really sends the WhatsApp message is decided in **Who sends what** (section 6): KwikEngage Flows own order confirmed, shipped, delivered and cancelled. A trigger whose template is not in KwikEngage (`COD_CONFIRMATION`, `IN_TRANSIT`, `SUPPORT_REPLY`) falls back to free text, which WhatsApp delivers only within 24 hours of the customer's last message.
 
 | Lifecycle Stage | Email Template | WhatsApp Trigger | Courier / Link Data |
 | :--- | :--- | :--- | :--- |
@@ -154,25 +156,16 @@ Every customer transactional email sent through `Resend` is paired with an equiv
 
 ---
 
-## 5. Live Testing on Phone Number `919426279142`
+## 5. Testing a send
 
-We have provided a dedicated diagnostic script: `scripts/test-whatsapp-kwikengage.ts`.
+1. In the app: **Settings** → WhatsApp test, to your own number.
+2. In KwikEngage: **Report & Logs → Logs** must show **Delivered**, not only accepted.
 
-### How to Run:
-```bash
-npx tsx scripts/test-whatsapp-kwikengage.ts 919426279142
-```
-
-### Test Results Summary:
-1. **API Key Authentication:** **SUCCESS** (API key is authorized by KwikEngage).
-2. **KwikEngage v2 Schema Validation:** **SUCCESS** (All request fields validated).
-3. **Session Delivery to `919426279142`:**
-   - **Current Status:** `400 Bad Request` — `Over 24 hours since recipient sent message`.
-   - **Instant Fix to receive message now:** Open WhatsApp on `919426279142` and send `"Hi"` to `+91 79849 84563`. Then run the script again. It will deliver immediately.
+`scripts/test-whatsapp-kwikengage.ts <number>` calls the live API with the key in `.env`, so it sends real messages.
 
 ---
 
-## 6. Official Meta WhatsApp Utility Templates (Ready to Copy-Paste)
+## 6. Official Meta WhatsApp Utility Templates
 
 In your **KwikEngage Dashboard** ([app.kwikengage.ai](https://app.kwikengage.ai)), go to:
 **Templates** -> **WhatsApp Templates** -> **Create Template**
@@ -251,7 +244,7 @@ Hi {{1}}, your Youthnic order {{2}} has been successfully delivered! We hope you
 
 ---
 
-### Template 5: `youthnic_transit_delay`
+### Template 5: `youthnic_transit_delay` (not used: delays send `apologies`)
 - **Category:** Utility
 - **Header:** None (or Text: `Shipment Transit Update`)
 - **Body Text:**
@@ -375,7 +368,7 @@ Hi {{1}}, we have initiated the exchange for your Youthnic order {{2}}. Item SKU
 
 ### Templates submitted on 31 Dec 2026
 
-Submitted as **Utility**, English, footer `Youthnic Order Support`. `youthnic_pickup_delayed` is approved; check the other three show **Approved** in KwikEngage before relying on them. A rejected or missing template falls back to free text, which WhatsApp delivers only within 24 hours of the customer's last message. A button uses Click Tracker (`https://tlpn.io/{{1}}`): name, body and button must stay as below, or the send is rejected.
+Submitted as **Utility**, English, footer `Youthnic Order Support`. On the evening of 31 Dec `youthnic_pickup_delayed`, `youthnic_return_pickup_failed` and `youthnic_return_decision` were **Approved** and `youthnic_rto_alert` was still **Pending**. A rejected or missing template falls back to free text, which WhatsApp delivers only within 24 hours of the customer's last message. A button uses Click Tracker (`https://tlpn.io/{{1}}`): name, body and button must stay as below, or the send is rejected.
 
 | Name | Body | Button |
 | --- | --- | --- |
@@ -423,10 +416,11 @@ The old self-hosted WhatsApp gateway is not used: it is off unless `WHATSAPP_GAT
 
 ---
 
-## 7. Production Status & Operational Notes (Verified 2026-12-29)
+## 7. Production status (31 Dec 2026)
 
-- **Branch & deploy:** Merged to `main` via **PR #145 (`f38c137`)** and **PR #147 (`eb429cf`, deploy `52487366607` ✓)**.
-- **Approved `UTILITY` / `GREEN` templates:** **13/13 live** (`HTTP 201` accepted, including 1-CTA `youthnic_cod_refund_form`, `youthnic_refund_rrn_update`, `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, and 2-CTA `youthnic_exchange_created`).
-- **Click Tracker (`https://tlpn.io/{{1}}`) contract:** Always pass `link_tracking: true` on each URL button component plus `meta_data.destination_urls` in button-index order (`[returnTrackUrl]` or `[returnTrackUrl, exchangeTrackUrl]`).
-- **Unit tests:** **37/37 passing** in `tests/kwikengage-and-gokwik.spec.ts` (`tsc --noEmit` clean).
-- **Operator reminders:** Top up the KwikEngage wallet (last seen: `₹ 425.85 | Low Balance`) and rotate `KWIKENGAGE_API_KEY` (present in earlier git history prior to PR #145 redaction).
+- **Approved:** the order, delivery, return, exchange and refund templates above, `apologies`, and three of the four submitted on 31 Dec.
+- **Pending:** `youthnic_rto_alert`.
+- **Not checked:** delivery of a message from production after the `body` component fix.
+- **Click Tracker (`https://tlpn.io/{{1}}`):** pass `link_tracking: true` on each URL button component and `meta_data.destination_urls` in button order.
+- **Operator:** top up the wallet (31 Dec: `₹ 376.8 | Low Balance`) and rotate `KWIKENGAGE_API_KEY`.
+- **Tests:** `tests/kwikengage-and-gokwik.spec.ts`, `tests/whatsapp-lifecycle.spec.ts`.

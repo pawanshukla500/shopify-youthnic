@@ -123,10 +123,10 @@ Tabs के स्क्रीनशॉट: `03-order-detail-tab-shipment.png` �
 सिर्फ़ तीन segments:
 
 - **Return in Transit** — reverse pickup चल रहा है। **Pickup Issue** badge (failed attempt या 72 घंटे से ज़्यादा): **Cancel & Re-raise** (दोनों courier) और **Reschedule** (सिर्फ़ Delhivery; Velocity के पास API नहीं)।
-- **Return Received** — QC scan साफ़। Prepaid → refund अपने-आप, सिर्फ़ लौटाए गए pieces का; exchange → replacement order, refund नहीं; COD → *COD refund pending*। Cashfree चालू हो और सारी checks pass हों तो payout अपने-आप जाता है; नहीं तो row पर **Payout waiting** और वजह दिखती है।
+- **Return Received** — QC scan साफ़। Prepaid → refund अपने-आप, सिर्फ़ लौटाए गए pieces का; exchange → replacement order, refund नहीं; COD → *COD refund pending*। Cashfree चालू हो और सारी checks pass हों तो payout अपने-आप जाता है; कोई check fail हो तो row पर **Payout waiting** और वजह दिखती है। Cashfree बंद हो तो न यह badge दिखता है न Cashfree button: हाथ से payment करके **Record COD Refund** दबाएँ।
 - **Received with Issue** — QC `PARTIAL`/`REJECTED`। **Full / Partial / Hold / Reject** फ़ैसला लें (reason, note, photos के साथ)। ये कभी अपने-आप refund नहीं होते।
 
-RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (सिर्फ़ admin), **Record COD Refund** (masked bank/UPI details + audited **Reveal**)।
+RRN/ARN से search, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (सिर्फ़ admin; जब payouts चालू हों और कस्टमर की details saved हों), **Record COD Refund** (masked bank/UPI details + audited **Reveal**)।
 
 ![Returns](../../../app-screenshots/04-returns.png)
 
@@ -330,7 +330,7 @@ WhatsApp KwikEngage से जाता है। Order confirmed, shipped, deli
 | Google Ads / Search Console में `—` | Connect with Google दोबारा; Developer Token का access level देखें (`../GOOGLE_ADS_SEARCH_CONSOLE.md`) |
 | Support Desk से reply नहीं जा रहा | Gmail tab से reconnect करें ताकि `gmail.send` scope वापस आए |
 | WhatsApp message नहीं पहुँचा | KwikEngage → **Report & Logs → Logs** देखें (accepted का मतलब delivered नहीं); **wallet** top-up करें; template approved है या नहीं देखें |
-| Return पर **Payout waiting** या **Payout failed** | वजह badge के नीचे लिखी है। ठीक करके **Pay with Cashfree**, या हाथ से payment करके **Record COD Refund** |
+| Return पर **Payout waiting** या **Payout failed** | वजह badge के नीचे लिखी है। ठीक करके **Pay with Cashfree** (सिर्फ़ तब दिखता है जब payouts चालू हों और details saved हों), या हाथ से payment करके **Record COD Refund** |
 | ऑर्डर queue में अटका दिखे | Order Detail → Next Step banner देखें; पहले पेज के sync buttons दबाएँ |
 | पैसा आया पर pending दिखे | Remittance पेज पर UTR ऑर्डर से match होना चाहिए (settlement import या ledger) |
 | Portal पर UPI name नहीं दिखे | Easebuzz Verification keys अभी set नहीं — UPI ID जैसी है वैसी लें और ख़ुद verify करें |

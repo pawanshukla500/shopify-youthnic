@@ -123,10 +123,10 @@ Tab screenshots: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-paym
 Three segments only:
 
 - **Return in Transit** — reverse pickup moving. Badges: **Pickup Issue** (failed attempt or >72h since scheduling) with **Cancel & Re-raise** (both couriers) and **Reschedule** (Delhivery only; Velocity has no API).
-- **Return Received** — clean QC scan. Prepaid → refunded by itself, only the returned pieces; exchange → replacement order, no refund; COD → *COD refund pending*. With Cashfree switched on the payout goes by itself when the checks pass; otherwise the row shows **Payout waiting** and why.
+- **Return Received** — clean QC scan. Prepaid → refunded by itself, only the returned pieces; exchange → replacement order, no refund; COD → *COD refund pending*. With Cashfree switched on, the payout goes by itself when the checks pass; when one does not, the row shows **Payout waiting** and why. While it is off there is no badge or Cashfree button: pay by hand and use **Record COD Refund**.
 - **Received with Issue** — QC `PARTIAL`/`REJECTED`. Use **Full / Partial / Hold / Reject** decision with reason, note, photos. Never auto-refunded.
 
-Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (admins), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
+Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (admins; only when payouts are on and the customer's details are stored), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
 
 ![Returns](../../../app-screenshots/04-returns.png)
 
@@ -327,7 +327,7 @@ WhatsApp goes through KwikEngage. Its own **Flows** send order confirmed, shippe
 | Google Ads / Search Console show `—` | Reconnect with Google; check Developer Token access level (`../GOOGLE_ADS_SEARCH_CONSOLE.md`) |
 | Support Desk cannot reply / Gmail tab asks to connect | Reconnect once so the refresh token carries `gmail.send` |
 | WhatsApp message not delivered | KwikEngage → **Report & Logs → Logs** (accepted is not delivered); top up the **wallet**; check the template is approved |
-| Return shows **Payout waiting** or **Payout failed** | The reason is under the badge. Fix it and **Pay with Cashfree**, or pay by hand and **Record COD Refund** |
+| Return shows **Payout waiting** or **Payout failed** | The reason is under the badge. Fix it and **Pay with Cashfree** (shown only with payouts on and details stored), or pay by hand and **Record COD Refund** |
 | An order looks stuck in a queue | Check its Order Detail → Next Step banner; use the page's sync buttons before assuming |
 | Payment shows pending though money arrived | Remittance page: the UTR must be matched to the order (settlement import or ledger) |
 | UPI name not shown on the portal form | Easebuzz Verification Suite keys not configured yet — take the UPI ID as-is and verify manually |

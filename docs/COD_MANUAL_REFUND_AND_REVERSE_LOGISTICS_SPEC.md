@@ -122,7 +122,7 @@ Which WhatsApp template is sent when, and its approval status: [KWIKENGAGE_WHATS
 
 The `/returns` workspace has three segments only (`frontend/src/return-segments.ts`, `?tab=IN_TRANSIT|RECEIVED|ISSUE`):
 1. **Return in Transit**: pickup booked or moving, not at the warehouse. Shows courier, tracking ID, status and last update. A **Pickup Issue** badge appears after a failed courier attempt/exception or `RETURN_PICKUP_SLA_HOURS` without pickup; then **Cancel & Re-raise** (confirmation modal) and **Reschedule** (Delhivery only) are enabled, otherwise disabled with a tooltip saying why.
-2. **Return Received**: scanned with no issue. Exchange = no refund; prepaid = automatic refund of the returned pieces; COD = **COD refund pending** list with `Pay with Cashfree` (admin) or `Record COD Refund`. The row shows a payout that is waiting, failed or on its way, with the reason.
+2. **Return Received**: scanned with no issue. Exchange = no refund; prepaid = automatic refund of the returned pieces; COD = **COD refund pending** list with `Record COD Refund`, plus `Pay with Cashfree` (admin) when payouts are on and the details are stored. With payouts on, the row shows a payout that is waiting, failed or on its way, with the reason.
 3. **Received with Issue**: QC PARTIAL/REJECTED. `Decide` opens the owner decision (Full refund, Partial refund with amount, Hold, Reject; reason sent to the customer, internal notes, up to 3 photos).
 3. **Hands-Free Warehouse Scanner Intake**:
    - Waybill input listener triggers submission when the warehouse barcode gun sends `Enter` keypress.

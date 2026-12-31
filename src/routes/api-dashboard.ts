@@ -10,9 +10,12 @@ import {
 } from '../modules/orders/order-tabs';
 import delhiveryService from '../modules/delhivery/delhivery.service';
 import { isDuplicateDraft, isExchangeReplacement, isRealSaleOrder } from '../modules/accounts/accounts-helpers';
-import { dashboardPeriodRange } from '../modules/accounts/settlement-summary';
+import { dashboardPeriodKey, dashboardPeriodRange } from '../modules/accounts/settlement-summary';
 import { config } from '../config';
 import prisma from '../database/prisma';
+import { parsePositiveInt } from './api-helpers';
+import { cached, clearDataCache } from '../database/data-cache';
+import { omitHeavy } from '../database/report-columns';
 import logger from '../utils/logger';
 import shippingRouterService from '../modules/shipping/shipping-router.service';
 import { isVelocityCourier } from '../utils/courier';
@@ -26,11 +29,10 @@ import {
 } from '../modules/analytics/order-metrics';
 
 // ─── Dashboard Stats & Analytics ─────────────────────────
-let cachedDashboardStats: { data: any; expiresAt: number } | null = null;
-const DASHBOARD_STATS_TTL_MS = 30_000;
+const REPORT_TTL_MS = 30_000;
 
 export function invalidateDashboardStatsCache(): void {
-  cachedDashboardStats = null;
+  clearDataCache();
 }
 
 // ─── Health ──────────────────────────────────────────────
@@ -40,13 +42,15 @@ const handle_get_health = (_req: Request, res: Response) => {
 
 const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<void> => {
   try {
-    const period = typeof req.query.period === 'string' ? req.query.period.toLowerCase() : 'all';
+    const period = dashboardPeriodKey(req.query.period);
+    res.json(await cached(`dashboard:${period}`, REPORT_TTL_MS, () => buildDashboardStats(period), req.query.fresh === 'true'));
+  } catch (error: any) {
+    logger.error('Error calculating dashboard stats', { error: error.message });
+    res.status(500).json({ error: error.message });
+  }
+};
 
-    if (period === 'all' && cachedDashboardStats && Date.now() < cachedDashboardStats.expiresAt && req.query.fresh !== 'true') {
-      res.json(cachedDashboardStats.data);
-      return;
-    }
-
+async function buildDashboardStats(period: string) {
     const now = new Date();
     const range = dashboardPeriodRange(period, now);
     const orderWhere: any = range.gte || range.lt ? { shopifyCreatedAt: range } : {};
@@ -55,7 +59,8 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const [allOrders, latestSettlement] = await Promise.all([
       prisma.order.findMany({
         where: orderWhere,
-        include: { items: true, shipment: true, returns: { include: { items: true } } },
+        omit: omitHeavy.order,
+        include: { items: true, shipment: { omit: omitHeavy.shipment }, returns: { omit: omitHeavy.return, include: { items: true } } },
         orderBy: { shopifyCreatedAt: 'desc' },
       }),
       prisma.gatewaySettlementBatch.findFirst({
@@ -175,7 +180,8 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
     const openOrders = hasRangeFilter
       ? await prisma.order.findMany({
           where: { status: { notIn: [...DISPATCH_SLA_CLOSED_STATUSES] as any } },
-          include: { shipment: true, returns: true },
+          omit: omitHeavy.order,
+          include: { shipment: { omit: omitHeavy.shipment }, returns: { omit: omitHeavy.return } },
         })
       : allOrders;
     const readyToDispatch = openOrders.filter((o) => classifyOrderTab(o) === 'dispatch').length;
@@ -574,19 +580,8 @@ const handle_get_dashboard_stats = async (req: Request, res: Response): Promise<
       },
     };
 
-    if (period === 'all') {
-      cachedDashboardStats = {
-        data: payload,
-        expiresAt: Date.now() + DASHBOARD_STATS_TTL_MS,
-      };
-    }
-
-    res.json(payload);
-  } catch (error: any) {
-    logger.error('Error calculating dashboard stats', { error: error.message });
-    res.status(500).json({ error: error.message });
-  }
-};
+    return payload;
+}
 
 // ─── Reports & Analytics (Financial P&L, Couriers, State Breakdown, Account Strategist, Distribution) ───
 const handle_get_reports_analytics = async (req: Request, res: Response): Promise<void> => {
@@ -601,7 +596,7 @@ const handle_get_reports_analytics = async (req: Request, res: Response): Promis
     const accountsLimit = req.query.accountsLimit ? Math.max(1, Math.min(500, parseInt(String(req.query.accountsLimit), 10) || 50)) : 50;
     const accountsAll = req.query.accountsAll === 'true' || req.query.accountsAll === '1';
 
-    const report = await analyticsService.computeComprehensiveAnalyticsReport({
+    const options = {
       startDate,
       endDate,
       dateBasis,
@@ -611,8 +606,8 @@ const handle_get_reports_analytics = async (req: Request, res: Response): Promis
       accountsPage,
       accountsLimit,
       accountsAll,
-    });
-    res.json(report);
+    } as const;
+    res.json(await cached(`analytics:${JSON.stringify(options)}`, REPORT_TTL_MS, () => analyticsService.computeComprehensiveAnalyticsReport(options)));
   } catch (error: any) {
     logger.error('Error generating analytics report', { error: error.message });
     res.status(400).json({ error: error.message });
@@ -634,7 +629,7 @@ const handle_post_reports_distribute = async (req: AuthenticatedRequest, res: Re
 
 const handle_get_reports_distribution_history = async (req: Request, res: Response): Promise<void> => {
   try {
-    const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 20;
+    const limit = parsePositiveInt(req.query.limit) ?? 20;
     const history = await analyticsService.getDistributionHistory(limit);
     res.json({ success: true, history });
   } catch (error: any) {

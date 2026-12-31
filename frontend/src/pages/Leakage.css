@@ -49,3 +49,5 @@
 .leak-causes strong { color: var(--ink); }
 
 .leak-why { min-width: 200px; max-width: 280px; }
+
+.leak-more { display: flex; justify-content: center; padding: 12px; }

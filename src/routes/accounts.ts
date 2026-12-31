@@ -487,7 +487,7 @@ router.post('/provider-bills/sync', async (req: AuthenticatedRequest, res: Respo
     res.json({ sync, month: targetMonth, rows });
   } catch (error: any) {
     logger.error('Provider bills API sync failed', { error: error.message });
-    res.status(500).json({ error: error.message });
+    res.status(error.message.startsWith('Month must be') ? 400 : 500).json({ error: error.message });
   }
 });
 
@@ -564,9 +564,15 @@ router.post('/report/email', async (req: AuthenticatedRequest, res: Response): P
   }
 });
 
+// Express 4 does not catch a rejected handler, so each read handles its own failure.
 router.get('/settings', async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const [to, cc] = await Promise.all([getReportRecipients(), getReportCcRecipients()]);
-  res.json({ recipients: to, ccRecipients: cc, reportDay: config.accounts.reportDayOfMonth });
+  try {
+    const [to, cc] = await Promise.all([getReportRecipients(), getReportCcRecipients()]);
+    res.json({ recipients: to, ccRecipients: cc, reportDay: config.accounts.reportDayOfMonth });
+  } catch (error: any) {
+    logger.error('Failed to read accounts settings', { error: error.message });
+    res.status(500).json({ error: 'Could not load the settings' });
+  }
 });
 
 router.put('/settings', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -598,9 +604,12 @@ router.post('/import', async (req: AuthenticatedRequest, res: Response): Promise
 
     // Strict duplicate check unless explicitly overridden with force: true
     if (!force) {
+      // An upload that read no rows (wrong columns, empty file) counted nothing, so it never blocks.
+      const readRows = { rowCount: { gt: 0 } };
+
       // 1. Exact file name match
       let existing = await prisma.reconciliationImport.findFirst({
-        where: { fileName: cleanFileName },
+        where: { ...readRows, fileName: cleanFileName },
         orderBy: { createdAt: 'desc' },
       });
 
@@ -610,6 +619,7 @@ router.post('/import', async (req: AuthenticatedRequest, res: Response): Promise
         if (refMatch) {
           existing = await prisma.reconciliationImport.findFirst({
             where: {
+              ...readRows,
               fileName: { contains: refMatch[1] },
             },
             orderBy: { createdAt: 'desc' },
@@ -617,11 +627,12 @@ router.post('/import', async (req: AuthenticatedRequest, res: Response): Promise
         }
       }
 
-      // 3. User provided remittanceRef match
-      if (!existing && defaults?.remittanceRef) {
-        const ref = String(defaults.remittanceRef).trim();
+      // 3. User provided remittanceRef match. A blank or very short one would match unrelated files.
+      const ref = String(defaults?.remittanceRef ?? '').trim();
+      if (!existing && ref.length >= 6) {
         existing = await prisma.reconciliationImport.findFirst({
           where: {
+            ...readRows,
             fileName: { contains: ref },
           },
           orderBy: { createdAt: 'desc' },
@@ -691,8 +702,13 @@ router.post('/import', async (req: AuthenticatedRequest, res: Response): Promise
 });
 
 router.get('/imports', async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const imports = await prisma.reconciliationImport.findMany({ orderBy: { createdAt: 'desc' }, take: 250 });
-  res.json(imports);
+  try {
+    const imports = await prisma.reconciliationImport.findMany({ orderBy: { createdAt: 'desc' }, take: 250 });
+    res.json(imports);
+  } catch (error: any) {
+    logger.error('Failed to list imports', { error: error.message });
+    res.status(500).json({ error: 'Could not load the import history' });
+  }
 });
 
 router.get('/gmail/status', async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -898,7 +914,7 @@ router.get('/ledger/trial-balance', async (req: AuthenticatedRequest, res: Respo
 router.get('/ledger/vouchers', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const period = typeof req.query.period === 'string' ? req.query.period : undefined;
-    const limit = parseInt(String(req.query.limit || '50'), 10);
+    const limit = Math.min(parsePositiveInt(req.query.limit) ?? 50, 500);
     const vouchers = await prisma.journalEntry.findMany({
       where: period ? { accountingPeriod: period } : undefined,
       include: {
@@ -1005,7 +1021,7 @@ router.post('/bank-statement/upload', async (req: AuthenticatedRequest, res: Res
 
 router.get('/bank-statement/lines', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const limit = parseInt(String(req.query.limit || '50'), 10);
+    const limit = Math.min(parsePositiveInt(req.query.limit) ?? 50, 500);
     const status = req.query.status;
     if (status !== undefined && (typeof status !== 'string' ||
       !Object.values(BankReconciliationStatus).includes(status as BankReconciliationStatus))) {
@@ -1028,7 +1044,7 @@ router.get('/bank-statement/lines', async (req: AuthenticatedRequest, res: Respo
 // ─── Phase 3: Payment Gateway Batches ─────────────────────────
 router.get('/gateway/batches', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const limit = Math.min(100, parseInt(req.query.limit as string) || 50);
+    const limit = Math.min(parsePositiveInt(req.query.limit) ?? 50, 100);
     const batches = await prisma.gatewaySettlementBatch.findMany({
       orderBy: { settlementDate: 'desc' },
       take: limit,

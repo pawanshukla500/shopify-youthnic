@@ -94,7 +94,7 @@ export function Dashboard() {
     refetchInterval: 60_000,
   })
 
-  const leakage = useQuery({ queryKey: ['leakage', period], queryFn: () => getLeakage(period), retry: false }).data?.summary
+  const leakage = useQuery({ queryKey: ['leakage', period, 'summary'], queryFn: () => getLeakage(period, true), retry: false }).data?.summary
 
   // Queue modal query (only runs while queueModal is open)
   const queueQuery = useQuery<Order[]>({

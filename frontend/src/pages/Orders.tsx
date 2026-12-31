@@ -1,7 +1,7 @@
-import { useMemo, useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  getOrders,
+  getOrderPage,
   apiError,
   api,
   confirmOrder,
@@ -19,8 +19,10 @@ import {
   syncDispatchTags,
   syncNdrStatuses,
 } from '../shared/api'
+import type { OrderPage } from '../shared/api'
+import { matchesOrderFilters, orderListMetrics } from '../../../src/modules/orders/order-list'
 import { ORDER_TABS, tabForStatus, formatDate, formatMoney, labelize, isVelocityCourier, type OrderTabKey } from '../shared/lib'
-import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isManifestRejected, isExchangeForward, exchangeParentName, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
+import { classifyOrderTab, hasConfirmedTag, hasDispatchThisTag, isActiveNdrOrder, isApprovedForDispatch, isCodConfirmed as codConfirmedTag, isHighRtoCancel, isExchangeForward, exchangeParentName, isPrepaidOrder as prepaidOrder, prioritizeOrdersForDispatch } from '../../../src/modules/orders/order-tabs'
 import { getOrderTabCounts } from '../shared/api'
 import { Button, EmptyState, ErrorBox, FormField, Icon, LoadingState, PageIntro, Panel, StatusBadge, useDocumentTitle, useToast } from '../components/UI'
 import { OrderLogisticsActions } from '../components/OrderLogisticsActions'
@@ -192,9 +194,28 @@ export function Orders() {
   const [showPickupModal, setShowPickupModal] = useState(false)
   const [isSubmittingPickup, setIsSubmittingPickup] = useState(false)
 
+  // The server filters and pages the list, so wait for typing to pause before asking.
+  const [listSearch, setListSearch] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setListSearch(search.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  // A new tab, filter or search starts again at page 1.
+  const filterKey = JSON.stringify([activeTab, channelFilter, selectedState, listSearch, pageSize])
+  const [pageFilterKey, setPageFilterKey] = useState(filterKey)
+  if (pageFilterKey !== filterKey) {
+    setPageFilterKey(filterKey)
+    setPage(1)
+  }
+
+  const listParams = { tab: activeTab, channel: channelFilter, state: selectedState, search: listSearch, page, pageSize }
   const query = useQuery({
-    queryKey: ['orders', activeTab],
-    queryFn: () => getOrders(activeTab === 'all' ? '' : { tab: activeTab }),
+    queryKey: ['orders', 'page', listParams],
+    queryFn: () => getOrderPage(listParams),
+    // Keep the rows on screen while paging or filtering, but never show another tab's rows.
+    placeholderData: (previous, previousQuery) =>
+      (previousQuery?.queryKey[2] as typeof listParams | undefined)?.tab === activeTab ? previous : undefined,
     retry: false,
   })
 
@@ -239,6 +260,33 @@ export function Orders() {
     }
   }, [searchParams])
 
+  // Moves a just-dispatched row on screen at once; the refetch that follows confirms it.
+  const showAsDispatched = (orderId: number, waybillNumber: string, courier: string) =>
+    queryClient.setQueriesData<OrderPage>({ queryKey: ['orders', 'page'] }, (old) =>
+      old && {
+        ...old,
+        orders: old.orders.map((item) =>
+          item.id === orderId
+            ? ({
+                ...item,
+                status: 'DISPATCHED',
+                dispatchedAt: new Date().toISOString(),
+                shipment: {
+                  ...(item.shipment || {}),
+                  id: item.shipment?.id || 0,
+                  orderId: item.id,
+                  status: 'CREATED',
+                  waybillNumber,
+                  courier,
+                  trackingStatus: 'Label generated',
+                  errorMessage: null,
+                },
+              } as Order)
+            : item
+        ),
+      }
+    )
+
   // Single order dispatch action
   const handleSingleDispatch = async (orderId: number, courier?: 'Delhivery' | 'Velocity' | 'auto') => {
     if (dispatchingIds.has(orderId)) return
@@ -249,28 +297,7 @@ export function Orders() {
       const waybillNumber = res.data.waybillNumber || 'Assigned'
       toast.toast('success', `Order dispatched · ${courierName} AWB: ${waybillNumber}`)
       // Real-time optimistic update: order immediately moves from Dispatch to Ready to Ship
-      queryClient.setQueriesData<Order[]>({ queryKey: ['orders'] }, (old) => {
-        if (!Array.isArray(old)) return old
-        return old.map((item) =>
-          item.id === orderId
-            ? {
-                ...item,
-                status: 'DISPATCHED',
-                dispatchedAt: new Date().toISOString(),
-                shipment: {
-                  ...(item.shipment || {}),
-                  id: item.shipment?.id || 0,
-                  orderId: item.id,
-                  status: 'CREATED',
-                  waybillNumber,
-                  courier: courierName,
-                  trackingStatus: 'Label generated',
-                  errorMessage: null,
-                },
-              }
-            : item
-        ) as Order[]
-      })
+      showAsDispatched(orderId, waybillNumber, courierName)
       await queryClient.invalidateQueries({ queryKey: ['orders'] })
     } catch (err: any) {
       toast.toast('error', apiError(err))
@@ -511,110 +538,24 @@ export function Orders() {
     }
   }, [showPickupModal, orderToCancel, orderToDelete, isSubmittingPickup, isCancelling, isDeleting])
 
-  // Extract unique customer states for the State dropdown filter
-  const uniqueStates = useMemo(() => {
-    const states = new Set<string>()
-    for (const o of query.data ?? []) {
-      if (o.customerState) states.add(o.customerState.trim())
-    }
-    return Array.from(states).sort()
-  }, [query.data])
-
-  // Filter logic across search (order #, customer, state, city, pincode, waybill, tags, SKU, item title), status, state, and payment streams
-  const filtered = useMemo(() => {
-    let list = query.data ?? []
-
-    // 1. Channel Filter (Delhivery One Pending AWB + 3-way payment receiving + prepaid urgent dispatch + needs dispatch + SLA delayed + NDR)
-    if (channelFilter === 'DELHIVERY_PENDING_AWB') {
-      list = list.filter(
-        (o) =>
-          (!o.shipment?.waybillNumber || isManifestRejected(o)) &&
-          o.fulfillmentStatus !== 'fulfilled' &&
-          o.status !== 'CANCELLED'
-      )
-    } else if (channelFilter === 'PREPAID_PENDING' || channelFilter === 'NEEDS_DISPATCH') {
-      list = list.filter((o) => isDispatchNeeded(o))
-    } else if (channelFilter === 'DELAYED_DISPATCH') {
-      list = list.filter((o) => o.isDispatchOverdue)
-    } else if (channelFilter === 'NDR') {
-      list = list.filter((o) => isActiveNdrOrder(o))
-    } else if (channelFilter === 'EXCHANGE') {
-      list = list.filter((o) => isExchangeForward(o))
-    } else if (channelFilter === 'COD') {
-      list = list.filter((o) => !isPrepaidOrder(o) && !isExchangeForward(o))
-    } else if (channelFilter === 'GOKWIK') {
-      list = list.filter((o) => {
-        if (!isPrepaidOrder(o) || isExchangeForward(o)) return false
-        const gw = (o.paymentGateway || '').toLowerCase()
-        const sc = (o.salesChannel || '').toLowerCase()
-        const tags = (o.tags || '').toLowerCase()
-        const prov = (o.paymentProvider || '').toLowerCase()
-        const agg = (o.paymentAggregator || '').toLowerCase()
-        if (gw.includes('phonepe') || gw.includes('phone_pe') || prov.includes('phonepe')) return false
-        return gw.includes('gokwik') || gw.includes('kwik') || gw.includes('easebuzz') || sc.includes('gokwik') || tags.includes('gokwik') || prov.includes('gokwik') || prov.includes('easebuzz') || agg.includes('gokwik')
-      })
-    } else if (channelFilter === 'PHONEPE') {
-      list = list.filter((o) => {
-        if (!isPrepaidOrder(o) || isExchangeForward(o)) return false
-        const gw = (o.paymentGateway || '').toLowerCase()
-        const tags = (o.tags || '').toLowerCase()
-        const agg = (o.paymentAggregator || '').toLowerCase()
-        const prov = (o.paymentProvider || '').toLowerCase()
-        return gw.includes('phonepe') || gw.includes('phone_pe') || tags.includes('phonepe') || agg.includes('phonepe') || prov.includes('phonepe')
-      })
-    }
-
-    // 2. State Filter
-    if (selectedState) {
-      list = list.filter(
-        (o) => (o.customerState || '').trim().toLowerCase() === selectedState.toLowerCase()
-      )
-    }
-
-    // 3. Search filter across all order and SKU / product details / tags
-    const needle = search.trim().toLowerCase()
-    if (!needle) return list
-
-    return list.filter((order) => {
-      const topFields = [
-        order.shopifyOrderName,
-        order.shopifyOrderId,
-        order.customerName,
-        order.customerPhone,
-        order.customerEmail,
-        order.customerCity,
-        order.customerState,
-        order.customerPincode,
-        order.salesChannel,
-        order.paymentGateway,
-        order.tags,
-        order.shipment?.waybillNumber,
-      ].some((value) => value?.toLowerCase().includes(needle))
-
-      if (topFields) return true
-
-      // Match item SKU, title, variant
-      const itemMatch = (order.items || []).some(
-        (item) =>
-          item.sku?.toLowerCase().includes(needle) ||
-          item.title?.toLowerCase().includes(needle) ||
-          item.variantTitle?.toLowerCase().includes(needle)
-      )
-
-      return itemMatch
-    })
-  }, [query.data, channelFilter, selectedState, search])
-
-  useEffect(() => {
-    setPage(1)
-  }, [activeTab, channelFilter, selectedState, search, pageSize])
-
-  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1
+  const displayedOrders = query.data?.orders ?? []
+  const total = query.data?.total ?? 0
+  const uniqueStates = query.data?.states ?? []
+  const metrics = query.data?.metrics ?? orderListMetrics([])
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(total / pageSize)) : 1
   const currentPage = Math.min(page, totalPages)
-  const displayedOrders = useMemo(
-    () => (pageSize > 0 ? filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize) : filtered),
-    [filtered, currentPage, pageSize]
-  )
+
+  // Ticked rows can be on another page, so remember every row that has been on screen.
+  const seenOrders = useRef(new Map<number, Order>())
+  for (const order of displayedOrders) seenOrders.current.set(order.id, order)
+  /** Ticked orders that still match the current tab and filters. */
+  const selectedOrders = () =>
+    Array.from(selectedOrderIds, (id) => seenOrders.current.get(id)).filter(
+      (order): order is Order =>
+        order !== undefined &&
+        (activeTab === 'all' || classifyOrderTab(order) === activeTab) &&
+        matchesOrderFilters(order, { channel: channelFilter, state: selectedState, search })
+    )
 
   // Checkbox selection state (operates on currently visible page rows)
   const isAllSelected = displayedOrders.length > 0 && displayedOrders.every((o) => selectedOrderIds.has(o.id))
@@ -638,107 +579,6 @@ export function Orders() {
     }
     setSelectedOrderIds(next)
   }
-
-  // Summary counts and amounts
-  const metrics = useMemo(() => {
-    const all = query.data ?? []
-    let totalAmt = 0
-    let codAmt = 0
-    let codCount = 0
-    let gokwikAmt = 0
-    let gokwikCount = 0
-    let phonepeAmt = 0
-    let phonepeCount = 0
-    let totalShippingCost = 0
-    let needsDispatchCount = 0
-    let delayedDispatchCount = 0
-    let ndrCount = 0
-    let ndrVelocityCount = 0
-    let ndrDelhiveryCount = 0
-    let pendingAwbCount = 0
-    let exchangeCount = 0
-
-    for (const o of all) {
-      if (
-        (!o.shipment?.waybillNumber || isManifestRejected(o)) &&
-        o.fulfillmentStatus !== 'fulfilled' &&
-        o.status !== 'CANCELLED'
-      ) {
-        pendingAwbCount++
-      }
-      if (isDispatchNeeded(o)) {
-        needsDispatchCount++
-      }
-      if (o.isDispatchOverdue) {
-        delayedDispatchCount++
-      }
-      if (isActiveNdrOrder(o)) {
-        ndrCount++
-        if (isVelocityCourier(o.shipment?.courier, o.shipment?.labelUrl, o.shipment?.waybillNumber)) {
-          ndrVelocityCount++
-        } else {
-          ndrDelhiveryCount++
-        }
-      }
-
-      totalShippingCost += o.estimatedShippingCost || 106.44
-      // A free replacement costs freight but is not a sale.
-      if (isExchangeForward(o)) {
-        exchangeCount++
-        continue
-      }
-      totalAmt += o.totalAmount || 0
-      const isCod = o.paymentMethod === 'COD' || o.shipment?.paymentMode === 'COD'
-      const gw = (o.paymentGateway || '').toLowerCase()
-      const sc = (o.salesChannel || '').toLowerCase()
-      const tags = (o.tags || '').toLowerCase()
-      const agg = (o.paymentAggregator || '').toLowerCase()
-      const prov = (o.paymentProvider || '').toLowerCase()
-
-      if (isCod) {
-        codCount++
-        codAmt += o.totalAmount || 0
-      } else if (gw.includes('phonepe') || gw.includes('phone_pe') || tags.includes('phonepe') || agg.includes('phonepe') || prov.includes('phonepe')) {
-        phonepeCount++
-        phonepeAmt += o.totalAmount || 0
-      } else if (
-        gw.includes('gokwik') ||
-        gw.includes('kwik') ||
-        gw.includes('easebuzz') ||
-        sc.includes('gokwik') ||
-        tags.includes('gokwik') ||
-        (o.paymentProvider || '').toLowerCase().includes('gokwik') ||
-        (o.paymentProvider || '').toLowerCase().includes('easebuzz') ||
-        (o.paymentAggregator || '').toLowerCase().includes('gokwik')
-      ) {
-        gokwikCount++
-        gokwikAmt += o.totalAmount || 0
-      }
-    }
-
-    const avgShippingCost = all.length > 0 ? totalShippingCost / all.length : 0
-
-    return {
-      totalCount: all.length,
-      totalAmt,
-      codCount,
-      codAmt,
-      gokwikCount,
-      gokwikAmt,
-      phonepeCount,
-      phonepeAmt,
-      prepaidPendingCount: needsDispatchCount,
-      needsDispatchCount,
-      delayedDispatchCount,
-      ndrCount,
-      ndrVelocityCount,
-      ndrDelhiveryCount,
-      pendingAwbCount,
-      exchangeCount,
-      totalShippingCost,
-      avgShippingCost,
-    }
-  }, [query.data])
 
   // CSV Report Generator with full details & UTF-8 BOM
   const exportCsv = (ordersToExport: Order[]) => {
@@ -827,11 +667,25 @@ export function Orders() {
     toast.toast('success', `Exported ${ordersToExport.length} orders report to CSV.`)
   }
 
+  // The report covers every matching order, so fetch them only when it is asked for.
+  const [isExporting, setIsExporting] = useState(false)
+  const handleExport = async () => {
+    if (selectedOrderIds.size > 0) return exportCsv(selectedOrders())
+    setIsExporting(true)
+    try {
+      exportCsv((await getOrderPage({ ...listParams, search: search.trim(), page: 1, pageSize: 0 })).orders)
+    } catch (err: any) {
+      toast.toast('error', apiError(err))
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   // Bulk Dispatch action: Processes orders sequentially one-by-one in real-time,
   // moving each successfully manifested order into Ready to Ship immediately,
   // while surfacing individual carrier/Velocity error responses without blocking.
   const handleBulkDispatch = async (courierChoice?: 'Delhivery' | 'Velocity' | 'auto') => {
-    const selected = filtered.filter((o) => selectedOrderIds.has(o.id))
+    const selected = selectedOrders()
     const hasLiveAwb = (o: Order) =>
       Boolean(o.shipment?.waybillNumber) && !['ERROR', 'CANCELLED'].includes(o.shipment?.status || '')
     const candidateOrders = selected.filter(
@@ -886,28 +740,7 @@ export function Orders() {
 
           // Real-time optimistic update of React Query order cache so the order
           // immediately leaves Dispatch and appears in Ready to Ship!
-          queryClient.setQueriesData<Order[]>({ queryKey: ['orders'] }, (old) => {
-            if (!Array.isArray(old)) return old
-            return old.map((item) =>
-              item.id === order.id
-                ? {
-                    ...item,
-                    status: 'DISPATCHED',
-                    dispatchedAt: new Date().toISOString(),
-                    shipment: {
-                      ...(item.shipment || {}),
-                      id: item.shipment?.id || 0,
-                      orderId: item.id,
-                      status: 'CREATED',
-                      waybillNumber,
-                      courier: courierName,
-                      trackingStatus: 'Label generated',
-                      errorMessage: null,
-                    },
-                  }
-                : item
-            ) as Order[]
-          })
+          showAsDispatched(order.id, waybillNumber, courierName)
         } catch (err: any) {
           failedCount++
           const errorMsg = apiError(err)
@@ -947,11 +780,10 @@ export function Orders() {
 
   // Bulk Confirm Orders action (confirms both Prepaid and COD orders with #CONFIRMED tag)
   const handleBulkConfirmCod = async () => {
-    const candidateOrders = filtered.filter((o) => {
+    const candidateOrders = selectedOrders().filter((o) => {
       const hasLiveAwb =
         Boolean(o.shipment?.waybillNumber) && !['ERROR', 'CANCELLED'].includes(o.shipment?.status || '')
       return (
-        selectedOrderIds.has(o.id) &&
         !isApprovedForDispatch(o) &&
         !isHighRtoCancel(o) &&
         ['NEW', 'DISPATCH_PENDING'].includes(o.status) &&
@@ -984,7 +816,7 @@ export function Orders() {
 
   // Bulk Payment Verification action
   const handleBulkVerify = async () => {
-    const candidateOrders = filtered.filter((o) => selectedOrderIds.has(o.id) && !o.paymentVerified)
+    const candidateOrders = selectedOrders().filter((o) => !o.paymentVerified)
     if (!candidateOrders.length) {
       toast.toast('success', 'All selected orders are already verified.')
       return
@@ -1250,14 +1082,17 @@ export function Orders() {
           <button
             type="button"
             className="btn-export"
-            onClick={() => exportCsv(selectedOrderIds.size > 0 ? filtered.filter((o) => selectedOrderIds.has(o.id)) : filtered)}
+            onClick={handleExport}
+            disabled={isExporting}
             title="Download CSV report of orders"
           >
             <Icon name="download" size={14} />
             <span>
-              {selectedOrderIds.size > 0
+              {isExporting
+                ? 'Preparing report…'
+                : selectedOrderIds.size > 0
                 ? `Export selected (${selectedOrderIds.size})`
-                : `Export report (${filtered.length})`}
+                : `Export report (${total})`}
             </span>
           </button>
         </div>
@@ -1619,14 +1454,14 @@ export function Orders() {
             </select>
 
             <div className="filter-count" aria-live="polite">
-              <strong>{filtered.length}</strong>
+              <strong>{total}</strong>
               <span>orders</span>
             </div>
           </div>
         </div>
         {query.isLoading ? (
           <LoadingState label="Loading orders with SKUs and images…" />
-        ) : filtered.length ? (
+        ) : total ? (
           <>
           <div className="table-wrap orders-table-wrap">
             <table className="data-table orders-table">
@@ -1900,10 +1735,10 @@ export function Orders() {
               </tbody>
             </table>
           </div>
-          {filtered.length > 25 && (
+          {total > 25 && (
             <div className="orders-pagination-bar">
               <span className="orders-pagination-info">
-                Showing {pageSize > 0 ? `${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, filtered.length)}` : `1–${filtered.length}`} of {filtered.length} orders
+                Showing {pageSize > 0 ? `${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, total)}` : `1–${total}`} of {total} orders
               </span>
               <div className="orders-pagination-controls">
                 <div className="orders-page-size-group" role="group" aria-label="Rows per page">
@@ -1925,7 +1760,7 @@ export function Orders() {
                       type="button"
                       className="orders-page-btn"
                       disabled={currentPage <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      onClick={() => setPage(Math.max(1, currentPage - 1))}
                     >
                       Prev
                     </button>
@@ -1934,7 +1769,7 @@ export function Orders() {
                       type="button"
                       className="orders-page-btn"
                       disabled={currentPage >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
                     >
                       Next
                     </button>
@@ -2061,7 +1896,7 @@ export function Orders() {
           <button
             type="button"
             className="bulk-btn bulk-btn-secondary"
-            onClick={() => exportCsv(filtered.filter((o) => selectedOrderIds.has(o.id)))}
+            onClick={() => exportCsv(selectedOrders())}
             title="Export selected orders as CSV"
           >
             <Icon name="download" size={15} />

@@ -1,4 +1,6 @@
 import prisma from '../../database/prisma';
+import { cached, clearDataCache } from '../../database/data-cache';
+import { matchesOrderFilters, orderListMetrics, orderListStates, type OrderListFilters, type OrderListRow } from './order-list';
 import { config } from '../../config';
 import { pickupActionState, syncExchangeForwardAwbForReplacement } from '../returns/return-tracking';
 import shopifyService from '../shopify/shopify.service';
@@ -20,7 +22,7 @@ import {
 import { queueManifestForPickup } from '../delhivery/pickup-batch.service';
 import omsGuruSyncService from '../omsguru/omsguru-sync.service';
 import logger from '../../utils/logger';
-import { Order } from '@prisma/client';
+import { Order, Prisma } from '@prisma/client';
 import { ShopifyOrderWebhook } from '../../types';
 import {
   DISPATCH_THIS_TAG,
@@ -155,11 +157,32 @@ export function resolveOrderTabFilter(tab?: string): {
   if (!tab || tab === 'all') return {};
   return { statuses: resolveOrderTabStatuses(tab), hasWaybill: resolveOrderTabWaybill(tab) };
 }
-class OrderService {
-  private tabCountsCache: { data: Record<OrderTab, number> & { byStatus: Record<string, number> }; expiresAt: number } | null = null;
+// The columns the list rules read; fetching no others more than halves the full-table read.
+const listShipmentColumns = {
+  status: true, waybillNumber: true, trackingStatus: true, trackingLocation: true, trackingUpdatedAt: true,
+  courier: true, errorMessage: true, codRemitted: true, labelUrl: true, paymentMode: true,
+} satisfies Prisma.ShipmentSelect;
+const listColumns = {
+  id: true, status: true, shopifyOrderId: true, shopifyOrderName: true, shopifyCreatedAt: true, confirmedAt: true,
+  paymentMethod: true, paymentGateway: true, paymentProvider: true, paymentAggregator: true, paymentVerified: true,
+  paymentVerificationSource: true, paymentReceivedAt: true, paymentReceivedUtr: true, accountsClosedAt: true, deliveredAt: true,
+  financialStatus: true, fulfillmentStatus: true, salesChannel: true, tags: true, totalAmount: true,
+  customerName: true, customerPhone: true, customerEmail: true, customerCity: true, customerState: true, customerPincode: true,
+  items: { select: { sku: true, title: true, variantTitle: true } },
+  shipment: { select: listShipmentColumns },
+  returns: { select: { returnStatus: true, isExchange: true } },
+} satisfies Prisma.OrderSelect;
 
+// A field added to the rules' row types fails the build here until it is fetched above.
+type Unfetched =
+  | Exclude<keyof OrderListRow, keyof typeof listColumns | 'isDispatchOverdue' | 'estimatedShippingCost'>
+  | Exclude<keyof NonNullable<OrderListRow['shipment']>, keyof typeof listShipmentColumns | 'trackingHistory'>;
+const everyRuleFieldIsFetched: [Unfetched] extends [never] ? true : Unfetched = true;
+void everyRuleFieldIsFetched;
+
+class OrderService {
   public clearTabCountsCache(): void {
-    this.tabCountsCache = null;
+    clearDataCache();
   }
 
   /**
@@ -2579,32 +2602,84 @@ await prisma.syncLog.create({
     const deferPagination = Boolean(
       classifyTab || filter === 'PREPAID_DISPATCH' || filter === 'DELAYED_DISPATCH' || filter === 'NDR'
     );
-    const orders = await prisma.order.findMany({
-      where,
-      include: { items: true, shipment: true, returns: true },
-      orderBy: { shopifyCreatedAt: 'desc' },
-      // Pagination is applied after tab classification so a limit cannot
-      // drop an order that belongs in this queue but sits later in the table.
-      take: deferPagination ? undefined : limit,
-      skip: deferPagination ? undefined : offset,
-    });
+    const include = { items: true, shipment: true, returns: true };
+    const orderBy = { shopifyCreatedAt: 'desc' as const };
+    if (!deferPagination) {
+      const orders = await prisma.order.findMany({ where, include, orderBy, take: limit, skip: offset });
+      return orders.map((o) => this.enrichOrderMetadata(o));
+    }
 
-    let mapped = orders.map((o) => this.enrichOrderMetadata(o));
-    if (classifyTab) {
-      mapped = mapped.filter((order) => classifyOrderTab(order) === classifyTab);
-    }
+    // Pagination comes after classification, so a limit cannot drop an order that sits later in
+    // the table. A tab queue narrows nothing in the database, so decide who is in it from a slim
+    // read and load only those orders in full. The named filters are already narrow queries.
+    const rows: any[] = classifyTab
+      ? await this.findSlimOrders(where)
+      : await prisma.order.findMany({ where, include, orderBy });
+    let matches = rows.filter((row) => !classifyTab || classifyOrderTab(row) === classifyTab);
     if (filter === 'DELAYED_DISPATCH') {
-      mapped = mapped.filter((order) => order.isDispatchOverdue);
+      matches = matches.filter((row) => dispatchSla(row).overdue);
     } else if (filter === 'PREPAID_DISPATCH') {
-      mapped = mapped.filter((order) => classifyOrderTab(order) === 'dispatch' && isPrepaidOrder(order));
+      matches = matches.filter((row) => classifyOrderTab(row) === 'dispatch' && isPrepaidOrder(row));
     } else if (filter === 'NDR') {
-      mapped = mapped.filter((order) => isActiveNdrOrder(order));
+      matches = matches.filter((row) => isActiveNdrOrder(row));
     }
-    if (deferPagination && (limit !== undefined || offset !== undefined)) {
-      const start = offset ?? 0;
-      mapped = mapped.slice(start, limit !== undefined ? start + limit : undefined);
-    }
-    return mapped;
+    const first = offset ?? 0;
+    const shown = matches.slice(first, limit !== undefined ? first + limit : undefined);
+    return classifyTab ? this.loadOrders(shown.map((row) => row.id)) : shown.map((row) => this.enrichOrderMetadata(row));
+  }
+
+  /** Every matching order with only what the list rules read, newest first. */
+  private findSlimOrders(where: Prisma.OrderWhereInput = {}) {
+    return prisma.order.findMany({
+      where,
+      select: listColumns,
+      orderBy: [{ shopifyCreatedAt: 'desc' }, { id: 'desc' }],
+    });
+  }
+
+  /** Full, enriched orders for these ids, in the order given. */
+  private async loadOrders(ids: number[]): Promise<any[]> {
+    if (!ids.length) return [];
+    const orders = await prisma.order.findMany({
+      where: { id: { in: ids } },
+      include: { items: true, shipment: true, returns: true },
+    });
+    const byId = new Map(orders.map((o) => [o.id, o]));
+    return ids.flatMap((id) => {
+      const order = byId.get(id);
+      return order ? [this.enrichOrderMetadata(order)] : [];
+    });
+  }
+
+  /**
+   * One page of the Orders screen. Filters and summary cards are worked out here over
+   * every order in the tab; only the rows on screen are sent. pageSize 0 means all.
+   *
+   * shortcut: every order is held in memory between writes. Past roughly 30k orders,
+   * move the counts and filters into SQL.
+   */
+  async getOrderPage(options: OrderListFilters & { tab?: string; page?: number; pageSize?: number }) {
+    const { tab, page = 1, pageSize = 50, ...filters } = options;
+    const rows = await cached('order-list-rows', 30_000, async () =>
+      (await this.findSlimOrders()).map((order) => ({
+        ...order,
+        queue: classifyOrderTab(order),
+        isDispatchOverdue: dispatchSla(order).overdue,
+        estimatedShippingCost: this.estimateShipping(order).totalAmount,
+      }))
+    );
+    const inTab = tab && tab !== 'all' ? rows.filter((row) => row.queue === tab) : rows;
+    const matching = inTab.filter((row) => matchesOrderFilters(row, filters));
+    const lastPage = pageSize ? Math.max(1, Math.ceil(matching.length / pageSize)) : 1;
+    const current = Math.min(page, lastPage);
+    const shown = pageSize ? matching.slice((current - 1) * pageSize, current * pageSize) : matching;
+    return {
+      orders: await this.loadOrders(shown.map((row) => row.id)),
+      total: matching.length,
+      page: current,
+      metrics: orderListMetrics(inTab),
+      states: orderListStates(inTab),
+    };
   }
 
   /**
@@ -2612,9 +2687,10 @@ await prisma.syncLog.create({
    * the badge matches the list (Shopify tags + Delhivery live tracking).
    */
   async getOrderTabCounts(forceRefresh = false): Promise<Record<OrderTab, number> & { byStatus: Record<string, number> }> {
-    if (!forceRefresh && this.tabCountsCache && Date.now() < this.tabCountsCache.expiresAt) {
-      return this.tabCountsCache.data;
-    }
+    return cached('tab-counts', 15_000, () => this.countOrderTabs(), forceRefresh);
+  }
+
+  private async countOrderTabs(): Promise<Record<OrderTab, number> & { byStatus: Record<string, number> }> {
     const rows = await prisma.order.findMany({
       select: {
         status: true,
@@ -2659,9 +2735,7 @@ await prisma.syncLog.create({
       byStatus[row.status] = (byStatus[row.status] || 0) + 1;
       counts[classifyOrderTab(row)] += 1;
     }
-    const result = { ...counts, byStatus };
-    this.tabCountsCache = { data: result, expiresAt: Date.now() + 15_000 };
-    return result;
+    return { ...counts, byStatus };
   }
 
   /**
@@ -2794,9 +2868,8 @@ await prisma.syncLog.create({
   /**
    * Helper to attach RTO risk, dispatch SLA, and NDR flags to an order.
    */
-  enrichOrderMetadata(order: any): any {
-    const { paymentAuthorizationKey: _authorization, ...publicOrder } = order;
-    const rate = delhiveryService.calculateRateCardMatrix({
+  private estimateShipping(order: { customerPincode: string; paymentMethod: string | null; totalAmount: number }) {
+    return delhiveryService.calculateRateCardMatrix({
       mode: (config.delhivery.shippingMode === 'Express' ? 'E' : 'S') as 'E' | 'S',
       chargeableWeightGrams: 500,
       originPincode: config.delhivery.seller.pincode,
@@ -2805,6 +2878,11 @@ await prisma.syncLog.create({
       paymentType: order.paymentMethod === 'COD' ? 'COD' : 'Pre-paid',
       codAmount: order.paymentMethod === 'COD' ? order.totalAmount : 0,
     });
+  }
+
+  enrichOrderMetadata(order: any): any {
+    const { paymentAuthorizationKey: _authorization, ...publicOrder } = order;
+    const rate = this.estimateShipping(order);
 
     const hasWaybill = Boolean(order.shipment?.waybillNumber);
     // If order already has an assigned AWB or is fulfilled, clear stale MANIFEST_REVIEW

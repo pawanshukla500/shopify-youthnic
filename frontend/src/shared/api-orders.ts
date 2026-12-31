@@ -1,4 +1,5 @@
 import { api } from './api-client'
+import type { OrderListMetrics } from '../../../src/modules/orders/order-list'
 import type {
   CarrierPriority,
   CodSummary,
@@ -39,6 +40,29 @@ export async function getOrders(paramsOrStatus?: OrderStatus | '' | GetOrdersPar
     params: Object.keys(params).length ? params : undefined,
   })
   return response.data.orders
+}
+
+export interface OrderPageParams {
+  tab: string
+  channel: string
+  state: string
+  search: string
+  page: number
+  /** 0 returns every matching order. */
+  pageSize: number
+}
+
+export interface OrderPage {
+  orders: Order[]
+  total: number
+  page: number
+  states: string[]
+  metrics: OrderListMetrics
+}
+
+export async function getOrderPage(params: OrderPageParams): Promise<OrderPage> {
+  const response = await api.get<OrderPage>('/api/orders/page', { params })
+  return response.data
 }
 
 export async function getOrdersCount(params?: { status?: string }): Promise<number> {

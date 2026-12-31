@@ -3205,16 +3205,8 @@ await prisma.syncLog.create({
       logger.warn('Failed to dispatch Ekta WhatsApp notification for prepaid RTO refund', { error: waErr.message })
     );
 
-    // Tell the customer only when money actually moved back to them (WhatsApp + Refund Receipt Email).
+    // Tell the customer only when money actually moved back to them.
     if (refundResult.moneyMoved) {
-      try {
-        await notificationEngine.sendCustomMessage(
-          order,
-          `Hi ${order.customerName}, your returned package for order ${order.shopifyOrderName} has been safely received at our Surat warehouse. A refund of ₹${refundedAmount} has been processed to ${resolvedRefundSource || order.paymentProvider || order.paymentGateway || 'your original payment source'}. Refund ID: ${refundResult.refundId}${resolvedRefundRrn ? ` · RRN: ${resolvedRefundRrn}` : ''}.`
-        );
-      } catch (notifErr: any) {
-        logger.warn('Failed to send refund WhatsApp notification', { error: notifErr.message });
-      }
       try {
         await notificationEngine.notifyRefundProcessed(order, refundedAmount, undefined, {
           shopifyRefundId: refundResult.refundId,
@@ -3224,10 +3216,9 @@ await prisma.syncLog.create({
           refundGatewayStatus: resolvedRefundStage,
           refundProcessedAt: processedAt,
           refundContext: 'RTO',
-          skipWhatsApp: true,
         });
       } catch (emailErr: any) {
-        logger.warn('Failed to send RTO refund receipt email', { error: emailErr.message });
+        logger.warn('Failed to tell the customer about the RTO refund', { error: emailErr.message });
       }
     }
 
@@ -3517,14 +3508,7 @@ await prisma.syncLog.create({
       // Non-fatal Shopify tag error
     }
 
-    await notificationEngine
-      .sendCustomMessage(
-        order,
-        `Hi ${order.customerName}, delivery of your order ${order.shopifyOrderName} could not be completed and is being returned to our warehouse (RTO). If you have questions, please reach out to us.`
-      )
-      .catch((nErr: any) =>
-        logger.warn('RTO customer notification failed after initiation', { orderId: order.id, error: nErr?.message })
-      );
+    await notificationEngine.notifyRtoInitiated(order, waybill);
 
     await prisma.syncLog
       .create({

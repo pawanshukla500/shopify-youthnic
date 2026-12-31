@@ -881,10 +881,7 @@ async function handleStatusTransition(
         where: { id: order.id },
         data: { status: 'RTO_INITIATED' },
       });
-      await notificationEngine.sendCustomMessage(
-        order,
-        `Hi ${order.customerName}, your order ${order.shopifyOrderName} is being returned to us (RTO initiated).`
-      );
+      await notificationEngine.notifyRtoInitiated(order, waybill);
       break;
 
     case 'RTO_DELIVERED':

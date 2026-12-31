@@ -28,6 +28,8 @@ import {
   alreadyRefundedMessage,
   findExistingDbRefund,
   findExistingShopifyRefund,
+  isCodOrder,
+  isExchangeReturn,
   logBlockedRefund,
   RefundBlockedError,
   RefundLockBusyError,
@@ -40,6 +42,8 @@ export const REFUND_MAX_ATTEMPTS = 5;
 
 /** A refund claim (PENDING) older than this was abandoned by a dead process. */
 const STALE_REFUND_CLAIM_MS = 30 * 60 * 1000;
+// COD money goes out by payout or by hand, so the gateway retry sweep leaves those returns alone.
+const NOT_COD_ORDER = { NOT: [{ paymentMethod: 'COD' }, { paymentGateway: { contains: 'cash', mode: 'insensitive' as const } }] };
 
 /**
  * Orders with a reverse-pickup booking in flight in this process. A double
@@ -1942,8 +1946,8 @@ class ReturnService {
       },
     });
 
-    // Notify customer that return is received
-    await notificationEngine.notifyReturnReceived(returnRecord.order, waybillNumber);
+    // Notify customer that return is received, unless the courier's delivery scan already did.
+    if (!returnRecord.receivedAt) await notificationEngine.notifyReturnReceived(returnRecord.order, waybillNumber);
 
     // Mark return received and close return on Shopify
     if (returnRecord.order?.shopifyOrderId) {
@@ -2150,13 +2154,7 @@ class ReturnService {
     const returnId = returnRecord.id;
 
     // Exchange guard
-    const isExchange = returnRecord.isExchange ||
-      /exchange/i.test(returnRecord.returnReason || '') ||
-      /exchange/i.test(returnRecord.order.shopifyNote || '') ||
-      (returnRecord.order.tags || '').includes('EXCHANGE') ||
-      returnRecord.order.paymentMethod === 'EXCHANGE';
-
-    if (isExchange) {
+    if (isExchangeReturn(returnRecord)) {
       if (!returnRecord.isExchange) {
         await prisma.return.update({ where: { id: returnId }, data: { isExchange: true } });
       }
@@ -2178,9 +2176,8 @@ class ReturnService {
       return { success: false, refundAmount: 0, error };
     }
 
-    // COD guard: COD returns must be refunded manually with bank proof
-    const isCod = returnRecord.order.paymentMethod === 'COD' || /cash/i.test(returnRecord.order.paymentGateway || '');
-    if (isCod) {
+    // COD guard: no payment to reverse; paid by Cashfree payout or by hand with proof
+    if (isCodOrder(returnRecord.order)) {
       return {
         success: false,
         refundAmount: 0,
@@ -2245,6 +2242,15 @@ class ReturnService {
       const error = `Return ${returnRecord.returnWaybillNumber || returnId}: ${alreadyRefundedMessage(priorPayout)}.`;
       await logBlockedRefund({ orderId: returnRecord.orderId, returnId, actor, source: 'RETURN_QC', message: error, existing: priorPayout });
       return { success: false, refundAmount: 0, error };
+    }
+
+    // With no piece recorded there is nothing to price; only an owner's amount can be refunded.
+    if (!returnRecord.items.length && !ownerAmount) {
+      return {
+        success: false,
+        refundAmount: 0,
+        error: `Return ${returnRecord.returnWaybillNumber || returnId} has no returned piece recorded. The owner enters the amount as a partial refund.`,
+      };
     }
 
     // Claim the refund. Only one caller (scan, retry cron, Returns page button)
@@ -2574,7 +2580,7 @@ class ReturnService {
     if (!reason) throw new Error('Enter the reason the customer will see.');
     if (!actor?.uid) throw new Error('An authenticated user is required to decide a return.');
 
-    const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
+    const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true, items: true } });
     if (!record) throw new Error(`Return not found: ${returnId}`);
     if (record.qcStatus !== 'PARTIAL' && record.qcStatus !== 'REJECTED') {
       throw new Error('Only a return received with an issue needs an owner decision.');
@@ -2586,6 +2592,10 @@ class ReturnService {
       throw new Error(alreadyRefundedMessage({ at: record.refundProcessedAt, ref: record.shopifyRefundId || record.refundRrn }));
     }
     if (record.refundStatus === 'PENDING') throw new Error('A refund for this return is already in progress.');
+    // A decision is final, so refuse here the one that could never be priced.
+    if (decision === 'FULL_REFUND' && record.items?.length === 0) {
+      throw new Error('No returned piece is recorded on this return. Choose Partial refund and enter the amount.');
+    }
     const refunding = decision === 'FULL_REFUND' || decision === 'PARTIAL_REFUND';
     if (refunding && record.isExchange) throw new Error('Exchange returns get the replacement item, not a refund.');
 
@@ -2694,6 +2704,11 @@ class ReturnService {
         },
         items: { include: { orderItem: true } },
         refundDetails: { select: { method: true, masked: true, purgedAt: true, updatedAt: true } },
+        payouts: {
+          select: { transferId: true, status: true, amount: true, masked: true, utr: true, error: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -2730,10 +2745,12 @@ class ReturnService {
     // A claim (PENDING) left behind by a process that died mid-refund (a
     // deploy restart) is retried too. The idempotency key makes that retry
     // adopt the refund if Shopify already made it.
+    // COD returns stay PENDING on purpose while they wait for a payout.
     await prisma.return.updateMany({
       where: {
         refundStatus: 'PENDING',
         updatedAt: { lt: new Date(Date.now() - STALE_REFUND_CLAIM_MS) },
+        order: NOT_COD_ORDER,
       },
       data: { refundStatus: 'FAILED', errorMessage: 'Refund attempt was interrupted; retrying.' },
     });
@@ -2747,6 +2764,7 @@ class ReturnService {
         OR: [{ qcStatus: 'APPROVED' }, { issueDecision: { in: ['FULL_REFUND', 'PARTIAL_REFUND'] } }],
         refundAttempts: { lt: REFUND_MAX_ATTEMPTS },
         isExchange: false,
+        order: NOT_COD_ORDER,
       },
       select: { id: true },
       take: 50,

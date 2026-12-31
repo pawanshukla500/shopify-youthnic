@@ -23,11 +23,20 @@ export type KwikEngageTriggerType =
   | 'RETURN_CREATED_COD'
   | 'EXCHANGE_CREATED'
   | 'RETURN_RECEIVED'
+  | 'RETURN_PICKUP_FAILED'
+  | 'FORWARD_PICKUP_FAILED'
+  | 'RETURN_DECISION'
   | 'COD_REFUND_DETAILS_REQUEST'
   | 'REFUND_PROCESSED'
   | 'REFUND_RRN_UPDATE'
   | 'SUPPORT_REPLY'
   | 'CUSTOM';
+
+/** Money as the customer should read it: whole rupees bare, otherwise with paise. */
+const rupees = (value: number): string => {
+  const exact = Math.round(value * 100) / 100;
+  return Number.isInteger(exact) ? String(exact) : exact.toFixed(2);
+};
 
 export interface KwikEngageSendResult {
   success: boolean;
@@ -502,7 +511,7 @@ export class KwikEngageService {
       if (components && components.length > 0) {
         templateObj.components = components;
       } else if (Array.isArray(parameters) && parameters.length > 0) {
-        templateObj.parameters = parameters;
+        templateObj.components = [this.bodyComponent(parameters)];
       } else if (parameters && typeof parameters === 'object') {
         templateObj.parameters = parameters;
       }
@@ -567,6 +576,18 @@ export class KwikEngageService {
         error: typeof errDetails === 'string' ? errDetails : JSON.stringify(errDetails),
       };
     }
+  }
+
+  /**
+   * Template variables must travel as a `body` component. A bare `parameters` list is
+   * accepted by KwikEngage (201) and then rejected by Meta (132000), so nothing arrives.
+   * Meta also rejects blank values and line breaks inside a variable.
+   */
+  private bodyComponent(values: string[]) {
+    return {
+      type: 'body',
+      parameters: values.map((value) => ({ type: 'text', text: String(value ?? '').replace(/\s+/g, ' ').trim() || '-' })),
+    };
   }
 
   /**
@@ -672,6 +693,14 @@ export class KwikEngageService {
           `Our logistics team is actively coordinating with ${carrierLabel} to deliver your package at the earliest.`
         );
 
+      case 'FORWARD_PICKUP_FAILED':
+        return (
+          `📦 *Youthnic · Courier Pickup Delayed*\n\n` +
+          `Hi *${customer}*,\n` +
+          `Your order *${orderNo}* is packed and waiting for our courier to collect it, so dispatch is delayed. ` +
+          `Tracking updates will follow once it moves. Thank you for your patience.`
+        );
+
       case 'DISPATCH_DELAY':
         return (
           `📦 *Youthnic Dispatch Update*\n\n` +
@@ -715,7 +744,7 @@ export class KwikEngageService {
         return (
           `⚠️ *Notice: Return to Origin Initiated*\n\n` +
           `Hi *${customer}*,\n` +
-          `Your order *${orderNo}* could not be delivered after multiple attempts and is returning to our Surat hub (${extra?.ndrReason || 'Delivery unserviceable'}).`
+          `Your order *${orderNo}* could not be delivered and is returning to our Surat hub. If you still want it, please reply to this message.`
         );
 
       case 'RETURN_INITIATED':
@@ -779,7 +808,7 @@ export class KwikEngageService {
         return (
           `💳 *Youthnic · COD Refund Details Required*\n\n` +
           `Hi *${customer}*,\n` +
-          `Your return for Cash on Delivery (COD) order *${orderNo}* (₹${amount}) is being processed.\n\n` +
+          `Your return for Cash on Delivery (COD) order *${orderNo}* (₹${rupees(extra?.refundAmount ?? order.totalAmount ?? 0)}) is being processed.\n\n` +
           `Please submit your UPI ID or bank account once using this secure link so we can issue your refund after Quality Check:\n` +
           `${extra?.portalLink || 'https://youthnic.com'}\n\n` +
           `You can bookmark the same link anytime to track your refund and bank RRN. For your safety, do not send bank details in chat.`
@@ -787,7 +816,7 @@ export class KwikEngageService {
 
       case 'REFUND_PROCESSED':
       case 'REFUND_RRN_UPDATE': {
-        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount) : amount;
+        const refAmount = rupees(extra?.refundAmount ?? order.totalAmount ?? 0);
         const sourceText = extra?.refundSource || 'your original payment method via GoKwik / Easebuzz';
         const refLine = extra?.refundRrn
           ? `\n🔖 *Bank RRN:* \`${extra.refundRrn}\``
@@ -848,6 +877,7 @@ export class KwikEngageService {
       refundRrn?: string | null;
       refundArn?: string | null;
       itemSku?: string;
+      outcome?: string;
       exchangeDetails?: string;
       returnTrackUrl?: string;
       exchangeTrackUrl?: string;
@@ -893,19 +923,30 @@ export class KwikEngageService {
               waybill,
             ];
 
+      case 'FORWARD_PICKUP_FAILED':
+        return [customer, orderNo];
+
       case 'DISPATCH_DELAY':
         return config.kwikengage.templates.dispatchDelay === 'apologies'
           ? [customer, orderNo]
           : [customer, orderNo, amount, waybill];
 
       case 'NDR_ALERT':
-      case 'RTO_INITIATED':
         return [
           customer,
           orderNo,
           extra?.ndrReason || 'Customer unreachable / premises closed',
           waybill,
         ];
+
+      case 'RTO_INITIATED':
+        return [customer, orderNo, extra?.ndrReason || 'Delivery could not be completed', waybill];
+
+      case 'RETURN_PICKUP_FAILED':
+        return [customer, orderNo, waybill];
+
+      case 'RETURN_DECISION':
+        return [customer, orderNo, extra?.outcome || '', extra?.ndrReason || 'Not stated'];
 
       case 'RETURN_CREATED_PREPAID':
       case 'RETURN_CREATED_COD':
@@ -927,11 +968,11 @@ export class KwikEngageService {
         return [
           customer,
           orderNo,
-          extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount,
+          rupees(extra?.refundAmount ?? order.totalAmount ?? 0),
         ];
 
       case 'REFUND_RRN_UPDATE': {
-        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount;
+        const refAmount = rupees(extra?.refundAmount ?? order.totalAmount ?? 0);
         const refRef = extra?.refundRrn || extra?.refundArn || 'Pending bank confirmation';
         return [
           customer,
@@ -943,7 +984,7 @@ export class KwikEngageService {
       }
 
       case 'REFUND_PROCESSED': {
-        const refAmount = extra?.refundAmount !== undefined ? Math.round(extra.refundAmount).toString() : amount;
+        const refAmount = rupees(extra?.refundAmount ?? order.totalAmount ?? 0);
         const refRef = extra?.refundRrn
           ? `RRN: ${extra.refundRrn}`
           : extra?.refundArn
@@ -1027,17 +1068,14 @@ export class KwikEngageService {
       exchangeTrackUrl?: string;
     }
   ): any[] | undefined {
-    const isPortalTrigger = trigger === 'COD_REFUND_DETAILS_REQUEST' || trigger === 'REFUND_RRN_UPDATE';
+    const isPortalTrigger = ['COD_REFUND_DETAILS_REQUEST', 'REFUND_RRN_UPDATE', 'RETURN_PICKUP_FAILED', 'RETURN_DECISION'].includes(trigger);
     const isReturnTrigger = trigger === 'RETURN_CREATED_PREPAID' || trigger === 'RETURN_CREATED_COD';
     const isExchangeTrigger = trigger === 'EXCHANGE_CREATED';
     if (!isPortalTrigger && !isReturnTrigger && !isExchangeTrigger) {
       return undefined;
     }
 
-    const bodyParams = this.buildTriggerTemplateParams(trigger, order, extra).map((text) => ({
-      type: 'text',
-      text,
-    }));
+    const body = this.bodyComponent(this.buildTriggerTemplateParams(trigger, order, extra));
 
     if (isPortalTrigger) {
       const token = this.extractPortalToken(extra?.portalLink);
@@ -1050,10 +1088,7 @@ export class KwikEngageService {
           link_tracking: true,
           parameters: [{ type: 'text', text: token }],
         },
-        {
-          type: 'body',
-          parameters: bodyParams,
-        },
+        body,
       ];
     }
 
@@ -1069,10 +1104,7 @@ export class KwikEngageService {
           link_tracking: true,
           parameters: [{ type: 'text', text: slug }],
         },
-        {
-          type: 'body',
-          parameters: bodyParams,
-        },
+        body,
       ];
     }
 
@@ -1094,10 +1126,7 @@ export class KwikEngageService {
         link_tracking: true,
         parameters: [{ type: 'text', text: this.extractTrackingSlug(exUrl, 'exchange') }],
       },
-      {
-        type: 'body',
-        parameters: bodyParams,
-      },
+      body,
     ];
   }
 
@@ -1135,6 +1164,7 @@ export class KwikEngageService {
       refundRrn?: string | null;
       refundArn?: string | null;
       itemSku?: string;
+      outcome?: string;
       exchangeDetails?: string;
       returnTrackUrl?: string;
       exchangeTrackUrl?: string;
@@ -1159,6 +1189,9 @@ export class KwikEngageService {
       RETURN_CREATED_COD: 'RETURN_INITIATED',
       EXCHANGE_CREATED: 'RETURN_INITIATED',
       RETURN_RECEIVED: 'RETURN_RECEIVED',
+      RETURN_PICKUP_FAILED: 'CUSTOM',
+      FORWARD_PICKUP_FAILED: 'CUSTOM',
+      RETURN_DECISION: 'CUSTOM',
       COD_REFUND_DETAILS_REQUEST: 'CUSTOM',
       REFUND_PROCESSED: 'REFUND_PROCESSED',
       REFUND_RRN_UPDATE: 'REFUND_PROCESSED',
@@ -1202,6 +1235,9 @@ export class KwikEngageService {
       RETURN_CREATED_COD: config.kwikengage.templates.returnCreatedCod,
       EXCHANGE_CREATED: config.kwikengage.templates.exchangeCreated,
       RETURN_RECEIVED: config.kwikengage.templates.returnReceived,
+      RETURN_PICKUP_FAILED: config.kwikengage.templates.returnPickupFailed,
+      FORWARD_PICKUP_FAILED: config.kwikengage.templates.forwardPickupFailed,
+      RETURN_DECISION: config.kwikengage.templates.returnDecision,
       COD_REFUND_DETAILS_REQUEST: config.kwikengage.templates.codRefundForm,
       REFUND_PROCESSED: config.kwikengage.templates.refundProcessed,
       REFUND_RRN_UPDATE: config.kwikengage.templates.refundRrnUpdate,

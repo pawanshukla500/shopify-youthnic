@@ -409,7 +409,7 @@ const handle_post_orders_id_refunds_manual = async (req: AuthenticatedRequest, r
             include: { items: { include: { orderItem: true } } },
           })
         : null;
-      if (orderWithItems?.customerEmail) {
+      if (orderWithItems) {
         const notifyRes = await notificationEngine.notifyRefundProcessed(
           orderWithItems,
           Number(body.amount),

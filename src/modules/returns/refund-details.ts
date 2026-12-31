@@ -755,7 +755,8 @@ export async function syncOrderRefundDetails(
   });
 
   let emailSent = false;
-  if (options.sendEmailOnNewRrn && newReferenceFound && summary.isRefunded && (refreshedOrder || order).customerEmail) {
+  // No email needed: the reference also goes out on WhatsApp.
+  if (options.sendEmailOnNewRrn && newReferenceFound && summary.isRefunded) {
     const activeOrder = refreshedOrder || order;
     const processedAt = summary.refundProcessedAt
       ? new Date(summary.refundProcessedAt)

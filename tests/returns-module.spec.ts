@@ -354,7 +354,7 @@ describe('Returns tab segments and issue returns', () => {
     returnReason: 'Damaged',
     refundAmount: 999,
     order: { id: 1, shopifyOrderId: '123', shopifyOrderName: '#26YOU6301', paymentMethod, totalAmount: 999, items: [] },
-    items: [],
+    items: [{ id: 1, quantity: 1 }],
   });
 
   it('a scan with an issue refunds nothing and waits for the owner', async () => {
@@ -367,6 +367,17 @@ describe('Returns tab segments and issue returns', () => {
     expect(result.message).toMatch(/owner decides/);
     expect(processRefund).not.toHaveBeenCalled();
     processRefund.mockRestore();
+  });
+
+  it('tells the customer "received" once: the warehouse scan stays quiet after the courier scan', async () => {
+    notifyStub.notifyReturnReceived.mockClear();
+    prismaStub.return.findFirst.mockResolvedValue({ ...scanned(null), returnStatus: 'QC_PENDING', receivedAt: new Date() });
+    await returnService.scanReturn('3010', 'PARTIAL', 'Missing dupatta');
+    expect(notifyStub.notifyReturnReceived).not.toHaveBeenCalled();
+
+    prismaStub.return.findFirst.mockResolvedValue(scanned(null));
+    await returnService.scanReturn('3010', 'PARTIAL', 'Missing dupatta');
+    expect(notifyStub.notifyReturnReceived).toHaveBeenCalledTimes(1);
   });
 
   const actor = { uid: 'owner-1', email: 'owner@youthnic.com' };
@@ -407,6 +418,12 @@ describe('Returns tab segments and issue returns', () => {
     expect(prismaStub.return.updateMany.mock.calls[0][0].where).toMatchObject({ issueDecision: 'HOLD' });
     expect(processRefund).not.toHaveBeenCalled();
     processRefund.mockRestore();
+  });
+
+  it('a full refund is refused when no returned piece is recorded, so the decision stays open', async () => {
+    prismaStub.return.findUnique.mockResolvedValue({ ...scanned('PARTIAL'), returnStatus: 'RECEIVED', items: [] });
+    await expect(returnService.decideReturnIssue(7, { decision: 'FULL_REFUND', reason: 'x' }, actor)).rejects.toThrow(/Partial refund/);
+    expect(prismaStub.return.updateMany).not.toHaveBeenCalled();
   });
 
   it('a final decision cannot be made twice', async () => {

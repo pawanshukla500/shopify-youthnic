@@ -67,7 +67,7 @@ The system is organized into five major integrated domains:
 - **Key Modules:**
   - `src/modules/returns/return-scan.service.ts`: Physical warehouse barcode scanning endpoint (`POST /api/returns/scan`). Automatically validates return waybills and updates status to `RECEIVED`.
   - `src/modules/returns/return.service.ts`: Automated refund engine for prepaid orders. Calculates exact pro-rated item prices, line item taxes, and issues Shopify refund via GraphQL Admin API.
-  - `src/modules/whatsapp/whatsapp-gateway.service.ts`: Instant WhatsApp notification dispatched to Ekta (`Ekta Bhayani 918866077404@s.whatsapp.net`) on successful refund.
+  - `src/modules/whatsapp/whatsapp-gateway.service.ts`: staff alert to Ekta through the self-hosted gateway; switched off by default (the gateway is not in use).
   - Duplicate notification guard & test environment mock guard preventing live WhatsApp sends during automated CI/tests.
 
 #### Exchange Order Invariant (`exchange_order` & `main` commit `5dad0e1`)

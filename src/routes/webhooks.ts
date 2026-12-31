@@ -5,6 +5,8 @@ import notificationEngine from '../modules/notifications/notification.service';
 import prisma from '../database/prisma';
 import logger from '../utils/logger';
 import { invalidateDashboardStatsCache } from './api-dashboard';
+import { verifyWebhookSignature } from '../modules/payouts/cashfree.client';
+import { handleCashfreeEvent } from '../modules/payouts/cod-payout.service';
 
 const router = Router();
 
@@ -177,6 +179,27 @@ router.post('/shopify', async (req: Request, res: Response): Promise<void> => {
     logger.error('Webhook processing error', { error: error.message });
     res.status(500).json({ error: 'Webhook processing failed' });
   }
+});
+
+// Cashfree Payouts events, signed with the client secret. The body only names the
+// transfer to re-check, so a replayed event changes nothing.
+router.post('/cashfree/payouts', async (req: Request & { rawBody?: string }, res: Response) => {
+  const signed = verifyWebhookSignature(
+    req.rawBody || '',
+    String(req.headers['x-webhook-timestamp'] || ''),
+    String(req.headers['x-webhook-signature'] || '')
+  );
+  if (!signed) {
+    res.status(401).json({ error: 'Invalid signature' });
+    return;
+  }
+  try {
+    await handleCashfreeEvent(req.body);
+  } catch (error: any) {
+    // The scheduled run reads the same status, and repeated errors make Cashfree disable the webhook.
+    logger.error('Cashfree webhook processing failed', { error: error.message });
+  }
+  res.status(200).json({ received: true });
 });
 
 export default router;

@@ -4,6 +4,7 @@ const { prismaStub, firebaseStub } = vi.hoisted(() => ({
   prismaStub: {
     order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    refundPayout: { findFirst: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     syncLog: { create: vi.fn() },
   },

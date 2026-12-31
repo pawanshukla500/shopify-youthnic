@@ -41,6 +41,7 @@ const { prismaStub, delhiveryStub, notificationStub, whatsappStub } = vi.hoisted
     syncLog: {
       create: vi.fn().mockResolvedValue({}),
     },
+    refundPayout: { findFirst: vi.fn() },
     accountTrailEvent: {
       create: vi.fn().mockResolvedValue({}),
       findFirst: vi.fn().mockResolvedValue(null),

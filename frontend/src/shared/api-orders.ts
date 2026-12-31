@@ -94,11 +94,11 @@ export async function getShippingEstimate(id: string, weight?: number): Promise<
   return response.data
 }
 
-export async function getReturns(status?: string): Promise<ReturnRecord[]> {
-  const response = await api.get<{ returns: ReturnRecord[] }>('/api/returns', {
+export async function getReturns(status?: string): Promise<{ returns: ReturnRecord[]; cashfreePayouts?: boolean }> {
+  const response = await api.get<{ returns: ReturnRecord[]; cashfreePayouts?: boolean }>('/api/returns', {
     params: status ? { status } : undefined,
   })
-  return response.data.returns
+  return response.data
 }
 
 export async function getPaymentSummary(): Promise<PaymentSummary> {

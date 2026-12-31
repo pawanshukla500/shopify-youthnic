@@ -4,10 +4,11 @@ import prisma from '../database/prisma';
 import config from '../config';
 import velocityService from '../modules/velocity/velocity.service';
 import trackingService from '../modules/tracking/tracking.service';
+import notificationEngine from '../modules/notifications/notification.service';
 import { betterReason, velocityFailureReason } from '../modules/tracking/delivery-failure';
 import logger from '../utils/logger';
 import { recordAccountTrailEvent } from '../modules/accounts/account-trail.service';
-import { orderStatusForReturn, shouldAdvanceReturnStatus, CarrierReturnStatus } from '../modules/returns/return-tracking';
+import { notifyReturnProgress, orderStatusForReturn, shouldAdvanceReturnStatus, CarrierReturnStatus } from '../modules/returns/return-tracking';
 import { invalidateDashboardStatsCache } from './api-dashboard';
 
 const router = Router();
@@ -240,6 +241,10 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
             },
           });
 
+          if (canAdvance && carrierStatusForOrder) {
+            await notifyReturnProgress(returnRecord, carrierStatusForOrder, trackingNumber);
+          }
+
           // Once reverse pickup is done (PICKED_UP / IN_TRANSIT / DELIVERED), provision the
           // ₹0 <OrderID>-EX-FWD order in Shopify and put it in the Ready to Dispatch tab.
           if (
@@ -299,6 +304,11 @@ export async function handleVelocityWebhook(req: Request, res: Response): Promis
         mapped.description,
         scanLocation
       );
+    }
+
+    // Velocity's not_picked leaves the stage unchanged, so it has its own message.
+    if (mapped.description === 'Pickup Delayed' && shipment.order) {
+      await notificationEngine.notifyForwardPickupDelayed(shipment.order, shipment);
     }
 
     // 4. Update shipment details (location, EDD, tracking history)

@@ -3,6 +3,8 @@ import { ReturnStatus } from '@prisma/client';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import returnService from '../modules/returns/return.service';
 import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
+import { payoutsEnabled } from '../modules/payouts/cashfree.client';
+import { sendCodPayout } from '../modules/payouts/cod-payout.service';
 import trackingService from '../modules/tracking/tracking.service';
 import shopifyService from '../modules/shopify/shopify.service';
 import paymentService from '../modules/payments/payment.service';
@@ -32,7 +34,7 @@ const handle_get_returns = async (req: Request, res: Response): Promise<void> =>
       return;
     }
     const returns = await returnService.getReturns(status);
-    res.json({ returns });
+    res.json({ returns, cashfreePayouts: payoutsEnabled() });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -424,6 +426,28 @@ const handle_post_returns_id_refund_details_reveal = async (req: AuthenticatedRe
     res.json({ success: true, details: await revealRefundDetails(returnId, req.user) });
   } catch (error: any) {
     res.status(error instanceof PortalError ? error.status : 500).json({ error: error.message });
+  }
+};
+
+// Pay one COD refund through Cashfree, including one held for approval.
+const handle_post_returns_id_payout = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const returnId = parsePositiveInt(req.params.id);
+  if (!returnId) {
+    res.status(400).json({ error: 'Valid positive integer return ID is required' });
+    return;
+  }
+  if (req.user?.role !== 'ADMIN') {
+    res.status(403).json({ error: 'Only admins can send a payout.' });
+    return;
+  }
+  try {
+    const outcome = await sendCodPayout(returnId, { email: req.user.email });
+    invalidateDashboardStatsCache();
+    if (outcome.status === 'PAID' || outcome.status === 'PENDING') res.json({ success: true, ...outcome });
+    else res.status(409).json({ error: outcome.message, status: outcome.status });
+  } catch (error: any) {
+    logger.error('Manual COD payout failed', { returnId, error: error.message });
+    res.status(500).json({ error: error.message });
   }
 };
 
@@ -977,6 +1001,7 @@ export function registerReturnsPaymentsRoutes(router: Router): void {
   router.post('/returns/:id/reraise-pickup', handle_post_returns_id_reraise_pickup);
   router.post('/returns/:id/reschedule-pickup', handle_post_returns_id_reschedule_pickup);
   router.post('/returns/:id/refund-details/reveal', handle_post_returns_id_refund_details_reveal);
+  router.post('/returns/:id/payout', handle_post_returns_id_payout);
   router.post('/returns/:id/issue-decision', handle_post_returns_id_issue_decision);
   router.get('/tracking/:waybill', handle_get_tracking_waybill);
   router.post('/tracking/sync', handle_post_tracking_sync);

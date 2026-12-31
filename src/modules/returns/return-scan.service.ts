@@ -10,6 +10,7 @@ import whatsappGatewayService from '../whatsapp/whatsapp-gateway.service';
 import { recordAccountTrailEvent } from '../accounts/account-trail.service';
 import { isPrepaidOrder } from '../orders/order-tabs';
 import { requestCodRefundDetails } from './return-portal';
+import { payoutsEnabled } from '../payouts/cashfree.client';
 
 export interface ReturnScanRow {
   id: number;
@@ -52,24 +53,19 @@ export function isReturnScanClear(scan: { outcome?: string | null; issue_label?:
   const outcome = (scan.outcome || '').trim().toLowerCase();
   const issue = (scan.issue_label || '').trim().toLowerCase();
 
-  // If outcome is marked clear
-  if (outcome === 'clear') {
-    return true;
-  }
-
-  // If issue is "no issue" or empty
-  if (issue === 'no issue' || issue === '' || issue === 'clear') {
-    return true;
-  }
-
   // User specification: "if flage iron issue not the big deal"
   // Ironing requirement is an operational flag, not a blocker issue
-  if (issue.includes('iron')) {
+  if (outcome === 'clear' || issue.includes('iron')) {
     return true;
+  }
+
+  // Flagged as a problem without saying which: a person looks before money moves.
+  if (outcome === 'issue') {
+    return false;
   }
 
   // Any other issue (wrong product, damaged, missing component, sku change) is an issue
-  return false;
+  return issue === '' || issue === 'no issue' || issue === 'clear';
 }
 
 class ReturnScanService {
@@ -351,17 +347,20 @@ class ReturnScanService {
           // Check if already marked delivered & refunded
           const isAlreadyDelivered = order.status === 'RTO_DELIVERED' || order.status === 'RETURN_RECEIVED' || order.status === 'REFUNDED';
           const isPrepaid = isPrepaidOrder(order);
+          // Delivered to the customer before, so this parcel is a customer return, not a courier RTO.
+          const wasDelivered =
+            Boolean(order.deliveredAt) || ['DELIVERED', 'RETURN_RECEIVED'].includes(order.status) || order.shipment?.status === 'DELIVERED';
 
           // 1. Mark order Return Delivered in OMS if not already marked
           if (!isAlreadyDelivered) {
-            const newStatus = order.returns?.length || scan.return_type === 'Customer Return' ? 'RETURN_RECEIVED' : 'RTO_DELIVERED';
+            const newStatus = order.returns?.length || wasDelivered || scan.return_type === 'Customer Return' ? 'RETURN_RECEIVED' : 'RTO_DELIVERED';
             await prisma.order.update({
               where: { id: order.id },
               data: { status: newStatus },
             });
 
             // Update shipment if forward AWB
-            if (order.shipment) {
+            if (order.shipment && !wasDelivered) {
               await prisma.shipment.update({
                 where: { id: order.shipment.id },
                 data: {
@@ -441,14 +440,18 @@ class ReturnScanService {
           } else if (scan.return_type === 'Customer Return') {
             // Create Return record in OMS if customer return scanned
             try {
-              // Match order item by product title or SKU
-              const matchingItem = (order.items || []).find((item: any) => {
-                if (!scan.product_title) return false;
-                const sTitle = scan.product_title.toLowerCase();
-                const iTitle = (item.title || '').toLowerCase();
-                const iSku = (item.sku || '').toLowerCase();
-                return sTitle.includes(iTitle) || iTitle.includes(sTitle) || (iSku && sTitle.includes(iSku));
-              }) || order.items?.[0];
+              // Which piece came back: by SKU, else by title, else the only one. Never a guess.
+              const scanned = (scan.product_title || '').trim().toLowerCase();
+              const lines: any[] = order.items || [];
+              const bySku = scanned ? lines.filter((item) => item.sku && scanned.includes(item.sku.toLowerCase())) : [];
+              const byTitle = scanned
+                ? lines.filter((item) => item.title && (scanned.includes(item.title.toLowerCase()) || item.title.toLowerCase().includes(scanned)))
+                : [];
+              const matchingItem = lines.length === 1 ? lines[0] : bySku.length === 1 ? bySku[0] : !bySku.length && byTitle.length === 1 ? byTitle[0] : null;
+              const qcStatus = matchingItem ? 'APPROVED' : 'PARTIAL';
+              const qcRemark = matchingItem
+                ? scan.issue_label || 'Verified without issue (Warehouse scan)'
+                : 'Received, but the scan does not say which piece of the order came back';
 
               const createdReturn = await prisma.return.create({
                 data: {
@@ -457,20 +460,13 @@ class ReturnScanService {
                   carrier: 'Delhivery',
                   returnReason: scan.notes || scan.issue_label || scan.return_reason || 'Customer Return',
                   returnStatus: 'RECEIVED',
-                  qcStatus: 'APPROVED',
-                  qcRemark: scan.issue_label || 'Verified without issue (Warehouse scan)',
+                  qcStatus,
+                  qcRemark,
                   receivedAt: scan.scanned_at || new Date(),
                   shopifyReturnId: scan.shopify_return_id || null,
                   items: matchingItem
                     ? {
-                        create: [
-                          {
-                            orderItemId: matchingItem.id,
-                            quantity: 1,
-                            qcStatus: 'APPROVED',
-                            qcRemark: scan.issue_label || 'Verified without issue (Warehouse scan)',
-                          },
-                        ],
+                        create: [{ orderItemId: matchingItem.id, quantity: 1, qcStatus, qcRemark }],
                       }
                     : undefined,
                 },
@@ -481,6 +477,18 @@ class ReturnScanService {
                   order: true,
                 },
               });
+              if (!matchingItem) {
+                await whatsappGatewayService
+                  .notifyOpsPickupProblem({
+                    order,
+                    returnId: createdReturn.id,
+                    title: 'RETURN RECEIVED, PIECE NOT CLEAR',
+                    lines: ['*No refund has been sent.*', 'Choose the amount under Returns → Received with Issue.'],
+                    dedupKey: `SCAN_PIECE:${createdReturn.id}`,
+                    footer: '👉 Open Returns in the OMS.',
+                  })
+                  ?.catch((err: any) => logger.warn('Ops alert for unclear return piece not sent', { error: err.message }));
+              }
               order.returns = [createdReturn as any];
             } catch (createRetErr: any) {
               logger.warn('Failed to create Return record in OMS', { orderId: order.id, error: createRetErr.message });
@@ -552,7 +560,7 @@ class ReturnScanService {
                     error: refundRes.error,
                   });
                 }
-              } else if (!order.returns || order.returns.length === 0) {
+              } else if (!order.returns?.length && !wasDelivered && scan.return_type !== 'Customer Return') {
                 // Only a true forward courier RTO (no customer returns raised) triggers full-order RTO refund
                 const refundRes = await orderService.processRtoRefund(order.id);
                 if (refundRes.success) {
@@ -569,6 +577,17 @@ class ReturnScanService {
                   orderName: order.shopifyOrderName,
                   tracking,
                 });
+                if (!order.returns?.length) {
+                  await whatsappGatewayService
+                    .notifyOpsPickupProblem({
+                      order,
+                      title: 'RETURN SCANNED, NO RETURN ON RECORD',
+                      lines: ['*No refund has been sent.*', 'The order was delivered. Create the return so only the returned pieces are refunded.'],
+                      dedupKey: `SCAN_NO_RETURN:${order.id}`,
+                      footer: '👉 Open the order in the OMS.',
+                    })
+                    ?.catch((err: any) => logger.warn('Ops alert for unrecorded return not sent', { error: err.message }));
+                }
               }
             } catch (refErr: any) {
               logger.error('Failed to process automatic refund for prepaid return order', {
@@ -611,8 +630,8 @@ class ReturnScanService {
                   whatsappGatewayService.notifyEktaCodReturnReceived({
                     order,
                     returnRecord: activeRet,
-                    qcStatus: 'APPROVED',
-                    qcRemark: scan.issue_label || 'Verified without issue (Warehouse scan)',
+                    qcStatus: activeRet?.qcStatus || 'APPROVED',
+                    qcRemark: activeRet?.qcRemark || scan.issue_label || 'Verified without issue (Warehouse scan)',
                   })
                 ).catch((waErr) =>
                   logger.warn('Failed to dispatch Ekta WhatsApp notification for COD return scan', { error: waErr.message })
@@ -780,7 +799,9 @@ class ReturnScanService {
           </div>
           <div class="body">
             <div class="alert">
-              <strong>Notice for Listings & Finance Team:</strong> The following <strong>${codOrders.length} COD order(s)</strong> have been returned and verified received at the warehouse with <strong>NO ISSUE</strong>. Because payment was collected in cash upon delivery, an automated gateway reversal cannot be done. Please review customer details and payment proofs below to initiate the manual bank/UPI refund.
+              <strong>Notice for Listings & Finance Team:</strong> The following <strong>${codOrders.length} COD order(s)</strong> have been returned and verified received at the warehouse with <strong>NO ISSUE</strong>. Because payment was collected in cash upon delivery, an automated gateway reversal cannot be done. ${payoutsEnabled()
+                ? '<strong>Cashfree pays these from the OMS. Do not pay them by hand:</strong> open Returns to approve the ones marked waiting.'
+                : 'Please review customer details and payment proofs below to initiate the manual bank/UPI refund.'}
             </div>
 
             <table>

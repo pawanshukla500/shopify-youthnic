@@ -5,6 +5,7 @@ const { prismaStub, firebaseStub, velocityStub, delhiveryStub } = vi.hoisted(() 
     order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     shipment: { findUnique: vi.fn(), update: vi.fn() },
+    refundPayout: { findFirst: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     $transaction: vi.fn((fns: any[]) => Promise.all(fns)),
   },

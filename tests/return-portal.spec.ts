@@ -178,6 +178,19 @@ describe('refund details validation and encryption', () => {
   });
 });
 
+describe('partial return', () => {
+  it('lists only the pieces coming back', () => {
+    const base = record();
+    const view = buildPortalView(
+      record({
+        order: { ...base.order, items: [{ title: 'Blue Kurta', quantity: 1 }, { title: 'Red Kurta', quantity: 2 }] },
+        items: [{ quantity: 1, orderItem: { title: 'Red Kurta', quantity: 2 } }],
+      }) as any
+    );
+    expect(view.items.map((i: any) => [i.title, i.quantity])).toEqual([['Red Kurta', 1]]);
+  });
+});
+
 describe('pickup response', () => {
   it('needs nothing but the signed link', async () => {
     prismaStub.return.findUnique.mockResolvedValue(record());
@@ -297,13 +310,15 @@ describe('COD refund details', () => {
   });
 
   it('asks the COD customer for details once, with the signed link', async () => {
-    prismaStub.return.findUnique.mockResolvedValue({ id: 7, orderId: 1, order: record().order });
+    prismaStub.return.findUnique.mockResolvedValue({ id: 7, orderId: 1, order: record().order, refundAmount: 499 });
     expect(await requestCodRefundDetails(7)).toBe(true);
     expect(prismaStub.return.updateMany).toHaveBeenCalledWith({
       where: { id: 7, refundDetailsRequestedAt: null, isExchange: false, refundDetails: { is: null } },
       data: { refundDetailsRequestedAt: expect.any(Date) },
     });
-    expect(notifyStub.notifyCodRefundDetailsRequest).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/\/r\/o\.1\./));
+    expect(notifyStub.notifyCodRefundDetailsRequest).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/\/r\/o\.1\./), {
+      amount: 499,
+    });
 
     prismaStub.return.updateMany.mockResolvedValue({ count: 0 });
     expect(await requestCodRefundDetails(7)).toBe(false);

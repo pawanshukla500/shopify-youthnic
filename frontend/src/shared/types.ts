@@ -396,6 +396,16 @@ export interface ReturnRecord {
   } | null
   /** Masked bank/UPI details the COD customer shared; full details only via reveal. */
   refundDetails?: { method: 'UPI' | 'BANK'; masked: string; purgedAt: string | null; updatedAt: string } | null
+  /** Latest Cashfree transfer of a COD refund, if one was sent. */
+  payouts?: Array<{
+    transferId: string
+    status: 'SENDING' | 'PENDING' | 'PAID' | 'FAILED' | 'REVERSED'
+    amount: number
+    masked: string
+    utr: string | null
+    error: string | null
+    createdAt: string
+  }>
   /** Signed customer portal link (null when RETURN_PORTAL_SECRET is unset). */
   portalLink?: string | null
   refundStatus: RefundStatus

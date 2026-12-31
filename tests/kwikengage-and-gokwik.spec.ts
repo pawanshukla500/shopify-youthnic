@@ -107,7 +107,7 @@ describe('KwikEngage Service (Official WhatsApp API)', () => {
             template: {
               template_id: 'order_confirmed',
               language: 'en',
-              parameters: ['Pawan', 'YOUTH-1001', '1499'],
+              components: [{ type: 'body', parameters: ['Pawan', 'YOUTH-1001', '1499'].map((text) => ({ type: 'text', text })) }],
             },
           },
         },

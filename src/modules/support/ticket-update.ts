@@ -54,9 +54,11 @@ export async function sendToOpenTicket(
       // AUTO_REPLY, so this does not count as a person taking the ticket over.
       via: 'AUTO_REPLY',
     };
-    const ai = (ticket.aiAnalysis as Record<string, any>) || {};
+    // Read again: a reply may have been saved while Gmail was sending.
+    const latest = (await prisma.inboundEmail.findUnique({ where: { id: ticket.id } }).catch(() => null)) || ticket;
+    const ai = (latest.aiAnalysis as Record<string, any>) || {};
     await prisma.inboundEmail
-      .update({ where: { id: ticket.id }, data: { aiAnalysis: { ...ai, threadMessages: [...messages, message] as any } } })
+      .update({ where: { id: ticket.id }, data: { aiAnalysis: { ...ai, threadMessages: [...buildThreadMessages(latest), message] as any } } })
       .catch((err: any) => logger.warn('Order update sent but not saved on the ticket', { ticketId: ticket.id, error: err.message }));
     return true;
   } catch (err: any) {

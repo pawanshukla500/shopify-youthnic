@@ -750,10 +750,6 @@ export function Returns() {
                                 )}
                                 {item.refundSource && <span className="returns-subline">{item.refundSource}</span>}
                               </div>
-                            ) : seg === 'ISSUE' ? (
-                              <span className="badge-pill badge-refund-due">
-                                {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
-                              </span>
                             ) : isCod && /^(Cashfree payout|Payout not sent)/.test(item.errorMessage || '') ? (
                               <div className="returns-status-stack">
                                 <span className={`badge-pill ${item.refundStatus === 'FAILED' ? 'badge-refund-danger' : 'badge-refund-due'}`}>
@@ -764,6 +760,10 @@ export function Returns() {
                             ) : isCod && ['SENDING', 'PENDING'].includes(item.payouts?.[0]?.status || '') ? (
                               <span className="badge-pill badge-refund-due" title={item.payouts?.[0]?.masked}>
                                 Payout on its way
+                              </span>
+                            ) : seg === 'ISSUE' ? (
+                              <span className="badge-pill badge-refund-due">
+                                {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
                               </span>
                             ) : isCod && item.refundDetails && !item.refundDetails.purgedAt ? (
                               <span className="badge-pill badge-refund-due" title={item.refundDetails.masked}>

@@ -9,6 +9,7 @@ vi.mock('../src/database/prisma', () => ({
       create: vi.fn(async () => ({ id: 1 })),
       update: vi.fn(async () => ({})),
       findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
     },
   },
 }));
@@ -79,15 +80,22 @@ describe('customer WhatsApp updates go out as templates', () => {
     expect(templateSent().template_id).toBe(config.kwikengage.templates.refundProcessed);
   });
 
-  it('tells the customer once when the courier has not collected the parcel', async () => {
+  it('tells the customer once when the courier has not collected the parcel, retrying a failed send', async () => {
     const waiting = { status: 'CREATED', createdAt: new Date() };
     await notificationEngine.notifyForwardPickupDelayed(order, waiting);
     expect(templateSent().template_id).toBe(config.kwikengage.templates.forwardPickupFailed);
     expect(values()).toEqual(['Asha Test', '#TEST1001']);
 
     post.mockClear();
-    vi.mocked(prisma.notification.findFirst).mockResolvedValueOnce({ id: 1 } as any);
+    vi.mocked(prisma.notification.findMany).mockResolvedValueOnce([{ status: 'FAILED' }] as any);
+    await notificationEngine.notifyForwardPickupDelayed(order, waiting); // the first send failed: again
+    expect(post).toHaveBeenCalledTimes(1);
+
+    post.mockClear();
+    vi.mocked(prisma.notification.findMany).mockResolvedValueOnce([{ status: 'SENT' }] as any);
     await notificationEngine.notifyForwardPickupDelayed(order, waiting); // already told
+    vi.mocked(prisma.notification.findMany).mockResolvedValueOnce(Array(3).fill({ status: 'FAILED' }) as any);
+    await notificationEngine.notifyForwardPickupDelayed(order, waiting); // gave up
     await notificationEngine.notifyForwardPickupDelayed(order, { status: 'IN_TRANSIT', createdAt: new Date() });
     await notificationEngine.notifyForwardPickupDelayed(order, {
       status: 'CREATED',

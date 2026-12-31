@@ -949,11 +949,12 @@ class NotificationEngine {
     if (!shipment.createdAt || Date.now() - shipment.createdAt.getTime() > 7 * 86_400_000) return;
     try {
       // shortcut: read then send, so a webhook and a poll in the same instant could message twice.
-      const told = await prisma.notification.findFirst({
+      const attempts = await prisma.notification.findMany({
         where: { orderId: order.id, templateName: 'kwikengage_forward_pickup_failed' },
-        select: { id: true },
+        select: { status: true },
       });
-      if (told) return;
+      // A failed send is tried again on the next update, three times in all.
+      if (attempts.length >= 3 || attempts.some((a) => a.status !== 'FAILED')) return;
       await kwikengageService.sendCriticalTrigger('FORWARD_PICKUP_FAILED', order);
     } catch (err: any) {
       logger.warn('KwikEngage send failed for FORWARD_PICKUP_FAILED', { orderId: order.id, error: err?.message });

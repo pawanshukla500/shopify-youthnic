@@ -9,7 +9,7 @@ const { db, shopify, axiosStub, gmail, notify } = vi.hoisted(() => ({
     order: { updateMany: vi.fn() },
     refundPayout: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     accountTrailEvent: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
-    inboundEmail: { findMany: vi.fn(), update: vi.fn() },
+    inboundEmail: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
   },
   shopify: { fetchOrderRefundData: vi.fn(), fetchOrder: vi.fn(), calculateReturnValue: vi.fn() },
   // create() is for the Shopify client built when the real module is imported for its helpers.
@@ -185,12 +185,27 @@ describe('sendToOpenTicket', () => {
 
   it('writes into the open thread of the order’s own address, once per reference', async () => {
     db.inboundEmail.findMany.mockResolvedValue([ticket]);
+    db.inboundEmail.findUnique.mockResolvedValue(ticket);
     db.inboundEmail.update.mockResolvedValue({});
     gmail.sendThreadEmail.mockResolvedValue({ gmailMessageId: 'm1', fromEmail: 'care@example.com' });
 
     expect(await sendToOpenTicket(order, 'Refund sent. RRN123', 'RRN123')).toBe(true);
     expect(gmail.sendThreadEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'asha@example.com', threadId: 't1' }));
     expect(db.inboundEmail.findMany.mock.calls[0][0].where.fromEmail).toEqual({ equals: 'asha@example.com', mode: 'insensitive' });
+  });
+
+  it('keeps a reply saved while the update was sending', async () => {
+    db.inboundEmail.findMany.mockResolvedValue([ticket]);
+    db.inboundEmail.findUnique.mockResolvedValue({
+      ...ticket,
+      aiAnalysis: { gmailThreadId: 't1', threadMessages: [{ id: 'mid-send', direction: 'INBOUND', body: 'One more thing' }] },
+    });
+    db.inboundEmail.update.mockResolvedValue({});
+    gmail.sendThreadEmail.mockResolvedValue({ gmailMessageId: 'm2', fromEmail: 'care@example.com' });
+
+    await sendToOpenTicket(order, 'Refund sent.');
+    const saved = db.inboundEmail.update.mock.calls.at(-1)![0].data.aiAnalysis.threadMessages;
+    expect(saved.map((m: any) => m.id)).toEqual(['mid-send', 'm2']);
   });
 
   it('says no when there is no thread or the send fails, so WhatsApp is used', async () => {

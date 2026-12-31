@@ -123,10 +123,10 @@ Tab screenshots: `03-order-detail-tab-shipment.png` · `03-order-detail-tab-paym
 Three segments only:
 
 - **Return in Transit** — reverse pickup moving. Badges: **Pickup Issue** (failed attempt or >72h since scheduling) with **Cancel & Re-raise** (both couriers) and **Reschedule** (Delhivery only; Velocity has no API).
-- **Return Received** — clean QC scan. Prepaid → auto refund; exchange → replacement order; COD → *COD refund pending* list.
+- **Return Received** — clean QC scan. Prepaid → refunded by itself, only the returned pieces; exchange → replacement order, no refund; COD → *COD refund pending*. With Cashfree switched on, the payout goes by itself when the checks pass; when one does not, the row shows **Payout waiting** and why. While it is off there is no badge or Cashfree button: pay by hand and use **Record COD Refund**.
 - **Received with Issue** — QC `PARTIAL`/`REJECTED`. Use **Full / Partial / Hold / Reject** decision with reason, note, photos. Never auto-refunded.
 
-Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
+Search by RRN/ARN, **Sync RRN** button, **Copy customer link** (portal), **Pay with Cashfree** (admins; only when payouts are on and the customer's details are stored), **Record COD Refund** (manual payout with masked bank/UPI details + audited **Reveal**).
 
 ![Returns](../../../app-screenshots/04-returns.png)
 
@@ -261,17 +261,17 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 ### SOP 3 — Returns
 
-1. Order page → **Returns** tab → create the return (items + reason). Customer gets the WhatsApp/email (`youthnic_return_created_prepaid` / `_cod`) with the portal link.
+1. Order page → **Returns** tab → create the return (items + reason). Customer gets the WhatsApp/email (`youthnic_return_created_prepaid` / `_cod`) with a **Track Return** link. For COD, the refund form follows once the courier has picked up the parcel.
 2. Pickup is booked automatically (Delhivery/Velocity reverse AWB). Watch the **Return in Transit** segment.
 3. **Pickup issue** badge (failed attempt / 72h SLA): the customer gets one automated fix message with the portal popup. If still stuck → **Cancel & Re-raise** (new AWB, works for both couriers; Velocity's cancel is async and verified on the tracking cron) or **Reschedule** (Delhivery only).
-4. On arrival, warehouse QC scan decides: **approved** → prepaid refunds automatically (`RETURN_REFUND` email with RRN/ARN); **issue** (partial/rejected) → the *Received with Issue* segment, owner decides Full/Partial/Hold/Reject (never auto).
+4. On arrival, warehouse QC scan decides: **approved** → prepaid refunds by itself, only the returned pieces; **issue** (partial/rejected), or the system cannot tell which piece came back → the owner decides Full/Partial/Hold/Reject.
 5. **Exchange**: created from the return (or the support desk). On pickup completion the system creates the Shopify replacement order `#<order>-EX-FWD` at **₹0** which lands in *Ready to Dispatch* — dispatch it like any order, but it is **never a sale and never refunded**. If someone booked a replacement as a normal COD order, link it from its **Payments** tab so it stops showing as money due.
 
 ### SOP 4 — Refunds (the one-refund rule)
 
-- Every refund path (order refund, return QC refund, manual COD payout) shares one DB lock and Shopify check: **a second refund of the same order/lines is refused** with the original Ref ID. Never try to refund twice.
-- **Prepaid**: refunds go through Shopify → RRN/ARN captured automatically → customer emailed (`youthnic_refund_processed`, then `youthnic_refund_rrn_update` when the RRN lands later).
-- **COD**: the customer submits UPI/bank on the portal → the return shows *COD refund pending* → **Record COD Refund** (Reveal is audit-logged) → mark paid, choose RRN if you have it.
+- Order refunds, return refunds, manual COD payouts and Cashfree payouts share one DB lock and Shopify check: **a second refund of the same order/lines is refused** with the original Ref ID. Never try to refund twice.
+- **Prepaid**: refunds go through Shopify → RRN/ARN captured automatically → customer told in their open support email thread if there is one, else by email and WhatsApp (`youthnic_refund_processed`, then `youthnic_refund_rrn_update` when the RRN lands later).
+- **COD**: the customer submits UPI/bank on the portal → paid through Cashfree (by itself when switched on and within limits; bank accounts, name mismatches, large or old ones need an admin to click **Pay with Cashfree**), or paid by hand → **Record COD Refund** (Reveal is audit-logged). Never pay by hand while a Cashfree payout is in progress. Details: [`../CASHFREE_PAYOUTS.md`](../CASHFREE_PAYOUTS.md).
 - **Never** refund an exchange replacement (`-EX-FWD`) or re-refund an RTO that Shopify already refunded.
 
 ### SOP 5 — Revenue & settlement check (daily / weekly / monthly)
@@ -300,7 +300,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 
 ### SOP 7 — Communications you never send by hand
 
-13 approved WhatsApp templates fire automatically with their email twins: order confirmed, dispatched, out for delivery, delivered, NDR reschedule, delay apologies, return created (prepaid/COD), exchange created, return received, COD refund form, refund processed, refund RRN update. Emails always come from **Youthnic \<contact@youthnic.com\>**. If a template fails, check the KwikEngage wallet (see Troubleshooting).
+WhatsApp goes through KwikEngage. Its own **Flows** send order confirmed, shipped, delivered and cancelled. The app sends: out for delivery, delivery attempt failed, courier delay, courier has not collected the parcel, return to origin, return or exchange created, return pickup failed, return received, COD refund form, inspection decision, refund processed and bank reference. Refund and COD-form updates go into the customer's open support email thread instead, when there is one. `youthnic_rto_alert` was still waiting for Meta approval on 31 Dec 2026. Emails always come from **Youthnic \<contact@youthnic.com\>**. Full list: [`../KWIKENGAGE_WHATSAPP_INTEGRATION.md`](../KWIKENGAGE_WHATSAPP_INTEGRATION.md).
 
 ---
 
@@ -326,7 +326,8 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 | "Label pending" page instead of the PDF | **Shipment → Refetch label** (Velocity links expire; refetch downloads a fresh signed PDF) |
 | Google Ads / Search Console show `—` | Reconnect with Google; check Developer Token access level (`../GOOGLE_ADS_SEARCH_CONSOLE.md`) |
 | Support Desk cannot reply / Gmail tab asks to connect | Reconnect once so the refresh token carries `gmail.send` |
-| WhatsApp templates not delivered | Top up the **KwikEngage wallet**; verify template is `GREEN`/approved |
+| WhatsApp message not delivered | KwikEngage → **Report & Logs → Logs** (accepted is not delivered); top up the **wallet**; check the template is approved |
+| Return shows **Payout waiting** or **Payout failed** | The reason is under the badge. Fix it and **Pay with Cashfree** (shown only with payouts on and details stored), or pay by hand and **Record COD Refund** |
 | An order looks stuck in a queue | Check its Order Detail → Next Step banner; use the page's sync buttons before assuming |
 | Payment shows pending though money arrived | Remittance page: the UTR must be matched to the order (settlement import or ledger) |
 | UPI name not shown on the portal form | Easebuzz Verification Suite keys not configured yet — take the UPI ID as-is and verify manually |
@@ -339,5 +340,7 @@ The public page a customer opens from their WhatsApp/email link (`/r/o.<orderId>
 2. **Top up the KwikEngage wallet** and rotate its API key.
 3. **Firebase security rules** lockdown (RTDB/Firestore) — support memory data.
 4. **Easebuzz Verification Suite keys** for UPI-name lookup on the COD refund form.
+5. **Switch on COD payouts** (Cashfree keys): [`../CASHFREE_PAYOUTS.md`](../CASHFREE_PAYOUTS.md).
+6. **Send one WhatsApp test** from Settings and check it shows **Delivered** in KwikEngage.
 
 *(Full technical state: [`../HANDOFF.md`](../HANDOFF.md).)*

@@ -1,11 +1,24 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-31 (customer WhatsApp updates, automatic return refunds and Cashfree COD payouts, see section 3; performance and input-validation review; earlier, 2026-12-30: exchange linking, payment screenshots, courier bills and month statement; dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
+> **Last Verified**: 2026-12-31, through PR #161. New here? Read **Start here** below, then `AGENTS.md`.  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
 > **OMS Guru**: match + stage audit (`docs/OMSGURU_SYNC.md`); pack/RTS writes blocked on public API. Live `#26YOU6825` dispatched in Youthnic; OMS Guru stayed New.  
 > **Deploy note**: production DB already has `AdditionalShipment` (2 rows). Schema must keep that model or `prisma db push` refuses without `--accept-data-loss`.  
+
+---
+
+## Start here (what changed last)
+
+| PR | Date | What you need to know | Read |
+|---|---|---|---|
+| #161 | 31 Dec | Clean prepaid returns refund by themselves (returned pieces only). COD payouts through Cashfree, **off until switched on**. WhatsApp messages without buttons had never arrived; fixed. Refund updates go into the open support thread. | Section 3 (2026-12-31), `CASHFREE_PAYOUTS.md`, `KWIKENGAGE_WHATSAPP_INTEGRATION.md` |
+| #160 | 31 Dec | Reports and lists are cached and built on the server; stricter input validation. | Section 3 (Performance) |
+| #159 | 30 Dec | Dispatch SLA 24h/48h, delivery leakage page, exchange linking, courier bills, month statement. | Section 3 (2026-12-30) |
+| #154 | 30 Dec | Support desk case facts, RTO reshipment, one-time order actions. | `SUPPORT_AUTOMATION.md` |
+
+**Not yet checked on live systems:** a Cashfree transfer, delivery of a WhatsApp message after the payload fix, and an order update sent into a support thread. Operator actions still open: section 6.
 
 ---
 
@@ -17,11 +30,13 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 - **Admin Panel**: React 18.3.1 + Vite 6 + TypeScript + Tailwind CSS v4 + React Query 5 + React Router 7 (in `frontend/`, port 5173, production build in `frontend/dist`)
 - **Integrations**:
   - **Shopify Admin API**: Automated order synchronization, fulfillments, refunds, and webhooks via Dev Dashboard App client credentials.
-  - **Delhivery Express B2C**: Channel dispatch (`youthnic2024`), shipment generation, thermal 4R labels, tracking status, NDR workflow, and return pickups.
+  - **Velocity Shipping**: the courier in use (labels, tracking, reverse pickups, COD remittance).
+  - **Delhivery Express B2C**: Channel dispatch (`youthnic2024`), shipment generation, thermal 4R labels, tracking status, NDR workflow, and return pickups. Not used since November 2026.
   - **Firebase Storage & Auth**: Strict token verification on protected endpoints, mirroring of shipping labels, proof-of-delivery (POD) images, QC sorter images, and CDN-hosted email assets.
   - **Resend**: Transactional emails with modern Youthnic branding using unified **`Youthnic <contact@youthnic.com>`** (`syncWhatsApp: false` prevents duplicate WhatsApp sends).
   - **Support Gmail OAuth (`contact@youthnic.com`)**: Two-way `gmail.readonly` + `gmail.send` thread sync/replies in Support Desk (never via Resend), backed by Meta Muse 3-agent pipeline (`src/modules/ai/support-agent-pipeline.ts`) and 30-day Cloud Firestore / RTDB learning memory (`src/modules/ai/firebase-learning-store.service.ts`).
-  - **KwikEngage WhatsApp**: 13/13 approved `UTILITY` (`GREEN`) templates incl. Click Tracker 1-CTA & 2-CTA buttons (`docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`).
+  - **KwikEngage WhatsApp** (the only customer WhatsApp sender): `UTILITY` templates plus KwikEngage's own Shopify Flows. Templates, who sends what and approval status: `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.
+  - **Cashfree Payouts V2**: COD return refunds (`src/modules/payouts/`, `docs/CASHFREE_PAYOUTS.md`), off by default.
   - **Payment Gateways**: Detection of PhonePe, GoKwik, and Easebuzz transactions via Shopify payment data + automated Easebuzz Gmail settlement ingestion.
 
 ---
@@ -31,13 +46,13 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 - **Database**: Hostinger VPS `1845788` (`200.141.1.119`), PostgreSQL 17 in Docker (`postgresql-6k6a`), port `5433`, database `shopify`, user `pawanshukla`.
 - **Delhivery Warehouse**: `Surat Warehouse` (facility `INGJBABS`), 7004 Hi-tech Textile Centre (HTC Market - 1), Surat, Gujarat 395002.
 - **Production CI/CD**:
-  - `.github/workflows/pull-request.yml`: Runs `npm test` (90 Vitest files / 953 tests), `npm run build`, frontend build, Playwright Order Workspace check, and Docker builder validation on every PR.
-  - `.github/workflows/deploy.yml`: Automatically pushes Prisma schema (`prisma db push --accept-data-loss`) before building and deploying to production.
+  - `.github/workflows/pull-request.yml`: on every PR runs the Vitest suite (104 files / 1127 tests at PR #161), both builds, a Playwright Order Workspace check and a Docker builder check.
+  - `.github/workflows/deploy.yml`: every push to `main` (docs-only changes too) builds, runs `prisma db push` and deploys. `--accept-data-loss` is passed only on a manual run with `allow_data_loss` ticked.
 - **Version Control**: Git repository initialized, tracked on `origin/main` at `pawanshukla500/shopify-youthnic`.
 
 ---
 
-## 3. Verified Development Milestones (PR #1 through PR #12)
+## 3. Development history (oldest first)
 
 1. **Shipping Label Resiliency (PR #4, #6, #12)**:
    - Thermal 4R (`4 in × 6 in` / `100 mm × 150 mm`) format pinned and verified via unit tests.
@@ -159,6 +174,9 @@ Automated Order Management System for **youthnic2024.myshopify.com** (Brand: You
 | `RETURN_PICKUP_SLA_HOURS` | `72` | Hours after a reverse pickup is scheduled before it is flagged "Pickup Issue". |
 | `RETURN_PORTAL_SECRET` | secret, required for links | Signs customer return-portal links (`/r/:token`). |
 | `REFUND_DETAILS_KEY` | base64 32 bytes | Encrypts COD refund bank/UPI details. Do not rotate without re-encrypting. |
+| `CASHFREE_PAYOUTS_ENABLED` | `false` until the operator sets it | Master switch for COD payouts. |
+| `CASHFREE_AUTO_PAYOUT_LIMIT` / `CASHFREE_DAILY_PAYOUT_LIMIT` | `5000` / `25000` | Above the first an admin approves (`0` = always); the second caps a day. |
+| `KWIKENGAGE_FLOW_ORDER_{CONFIRMED,SHIPPED,DELIVERED}_ACTIVE` | `true` | KwikEngage Flows send these, so the app stays quiet. |
 
 ---
 
@@ -181,7 +199,7 @@ Every agent session uses two core tools. They are wired in so new agents get the
 ## 5. Verification Commands
 
 ```bash
-# Run full Vitest suite (953 tests across 90 test files — verified PR #147 CI run 52486558348)
+# Run full Vitest suite (1127 tests across 104 test files at PR #161)
 cmd.exe /c "npm test"
 # Windows PowerShell 5.1 fallback (if npx.cmd is missing):
 # node node_modules\vitest\vitest.mjs run
@@ -380,7 +398,7 @@ cmd.exe /c "cd frontend && npm run build"
 - **Messages without buttons never arrived:** the app sent variables as `template.parameters`; Meta rejected them (`132000`) although KwikEngage answered `201`. They now go as a `body` component.
 - **KwikEngage flows are live** for order confirmation, shipped, delivered and cancelled, so the app no longer sends its own confirmation or shipped copy (`KWIKENGAGE_FLOW_ORDER_CONFIRMED_ACTIVE`, `..._SHIPPED_ACTIVE`, default on).
 - **Buttons:** no more links to an empty return page (exchange tracking before dispatch, refund status without a return).
-- **New templates, submitted to Meta on 31 Dec (Utility):** `youthnic_pickup_delayed` is approved; `youthnic_rto_alert`, `youthnic_return_pickup_failed`, `youthnic_return_decision` were still in review.
+- **New templates, submitted to Meta on 31 Dec (Utility):** `youthnic_pickup_delayed`, `youthnic_return_pickup_failed` and `youthnic_return_decision` are approved; `youthnic_rto_alert` was still pending that evening.
 - **Refund messages:** amounts keep their paise; refund and bank-reference updates also reach customers who have no email address (once per reference).
 - **Courier did not collect from the warehouse** (Velocity `not_picked`): one message per order, from the webhook and the tracking poll.
 - **COD refund form, partial returns:** the message quoted the order total and the page listed every item; both now cover only the returned pieces.
@@ -391,12 +409,12 @@ cmd.exe /c "cd frontend && npm run build"
 ## 6. Pending Operator Actions
 
 1. **Reconnect Gmail once** in **Support Desk → Gmail** (`contact@youthnic.com`) so the stored OAuth refresh token carries `gmail.send` scope.
-2. **Top up KwikEngage wallet** (last checked: `₹ 425.85 | Low Balance`) and **rotate `KWIKENGAGE_API_KEY`** (still present in earlier git history before PR #145 redacted the doc).
+2. **Top up the KwikEngage wallet** (31 Dec: `₹ 376.8 | Low Balance`) and **rotate `KWIKENGAGE_API_KEY`**.
 3. **Firebase security hardening:** lock down public RTDB rules (`database.rules.json`), deploy `firestore.rules`, and enable Firestore TTL policy on `expiresAtTs` for the 4 `support_*` collections.
 4. **After the exchange and bills release:** link older replacement parcels that were booked as COD (order page → Payments), press **Fetch Easebuzz & Velocity bills** for each closed month, and upload the PhonePe invoice PDFs.
 5. **UPI name lookup keys:** get Verification Suite keys from Easebuzz and set the repository variable `EASEBUZZ_VERIFY_KEY` and secret `EASEBUZZ_VERIFY_SALT`, then redeploy. Easebuzz may also need the VPS IP allowlisted. Until then the refund page takes the UPI ID without showing a name.
 6. **Switch on COD payouts:** follow `docs/CASHFREE_PAYOUTS.md` (keys, IP allowlist or public key, UPI validation enabled, webhook), record any COD refunds already paid by hand, and start with `CASHFREE_AUTO_PAYOUT_LIMIT=0`.
-7. **WhatsApp:** confirm the templates still in review (`docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`) are approved, top up the KwikEngage wallet, and after the next deploy send one test from Settings and confirm it shows as delivered in KwikEngage Logs.
+7. **WhatsApp:** confirm `youthnic_rto_alert` is approved, then send one test from **Settings** and check it shows **Delivered** in KwikEngage **Report & Logs → Logs**.
 
 ---
 
@@ -408,5 +426,6 @@ cmd.exe /c "cd frontend && npm run build"
 4. Verify before PR: backend Vitest + `tsc --noEmit`, frontend `tsc -b && vite build` (when touching `frontend/`). Never commit `.env`, API keys, or `firebase-service-account.json`.
 5. Keep `AdditionalShipment` in `prisma/schema.prisma`, `CRON_ENABLED=false` locally, `/api/portal` mounted above `/api` auth, and `syncWhatsApp: false` on lifecycle emails.
 6. After code changes, run `graphify update .` and update this file + affected `docs/*.md` specs in the same PR. Wait for `PR Validation` CI green and resolve all CodeAnt AI threads before squash-merging.
+7. Before touching refunds or payouts, read `docs/CASHFREE_PAYOUTS.md` and `src/modules/returns/refund-guard.ts`. Never call real payment or messaging APIs while testing.
 
 

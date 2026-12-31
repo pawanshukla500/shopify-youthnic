@@ -13,4 +13,4 @@ If hooks are turned off (for example `"disableAllHooks": true` in `~/.claude/set
 
 Follow **Project upkeep** in `AGENTS.md` after every change: update the graph and the docs in the same change.
 
-See **Current Architecture Quick-Map** in `AGENTS.md` and `docs/HANDOFF.md` (verified 2026-12-29 through PR #147) for active invariants (exchange `-EX-FWD` exclusion, Gmail-thread Support Desk replies, 13/13 approved KwikEngage `UTILITY` templates, INR `₹` icons, Windows PowerShell test commands, and pending operator actions).
+See **Current Architecture Quick-Map** in `AGENTS.md` and `docs/HANDOFF.md` (**Start here**; verified 2026-12-31 through PR #161) for active invariants (exchange `-EX-FWD` exclusion, one refund per order and Cashfree COD payouts, KwikEngage WhatsApp rules, Gmail-thread Support Desk replies, INR `₹` icons, Windows PowerShell test commands, and pending operator actions).

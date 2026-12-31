@@ -16,7 +16,7 @@ The system is organized into five major integrated domains:
 │    - Double-Entry   │    - Barcode Scan  │    - Velocity Shipping      │
 │    - Dynamic GST    │    - Auto-Refund   │    - Delhivery B2C          │
 │    - Bank 3-Way Rec │    - COD Manual    │    - 4x6 Thermal Invoices   │
-│    - Tally XML      │    - WhatsApp Ekta │    - GSTIN 24AERPB8666E1ZB  │
+│    - Tally XML      │    - COD Payouts   │    - GSTIN 24AERPB8666E1ZB  │
 ├─────────────────────┴────────────────────┴─────────────────────────────┤
 │ 4. Analytics & Workflows                 │ 5. Core Order Lifecycle     │
 │    - RFM Customer Segments               │    - Workflow Designer      │
@@ -32,7 +32,7 @@ The system is organized into five major integrated domains:
 ### Domain A: Accounts, Financial Ledger & Tally Integration
 
 #### `feature/accounting-financial-ledger-tally-and-graphify` (PR #88)
-- **Status:** Open PR #88; latest commit is available on GitHub (do not rely on a hardcoded hash).
+- **Status:** Merged (2026-11-06)
 - **Key Modules:**
   - `src/modules/accounts/ledger.service.ts`: Full double-entry financial ledger enforcing `Debits == Credits`. Tracks Sales Invoices, Credit Notes, Gateway Settlement debits/credits, COD Remittances, Freight Invoices, and Bank Receipts.
   - `src/modules/accounts/gst.service.ts`: Dynamic multi-rate GST engine (5%, 12%, 18%) calculating IGST, CGST, SGST from order line items. Removes legacy hardcoded 18% assumption.
@@ -73,7 +73,6 @@ The system is organized into five major integrated domains:
 #### Exchange Order Invariant (`exchange_order` & `main` commit `5dad0e1`)
 - **Critical Business Invariant:**
   - Exchange orders must not be refunded automatically or queued for refund. Verify both the `isExchange` flag and relevant Shopify tags in every return-creation and scanning path; legacy COD paths may not consistently set the flag.
-  - Orders like `26YOU5987`, `26YOU5991`, `26YOU6063`, `26YOU6104`, `26YOU6128` are exchange orders and are strictly guarded from refund queues.
 
 #### `feat/cod-manual-refund-and-single-refund-guard` & `docs/COD_MANUAL_REFUND_AND_REVERSE_LOGISTICS_SPEC.md`
 - **Status:** Active in core returns flow
@@ -81,6 +80,14 @@ The system is organized into five major integrated domains:
   - Manual COD refund queue: When a COD return is scanned, after approved or partial QC the return enters `returnStatus=REFUND_PENDING` and `refundStatus=PENDING`.
   - Finance operator must supply a Bank UTR / Transaction Reference **or** a screenshot proof, per the configured manual refund policy.
   - Concurrency lock and single-refund guard preventing double payout.
+  - Since PR #161 the payout can go through Cashfree instead of by hand.
+
+#### Automatic return refunds & Cashfree COD payouts (PR #161)
+- **Status:** Merged
+- **Key Modules:**
+  - `src/modules/payouts/` (`cashfree.client.ts`, `cod-payout.service.ts`), table `RefundPayout`, webhook `POST /webhooks/cashfree/payouts`, cron `CRON_COD_PAYOUTS`. See `docs/CASHFREE_PAYOUTS.md`.
+  - `src/modules/returns/refund-guard.ts`: shared refund lock and the exchange/COD checks.
+  - `src/modules/support/ticket-update.ts`: refund and COD-form updates into the open support thread.
 
 ---
 
@@ -123,7 +130,7 @@ The system is organized into five major integrated domains:
 #### `kwikengage`
 - **Status:** Production
 - **Key Features:**
-  - Automated WhatsApp delivery coordination, OTP verification for COD orders, and delivery status updates.
+  - Customer WhatsApp through the KwikEngage API and its Shopify Flows; see `docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`.
 
 ---
 
@@ -144,7 +151,7 @@ The system is organized into five major integrated domains:
 
 ---
 
-## 4. Recent Merged PRs (PR #131 – PR #147, Updated 2026-12-29)
+## 4. Recent Merged PRs (PR #131 – PR #161, Updated 2026-12-31)
 
 | PR | Commit | Area / Summary |
 | :--- | :--- | :--- |
@@ -161,3 +168,17 @@ The system is organized into five major integrated domains:
 | `#145` | `f38c137` | Two-way Gmail-thread replies (`gmail.send`), `Send COD form & close`, and 10/10 live `UTILITY` WhatsApp templates |
 | `#146` | `e9d0e56` | Exchange & duplicate-draft exclusion from expected payments/revenue, **`Finance & reporting`** nav + `₹` icons across INR screens, Easebuzz split CSV healing |
 | `#147` | `eb429cf` | 3 new approved `UTILITY` WhatsApp templates (`youthnic_return_created_prepaid`, `youthnic_return_created_cod`, 2-CTA `youthnic_exchange_created`), verified live `HTTP 201` on `+919426279142` |
+| `#148` | `44d6ea6` | Guides, specs, `.env.example` and agent quick-map through PR #147 |
+| `#149` | `3d8b0dc` | Support ticket numbers, auto-acknowledgement, AI returns assistant |
+| `#150` | `845c000` | One-click Google connect for Ads and Search Console |
+| `#151` | `0d26b3c` | Easebuzz files that mix sheets with different columns |
+| `#152` | `90a3ecf` | Simpler, safer COD refund page |
+| `#153` | `c9fca4b` | Reports & Overview accuracy, KPIs, exchange tracking, reconciliation |
+| `#154` | `0ca848f` | Verified case facts, RTO reshipment, one-time order actions |
+| `#155` | `9a80ddc` | Monthly rupee reconciliation bridge and new Monthly Recon UI |
+| `#156` | `fb1689a` | Accounts & Tally fixes; `/accounts` visible |
+| `#157` | `7669cfa` | Bilingual app guides |
+| `#158` | `6d2ea4e` | CodeAnt backlog fixes from #150, #152, #154 |
+| `#159` | `c38319b` | Dispatch SLA, delivery leakage, exchange linking, courier bills, month statement |
+| `#160` | `e8eb733` | Faster loading, stricter input validation |
+| `#161` | `8590d0a` | Automatic return refunds, Cashfree COD payouts, working WhatsApp updates |

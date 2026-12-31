@@ -55,6 +55,10 @@ Exchange replacement orders (`-EX-FWD`) are never actioned automatically and nev
 
 **Creating orders without a click is off by default** (Support Desk → Rules). Off: the ticket shows the confirmation and a button. On: the action runs after the customer's confirmation, unless the ticket is flagged, frustrated, part of a critical exchange, or a person has already replied or been assigned. If it cannot run, nothing is sent; the ticket says why.
 
+## Order updates in an open thread
+
+Refund, bank-reference and COD-form updates go into the customer's running email ticket instead of WhatsApp and a new email (`sendToOpenTicket`, `src/modules/support/ticket-update.ts`). Only a ticket from the order's own email address qualifies, so refund details never go to someone else who quoted the order number. With no such ticket, or if the send fails, the normal messages go out. The update is saved on the ticket as an automatic reply, so it does not count as a person taking over.
+
 ## No duplicates
 
 - A Gmail message is processed once (`support_gmail_processed_<id>`).

@@ -368,6 +368,32 @@ class ShopifyService {
   }
 
   /**
+   * What the customer paid for these units, after discounts and tax, without
+   * creating a refund. COD orders hold no Shopify payment, so a payout is made
+   * for this amount.
+   */
+  async calculateReturnValue(
+    shopifyOrderId: string,
+    items: Array<{ lineItemId: number; quantity: number }>,
+    includeShipping: boolean
+  ): Promise<number> {
+    const order: any = await this.fetchOrder(shopifyOrderId);
+    const { data } = await this.client.post(`/orders/${shopifyOrderId}/refunds/calculate.json`, {
+      refund: {
+        refund_line_items: items.map((item) => ({ line_item_id: item.lineItemId, quantity: item.quantity, restock_type: 'no_restock' })),
+        ...(includeShipping ? { shipping: { full_refund: true } } : {}),
+      },
+    });
+    const lines: any[] = data?.refund?.refund_line_items || [];
+    if (!lines.length && items.length) throw new Error('Shopify did not price the returned items');
+    const num = (value: unknown) => parseFloat(String(value ?? 0)) || 0;
+    const extraTax = order?.taxes_included ? 0 : 1;
+    const itemsValue = lines.reduce((sum, line) => sum + num(line.subtotal) + extraTax * num(line.total_tax), 0);
+    const shipping = data?.refund?.shipping;
+    return roundMoney(itemsValue + (includeShipping ? num(shipping?.amount) + extraTax * num(shipping?.tax) : 0));
+  }
+
+  /**
    * Create a refund on Shopify for an order.
    * This processes the refund through Shopify so the customer gets their money back
    * via the original payment gateway.

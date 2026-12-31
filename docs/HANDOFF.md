@@ -1,6 +1,6 @@
 # Shopify OMS — System Handoff & Operational State
 
-> **Last Verified**: 2026-12-31 (performance and input-validation review, see section 3; earlier, 2026-12-30: exchange linking, payment screenshots, courier bills and month statement; dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
+> **Last Verified**: 2026-12-31 (customer WhatsApp updates, automatic return refunds and Cashfree COD payouts, see section 3; performance and input-validation review; earlier, 2026-12-30: exchange linking, payment screenshots, courier bills and month statement; dispatch SLA 24h/48h and delivery leakage report; bilingual app guide & SOP in `docs/manual/` [EN](manual/APP_GUIDE.md) + [HI](manual/APP_GUIDE_HI.md), knowledge graph rebuilt, 49 real-data page screenshots captured locally in `../../app-screenshots/`; earlier: order support automation — verified case facts, RTO reshipment, one-time returns and exchanges, reviewed examples, `docs/SUPPORT_AUTOMATION.md`)  
 > **Repository**: [pawanshukla500/shopify-youthnic](https://github.com/pawanshukla500/shopify-youthnic) (Branch: `main`)  
 > **TaskFlow Pro Project**: `Shopify Youthnic OMS` (`a7f820cb-4885-486d-92d2-c8e4a63054f4`)  
 >
@@ -369,6 +369,23 @@ cmd.exe /c "cd frontend && npm run build"
 - **Still to watch:** at 25,000 orders a cold Home or analytics view takes 5–7 s (totals are added up in Node), `/api/returns` is unpaginated (10 MB), and peak app memory reached 1.7 GB against the 1 GB container limit. Move those totals into SQL and page the returns list before volume gets there.
 - **Tests:** `tests/performance-paths.spec.ts`, `tests/cache-invalidation.spec.ts`, `tests/request-guards.spec.ts`.
 
+### 2026-12-31 — Automatic return refunds and Cashfree COD payouts
+- **COD payouts (`src/modules/payouts/`, `docs/CASHFREE_PAYOUTS.md`):** clean, received COD returns are paid to a verified UPI ID automatically within the limits; bank accounts, name mismatches, large or old ones wait for an admin (**Pay with Cashfree** on the Returns page). Off until `CASHFREE_PAYOUTS_ENABLED=true`. New table `RefundPayout`; webhook `POST /webhooks/cashfree/payouts`; run `CRON_COD_PAYOUTS` (every 10 minutes).
+- **One refund:** an open Cashfree transfer blocks every other refund path for the order. Exchange and COD checks are shared in `refund-guard.ts`.
+- **Customer messages:** refund and COD-form updates go into the customer's open support email thread (`src/modules/support/ticket-update.ts`, only from the order's own address); otherwise WhatsApp and email as before. The COD form is now sent after the courier picks up.
+- **Warehouse scans:** a multi-piece order whose returned piece is unclear is no longer guessed (goes to the owner); a delivered order is never refunded in full as a courier RTO; `issue` without a label is not clean; a return with no recorded piece is not refunded without an owner amount.
+- **Fixed:** the refund retry job turned COD returns waiting for payment into `FAILED`.
+
+### 2026-12-31 — Customer WhatsApp updates
+- **Messages without buttons never arrived:** the app sent variables as `template.parameters`; Meta rejected them (`132000`) although KwikEngage answered `201`. They now go as a `body` component.
+- **KwikEngage flows are live** for order confirmation, shipped, delivered and cancelled, so the app no longer sends its own confirmation or shipped copy (`KWIKENGAGE_FLOW_ORDER_CONFIRMED_ACTIVE`, `..._SHIPPED_ACTIVE`, default on).
+- **Buttons:** no more links to an empty return page (exchange tracking before dispatch, refund status without a return).
+- **New templates, submitted to Meta on 31 Dec (Utility):** `youthnic_pickup_delayed` is approved; `youthnic_rto_alert`, `youthnic_return_pickup_failed`, `youthnic_return_decision` were still in review.
+- **Refund messages:** amounts keep their paise; refund and bank-reference updates also reach customers who have no email address (once per reference).
+- **Courier did not collect from the warehouse** (Velocity `not_picked`): one message per order, from the webhook and the tracking poll.
+- **COD refund form, partial returns:** the message quoted the order total and the page listed every item; both now cover only the returned pieces.
+- **Also:** `-EX-FWD` replacements get no confirmation; "return received" is sent once; Velocity return scans send the COD form and "return received"; the deploy reads the KwikEngage GitHub secrets; the unused WhatsApp gateway is off.
+
 ---
 
 ## 6. Pending Operator Actions
@@ -378,6 +395,8 @@ cmd.exe /c "cd frontend && npm run build"
 3. **Firebase security hardening:** lock down public RTDB rules (`database.rules.json`), deploy `firestore.rules`, and enable Firestore TTL policy on `expiresAtTs` for the 4 `support_*` collections.
 4. **After the exchange and bills release:** link older replacement parcels that were booked as COD (order page → Payments), press **Fetch Easebuzz & Velocity bills** for each closed month, and upload the PhonePe invoice PDFs.
 5. **UPI name lookup keys:** get Verification Suite keys from Easebuzz and set the repository variable `EASEBUZZ_VERIFY_KEY` and secret `EASEBUZZ_VERIFY_SALT`, then redeploy. Easebuzz may also need the VPS IP allowlisted. Until then the refund page takes the UPI ID without showing a name.
+6. **Switch on COD payouts:** follow `docs/CASHFREE_PAYOUTS.md` (keys, IP allowlist or public key, UPI validation enabled, webhook), record any COD refunds already paid by hand, and start with `CASHFREE_AUTO_PAYOUT_LIMIT=0`.
+7. **WhatsApp:** confirm the templates still in review (`docs/KWIKENGAGE_WHATSAPP_INTEGRATION.md`) are approved, top up the KwikEngage wallet, and after the next deploy send one test from Settings and confirm it shows as delivered in KwikEngage Logs.
 
 ---
 

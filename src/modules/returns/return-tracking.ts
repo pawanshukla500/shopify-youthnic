@@ -3,6 +3,7 @@ import notificationEngine from '../notifications/notification.service';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
 import { isExchangeReplacement, parseParentOrderRefFromExchange } from '../accounts/accounts-helpers';
+import { isCodOrder, isExchangeReturn } from './refund-guard';
 
 /**
  * Reverse AWBs are tracked with the same Delhivery scans as forward shipments.
@@ -264,6 +265,33 @@ export async function notifyPickupIssueOnce(returnId: number): Promise<boolean> 
   return true;
 }
 
+/** What the customer is told once a reverse scan moves a return on. Every carrier path calls this. */
+export async function notifyReturnProgress(
+  record: { id: number; isExchange?: boolean | null; order: any },
+  next: CarrierReturnStatus,
+  waybill: string
+): Promise<void> {
+  // COD: ask for the UPI ID or bank account once the courier has the parcel, so
+  // the refund is not waiting on the customer when it reaches the warehouse.
+  if (['PICKED_UP', 'IN_TRANSIT', 'QC_PENDING'].includes(next) && isCodOrder(record.order) && !isExchangeReturn(record as any)) {
+    try {
+      // Lazy: the portal imports this module.
+      const { requestCodRefundDetails } = await import('./return-portal');
+      await requestCodRefundDetails(record.id);
+    } catch (err: any) {
+      logger.warn('COD refund details request after pickup failed', { returnId: record.id, error: err.message });
+    }
+  }
+
+  if (next === 'QC_PENDING') {
+    try {
+      await notificationEngine.notifyReturnReceived(record.order, waybill);
+    } catch (err: any) {
+      logger.warn('Return-received notification failed', { waybill, error: err.message });
+    }
+  }
+}
+
 export interface ReturnCarrierScan {
   statusType?: string;
   status: string;
@@ -363,13 +391,7 @@ export async function applyReturnCarrierScan(waybill: string, scan: ReturnCarrie
     await notifyPickupIssueOnce(record.id);
   }
 
-  if (advance && next === 'QC_PENDING') {
-    try {
-      await notificationEngine.notifyReturnReceived(record.order, waybill);
-    } catch (err: any) {
-      logger.warn('Return-received notification failed', { waybill, error: err.message });
-    }
-  }
+  if (advance && next) await notifyReturnProgress(record, next, waybill);
 
   // Once the reverse pickup is done, provision the ₹0 <OrderID>-EX-FWD order
   // in Shopify & OMS Dispatch tab if it is still awaiting pickup.

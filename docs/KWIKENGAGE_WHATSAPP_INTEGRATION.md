@@ -103,16 +103,24 @@ All requests use:
     "template": {
       "template_id": "youthnic_order_confirmed",
       "language": "en",
-      "parameters": [
-        "Pawan Shukla",
-        "#26YOU1001",
-        "1499",
-        "30100810010054"
+      "components": [
+        {
+          "type": "body",
+          "parameters": [
+            { "type": "text", "text": "Asha" },
+            { "type": "text", "text": "#26YOU1001" },
+            { "type": "text", "text": "1499" },
+            { "type": "text", "text": "Surat" }
+          ]
+        }
       ]
     }
   }
 }
 ```
+
+> [!IMPORTANT]
+> Variables must travel in a `body` component. A bare `template.parameters` list still returns `201`, then Meta rejects the message with `132000` (parameter count), and nothing arrives. `201` means accepted, not delivered: check **Report & Logs → Logs** in KwikEngage.
 
 ### 3.4. Successful Response Format
 ```json
@@ -365,10 +373,60 @@ Hi {{1}}, we have initiated the exchange for your Youthnic order {{2}}. Item SKU
 
 ---
 
+### Templates submitted on 31 Dec 2026
+
+Submitted as **Utility**, English, footer `Youthnic Order Support`. `youthnic_pickup_delayed` is approved; check the other three show **Approved** in KwikEngage before relying on them. A rejected or missing template falls back to free text, which WhatsApp delivers only within 24 hours of the customer's last message. A button uses Click Tracker (`https://tlpn.io/{{1}}`): name, body and button must stay as below, or the send is rejected.
+
+| Name | Body | Button |
+| --- | --- | --- |
+| `youthnic_rto_alert` | `Hi {{1}}, your Youthnic order {{2}} could not be delivered and is returning to our Surat hub. Reason: {{3}}. AWB: {{4}}. Please reply to this message if you still want the order.` | none |
+| `youthnic_pickup_delayed` | `Hi {{1}}, your Youthnic order {{2}} is packed and waiting for our courier to collect it, so dispatch is delayed. Tracking updates will follow once it moves. Thank you for your patience.` | none |
+| `youthnic_return_pickup_failed` | `Hi {{1}}, our courier could not pick up the return for your Youthnic order {{2}} (Reverse AWB: {{3}}). Please tap the button below to confirm you are available or update your address, and we will arrange the pickup again.` | `Update Pickup` |
+| `youthnic_return_decision` | `Hi {{1}}, we inspected the returned parcel for your Youthnic order {{2}} and {{3}}. Reason: {{4}}. Please tap the button below to see your return, or reply if you have any questions.` | `View Return` |
+
+### Who sends what
+
+KwikEngage's own **Flows** send some messages straight from Shopify. The app must not repeat them.
+
+| Event | Sent by |
+| --- | --- |
+| Order confirmed (prepaid and COD) | KwikEngage flow. App sends `youthnic_order_confirmed` only if `KWIKENGAGE_FLOW_ORDER_CONFIRMED_ACTIVE=false` |
+| Shipped | KwikEngage flow. App sends `youthnic_order_dispatched` only if `KWIKENGAGE_FLOW_ORDER_SHIPPED_ACTIVE=false` |
+| Delivered, cancelled | KwikEngage flow |
+| Out for delivery, delivery attempt failed | App: `youthnic_out_for_delivery`, `youthnic_ndr_reschedule` |
+| Courier delay (only orders with an email address) | App: `apologies` |
+| Courier did not collect the parcel from the warehouse (Velocity `not_picked`) | App: `youthnic_pickup_delayed`, once per order, only for a label under 7 days old |
+| Return to origin | App: `youthnic_rto_alert` |
+| Return created, exchange created | App: `youthnic_return_created_prepaid` / `_cod`, `youthnic_exchange_created` |
+| Return pickup failed | App: `youthnic_return_pickup_failed` |
+| Return received (once) | App: `youthnic_return_received` |
+| COD refund form (after pickup) | App: `youthnic_cod_refund_form`, quoting the return's refund amount |
+| Return inspection decision | App: `youthnic_return_decision` |
+| Refund processed, bank reference | App: `youthnic_refund_processed`, `youthnic_refund_rrn_update` (the reference update needs an email address) |
+
+Refund and COD-form updates go into the customer's open support email thread instead, when there is one.
+
+### Where the buttons lead
+
+KwikEngage replaces `{{1}}` with its own short code for the address in `meta_data.destination_urls` (button order).
+
+| Button | Opens |
+| --- | --- |
+| `Track Return` | Courier tracking page for the reverse AWB, else the order's return page |
+| `Track Exchange` | Courier tracking for the replacement, else the original order's return page |
+| `Add Refund Details`, `Update Pickup`, `View Return` | The order's return page (`/r/<signed token>`) |
+| `View Refund Status` | The order's return page. A refund with no return uses `youthnic_refund_processed` (no button) |
+
+In GitHub Actions the deploy reads `KWIKENGAGE_API_KEY`, `KWIKENGAGE_MERCHANT_ID`, `KWIKENGAGE_SENDER_PHONE` and `KWIKENGAGE_WABA_ID` from repository **secrets** first (variables, then defaults, when a secret is empty).
+
+The old self-hosted WhatsApp gateway is not used: it is off unless `WHATSAPP_GATEWAY_ENABLED=true` with a URL and login, so staff WhatsApp alerts are not sent.
+
+---
+
 ## 7. Production Status & Operational Notes (Verified 2026-12-29)
 
 - **Branch & deploy:** Merged to `main` via **PR #145 (`f38c137`)** and **PR #147 (`eb429cf`, deploy `52487366607` ✓)**.
-- **Approved `UTILITY` / `GREEN` templates:** **13/13 live** (all verified `HTTP 201` on `+919426279142`, including 1-CTA `youthnic_cod_refund_form`, `youthnic_refund_rrn_update`, `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, and 2-CTA `youthnic_exchange_created`).
+- **Approved `UTILITY` / `GREEN` templates:** **13/13 live** (`HTTP 201` accepted, including 1-CTA `youthnic_cod_refund_form`, `youthnic_refund_rrn_update`, `youthnic_return_created_prepaid`, `youthnic_return_created_cod`, and 2-CTA `youthnic_exchange_created`).
 - **Click Tracker (`https://tlpn.io/{{1}}`) contract:** Always pass `link_tracking: true` on each URL button component plus `meta_data.destination_urls` in button-index order (`[returnTrackUrl]` or `[returnTrackUrl, exchangeTrackUrl]`).
 - **Unit tests:** **37/37 passing** in `tests/kwikengage-and-gokwik.spec.ts` (`tsc --noEmit` clean).
 - **Operator reminders:** Top up the KwikEngage wallet (last seen: `₹ 425.85 | Low Balance`) and rotate `KWIKENGAGE_API_KEY` (present in earlier git history prior to PR #145 redaction).

@@ -106,6 +106,7 @@ export function Returns() {
   } | null>(null)
   const [pickupTarget, setPickupTarget] = useState<{ item: ReturnRecord; mode: 'reraise' | 'reschedule' } | null>(null)
   const [issueTarget, setIssueTarget] = useState<ReturnRecord | null>(null)
+  const [payoutTarget, setPayoutTarget] = useState<ReturnRecord | null>(null)
   const [refundConfirmTarget, setRefundConfirmTarget] = useState<{
     id: number
     orderName?: string
@@ -148,6 +149,43 @@ export function Returns() {
       customerName: item.order?.customerName,
       payoutMasked: item.refundDetails && !item.refundDetails.purgedAt ? item.refundDetails.masked : null,
     })
+
+  const payout = useMutation({
+    mutationFn: async (id: number) => (await api.post<{ message: string }>(`/api/returns/${id}/payout`)).data,
+    onSuccess: (data) => toast.toast('success', data.message),
+    onError: (error) => toast.toast('error', apiError(error)),
+    // A refusal also changes the return (reason, status), so reload either way.
+    onSettled: async () => {
+      setPayoutTarget(null)
+      await invalidate()
+    },
+  })
+
+  /** COD refund buttons: pay through Cashfree when the details are in, or record a payment made by hand. */
+  const codRefundActions = (item: ReturnRecord) => {
+    const status = item.payouts?.[0]?.status
+    if (status === 'SENDING' || status === 'PENDING' || status === 'PAID') {
+      return <span className="returns-state-note is-info">Cashfree payout in progress</span>
+    }
+    const canPay = Boolean(query.data?.cashfreePayouts && item.refundDetails && !item.refundDetails.purgedAt)
+    return (
+      <div className="returns-actions-group">
+        {canPay && (
+          <Button className="button-small button-primary" disabled={payout.isPending} onClick={() => setPayoutTarget(item)}>
+            <Icon name="rupee" size={12} />
+            Pay with Cashfree
+          </Button>
+        )}
+        <Button
+          className={`button-small ${canPay ? 'button-secondary' : 'button-primary returns-btn-warning'}`}
+          onClick={() => openCodRefund(item)}
+        >
+          <Icon name="rupee" size={12} />
+          Record COD Refund
+        </Button>
+      </div>
+    )
+  }
 
   const syncRrn = useMutation({
     mutationFn: () => syncAllRefundDetails(30),
@@ -215,7 +253,7 @@ export function Returns() {
     }
   }
 
-  const returnsList = query.data ?? []
+  const returnsList = query.data?.returns ?? []
 
   const counts = useMemo(() => {
     const c = { IN_TRANSIT: 0, RECEIVED: 0, ISSUE: 0, codPending: 0, pickupIssues: 0, awaitingDecision: 0 }
@@ -712,6 +750,17 @@ export function Returns() {
                                 )}
                                 {item.refundSource && <span className="returns-subline">{item.refundSource}</span>}
                               </div>
+                            ) : isCod && /^(Cashfree payout|Payout not sent)/.test(item.errorMessage || '') ? (
+                              <div className="returns-status-stack">
+                                <span className={`badge-pill ${item.refundStatus === 'FAILED' ? 'badge-refund-danger' : 'badge-refund-due'}`}>
+                                  {item.refundStatus === 'FAILED' ? 'Payout failed' : 'Payout waiting'}
+                                </span>
+                                <span className="returns-subline">{item.errorMessage}</span>
+                              </div>
+                            ) : isCod && ['SENDING', 'PENDING'].includes(item.payouts?.[0]?.status || '') ? (
+                              <span className="badge-pill badge-refund-due" title={item.payouts?.[0]?.masked}>
+                                Payout on its way
+                              </span>
                             ) : seg === 'ISSUE' ? (
                               <span className="badge-pill badge-refund-due">
                                 {item.issueDecision ? DECISION_LABEL[item.issueDecision] : 'Awaiting owner decision'}
@@ -768,13 +817,7 @@ export function Returns() {
                               item.issueDecision === 'REJECT' ? (
                                 <span className="returns-state-note is-danger">Return rejected</span>
                               ) : ownerRefund && isCod ? (
-                                <Button
-                                  className="button-small button-primary returns-btn-warning"
-                                  onClick={() => openCodRefund(item)}
-                                >
-                                  <Icon name="rupee" size={12} />
-                                  Record COD Refund
-                                </Button>
+                                codRefundActions(item)
                               ) : ownerRefund ? (
                                 <Button
                                   className="button-small button-secondary"
@@ -806,13 +849,7 @@ export function Returns() {
                               item.qcStatus === 'APPROVED' ||
                               item.qcStatus === 'PARTIAL' ||
                               Boolean(item.receivedAt || item.returnStatus === 'RECEIVED' || item.returnStatus === 'QC_PENDING' || item.trackingStatus === 'DTO') ? (
-                                <Button
-                                  className="button-small button-primary returns-btn-warning"
-                                  onClick={() => openCodRefund(item)}
-                                >
-                                  <Icon name="rupee" size={12} />
-                                  Record COD Refund
-                                </Button>
+                                codRefundActions(item)
                               ) : (
                                 <span className="returns-state-note">In Transit</span>
                               )
@@ -995,6 +1032,30 @@ export function Returns() {
             {refundConfirmTarget.approveQc
               ? `This marks QC as approved and pushes the refund for the returned items of ${refundConfirmTarget.orderName || `Return #${refundConfirmTarget.id}`} to Shopify.`
               : `Shopify calculates and issues the refund for the returned items of ${refundConfirmTarget.orderName || `Return #${refundConfirmTarget.id}`} from what the customer paid.`}
+          </p>
+        </Modal>
+      )}
+
+      {payoutTarget && (
+        <Modal
+          isOpen
+          onClose={payout.isPending ? () => undefined : () => setPayoutTarget(null)}
+          title="Send this COD refund through Cashfree?"
+          description={`${payoutTarget.order?.shopifyOrderName || `Return #${payoutTarget.id}`} · ${payoutTarget.refundDetails?.masked || ''}`}
+          footer={
+            <>
+              <Button className="button-secondary" onClick={() => setPayoutTarget(null)} disabled={payout.isPending}>
+                Cancel
+              </Button>
+              <Button className="button-primary" loading={payout.isPending} onClick={() => payout.mutate(payoutTarget.id)}>
+                Send money
+              </Button>
+            </>
+          }
+        >
+          <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.5, color: 'var(--ink-secondary)' }}>
+            Cashfree sends what was paid for the returned pieces to this UPI ID or account. Money sent cannot be recalled, so check that
+            it was not already paid by hand.
           </p>
         </Modal>
       )}

@@ -2,17 +2,24 @@ import { createHash } from 'node:crypto';
 import axios from 'axios';
 import { config } from '../../config';
 import logger from '../../utils/logger';
+import { cashfreeUsable, validateVpa } from '../payouts/cashfree.client';
 
 /**
- * Who a UPI ID is registered to, from Easebuzz's verification API
+ * Who a UPI ID is registered to: Cashfree's UPI check when Cashfree is set up,
+ * else (or when it gives no answer) Easebuzz's verification API
  * (POST /verify/v1/vpa/, Authorization = SHA-512 of key|vpa|salt).
- * Null when the lookup is not set up or gave no clear answer.
+ * Null when no lookup is set up or none gave a clear answer.
  */
 export type UpiLookup = { valid: boolean; name: string | null } | null;
 
-export const upiLookupConfigured = () => Boolean(config.easebuzz.verifyKey && config.easebuzz.verifySalt);
+const easebuzzConfigured = () => Boolean(config.easebuzz.verifyKey && config.easebuzz.verifySalt);
+export const upiLookupConfigured = () => cashfreeUsable() || easebuzzConfigured();
 
 export async function lookupUpiId(vpa: string): Promise<UpiLookup> {
+  if (cashfreeUsable()) {
+    const result = await validateVpa(vpa, `UPI${Date.now()}${Math.floor(Math.random() * 1e6)}`);
+    if (result) return result;
+  }
   const { verifyKey: key, verifySalt: salt, verifyUrl } = config.easebuzz;
   if (!key || !salt) return null;
   try {

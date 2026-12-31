@@ -200,6 +200,8 @@ export const config = {
     enabled: optional('KWIKENGAGE_ENABLED', 'true') === 'true',
     dispatchDelivered: optional('KWIKENGAGE_DISPATCH_DELIVERED', 'true') === 'true',
     flowOrderDeliveredActive: optional('KWIKENGAGE_FLOW_ORDER_DELIVERED_ACTIVE', 'true') === 'true',
+    flowOrderConfirmedActive: optional('KWIKENGAGE_FLOW_ORDER_CONFIRMED_ACTIVE', 'true') === 'true',
+    flowOrderShippedActive: optional('KWIKENGAGE_FLOW_ORDER_SHIPPED_ACTIVE', 'true') === 'true',
     templates: {
       orderConfirmed: optional('KWIKENGAGE_TEMPLATE_ORDER_CONFIRMED', optional('KWIKENAGE_TEMPLATE_ORDER_CONFIRMED', 'youthnic_order_confirmed')),
       codConfirmation: optional('KWIKENGAGE_TEMPLATE_COD_CONFIRMATION', 'youthnic_cod_confirmation'),
@@ -216,6 +218,9 @@ export const config = {
       returnCreatedCod: optional('KWIKENGAGE_TEMPLATE_RETURN_COD', 'youthnic_return_created_cod'),
       exchangeCreated: optional('KWIKENGAGE_TEMPLATE_EXCHANGE_CREATED', 'youthnic_exchange_created'),
       returnReceived: optional('KWIKENGAGE_TEMPLATE_RETURN_RECEIVED', 'youthnic_return_received'),
+      returnPickupFailed: optional('KWIKENGAGE_TEMPLATE_RETURN_PICKUP_FAILED', 'youthnic_return_pickup_failed'),
+      forwardPickupFailed: optional('KWIKENGAGE_TEMPLATE_FORWARD_PICKUP_FAILED', 'youthnic_pickup_delayed'),
+      returnDecision: optional('KWIKENGAGE_TEMPLATE_RETURN_DECISION', 'youthnic_return_decision'),
       codRefundForm: optional('KWIKENGAGE_TEMPLATE_COD_REFUND_FORM', 'youthnic_cod_refund_form'),
       refundProcessed: optional('KWIKENGAGE_TEMPLATE_REFUND', optional('KWIKENAGE_TEMPLATE_REFUND_PROCESSED', 'youthnic_refund_processed')),
       refundRrnUpdate: optional('KWIKENGAGE_TEMPLATE_REFUND_RRN_UPDATE', 'youthnic_refund_rrn_update'),
@@ -231,10 +236,10 @@ export const config = {
   // Operations WhatsApp Gateway (Self-hosted GoWA multi-device gateway on OCI Mumbai instance)
   // Used for internal operations alerts (Ekta Bhayani return & refund dispatch)
   whatsappGateway: {
-    apiUrl: optional('WHATSAPP_GATEWAY_URL', 'https://wa.youthnic.shop'),
-    auth: optional('WHATSAPP_GATEWAY_AUTH', 'returnorders@vbexports.co.in:Xchange4WA$'),
+    apiUrl: optional('WHATSAPP_GATEWAY_URL', ''),
+    auth: optional('WHATSAPP_GATEWAY_AUTH', ''),
     ektaJid: optional('EKTA_WHATSAPP_JID', '918866077404@s.whatsapp.net'),
-    enabled: optional('WHATSAPP_GATEWAY_ENABLED', 'true') === 'true',
+    enabled: optional('WHATSAPP_GATEWAY_ENABLED', 'false') === 'true',
   },
 
   // GoKwik (primary payment gateway)
@@ -276,6 +281,22 @@ export const config = {
     verifyKey: optional('EASEBUZZ_VERIFY_KEY', ''),
     verifySalt: optional('EASEBUZZ_VERIFY_SALT', ''),
     verifyUrl: optional('EASEBUZZ_VERIFY_URL', 'https://api.easebuzz.in'),
+  },
+
+  // Cashfree Payouts: refunds to COD customers by UPI or bank (cod-payout.service.ts).
+  // Off until CASHFREE_PAYOUTS_ENABLED=true; production keys only pay from NODE_ENV=production.
+  cashfree: {
+    clientId: optional('CASHFREE_CLIENT_ID', ''),
+    clientSecret: optional('CASHFREE_CLIENT_SECRET', ''),
+    env: (optional('CASHFREE_ENV', 'sandbox') === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production',
+    // PEM public key for x-cf-signature; leave empty when the server IP is whitelisted.
+    publicKey: optional('CASHFREE_PUBLIC_KEY', ''),
+    fundSourceId: optional('CASHFREE_FUNDSOURCE_ID', ''),
+    payoutsEnabled: optional('CASHFREE_PAYOUTS_ENABLED', 'false') === 'true',
+    // Above this a person approves the payout; 0 = a person approves every payout.
+    autoPayoutLimit: Number(optional('CASHFREE_AUTO_PAYOUT_LIMIT', '5000')) || 0,
+    // Hard cap on money sent per India-time day, automatic and approved together.
+    dailyPayoutLimit: Number(optional('CASHFREE_DAILY_PAYOUT_LIMIT', '25000')) || 0,
   },
 
   // Monthly accounts closing report (Excel), emailed on the 8th of each month
@@ -357,6 +378,8 @@ export const config = {
     returnScanSync: optional('CRON_RETURN_SCAN_SYNC', '*/30 * * * *'),
     // Send daily manual COD refund digest email to listings@vbexports.co.in
     codRefundDigest: optional('CRON_COD_REFUND_DIGEST', '0 10 * * *'),
+    // Cashfree COD payouts: check open transfers and send the eligible ones.
+    codPayouts: optional('CRON_COD_PAYOUTS', '*/10 * * * *'),
     // Velocity direct financial & remittance sync (COD remittances, bank UTRs, and freight charges)
     velocityFinancialSync: optional('CRON_VELOCITY_FINANCIAL_SYNC', '15 */2 * * *'),
     // Packing Video (VMS) recent recording sync

@@ -28,6 +28,7 @@ const { prismaStub, velocityStub, delhiveryStub, shopifyStub, notifyStub, tracki
   },
   notifyStub: {
     sendCustomMessage: vi.fn(async () => ({ success: true })),
+    notifyRtoInitiated: vi.fn(async () => undefined),
   },
   trackingStub: {
     applyVelocityResult: vi.fn(async () => ({ progressed: true, shipment: {} })),
@@ -155,6 +156,8 @@ describe('Orders NDR resolution, Velocity API routing, and sync', () => {
       data: { status: 'RTO_INITIATED' },
     });
     expect(res).toMatchObject({ success: true, courier: 'Velocity' });
+    // The customer hears through the RTO template, never with the internal note.
+    expect(notifyStub.notifyRtoInitiated).toHaveBeenCalledWith(expect.objectContaining({ id: 701 }), 'VELC9988399973');
   });
 
   it('routes Delhivery DEFER_DLV through delhiveryService.ndrAction and returns UPL id', async () => {

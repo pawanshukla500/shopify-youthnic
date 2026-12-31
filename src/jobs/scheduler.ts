@@ -12,6 +12,7 @@ import { estimatePendingShippingCosts } from '../modules/accounts/shipping-cost.
 import { syncGatewaySettlements } from '../modules/accounts/gateway-settlement.service';
 import gmailSettlementService from '../modules/accounts/gmail-settlement.service';
 import supportGmailSyncService from '../modules/support/support-gmail-sync.service';
+import { runCodPayouts } from '../modules/payouts/cod-payout.service';
 import logger from '../utils/logger';
 import { processPickupBatches } from '../modules/delhivery/pickup-batch.service';
 import returnScanService from '../modules/returns/return-scan.service';
@@ -74,6 +75,18 @@ class Scheduler {
       try { await processPickupBatches(); }
       catch (error: any) { logger.error('[CRON] Pickup batching failed', { error: error.message }); }
     }, { timezone: 'Asia/Kolkata' }));
+
+    // COD refunds through Cashfree: follow up sent transfers, pay the ones that need no person.
+    this.jobs.push(
+      cron.schedule(config.cron.codPayouts, async () => {
+        try {
+          const res = await runCodPayouts();
+          if (res.checked || res.sent || res.waiting) logger.info('[CRON] COD payouts', res);
+        } catch (error: any) {
+          logger.error('[CRON] COD payouts failed', { error: error.message });
+        }
+      })
+    );
 
     // 3. Retry failed syncs/refunds
     this.jobs.push(

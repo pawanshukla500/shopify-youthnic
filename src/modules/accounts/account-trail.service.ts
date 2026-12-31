@@ -32,6 +32,8 @@ export interface ManualRefundInput {
     contentType: string;
     contentBase64: string;
   };
+  /** Set when a Cashfree payout books itself: that transfer must not block its own record. */
+  payout?: { transferId: string };
 }
 
 export type AccountTrailEvidenceInput = NonNullable<ManualRefundInput['evidence']>;

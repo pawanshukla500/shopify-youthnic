@@ -474,6 +474,7 @@ model Return {
 
   // Relations
   items              ReturnItem[]
+  payouts            RefundPayout[]
   accountTrailEvents AccountTrailEvent[]
   notifications      Notification[]
   JournalEntry       JournalEntry[]
@@ -509,6 +510,38 @@ model CustomerRefundDetails {
   purgedAt  DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
+}
+
+// One Cashfree Payouts transfer of a COD refund. The row is written before
+// Cashfree is called and `transferId` is its idempotency key, so a lost
+// response is answered by reading the status, never by sending again.
+model RefundPayout {
+  id             Int       @id @default(autoincrement())
+  returnId       Int
+  returnObj      Return    @relation(fields: [returnId], references: [id], onDelete: Restrict)
+  orderId        Int
+  transferId     String    @unique
+  // Set to returnId while the transfer can still pay: the database refuses a second one.
+  activeReturnId Int?      @unique
+  amount         Float
+  method         String // UPI | BANK
+  masked         String
+  destinationKey String // keyed hash of the UPI ID / account, to spot one reused across customers
+  status         String    @default("SENDING") // SENDING | PENDING | PAID | FAILED | REVERSED
+  providerStatus String? // e.g. "PENDING/SENT_TO_BANK"
+  cfTransferId   String?
+  utr            String?
+  error          String?
+  initiatedBy    String // "AUTO" or the approving admin's email
+  recordedAt     DateTime? // books updated and customer told
+  checkedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([returnId])
+  @@index([orderId, status])
+  @@index([status, checkedAt])
+  @@index([destinationKey])
 }
 
 // One open warehouse pickup per location per day. Delhivery's pickup API

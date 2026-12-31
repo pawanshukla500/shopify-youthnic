@@ -1094,7 +1094,7 @@ const handle_post_webhooks_gokwik = async (req: Request, res: Response): Promise
           }
         }
 
-        if (newRefArrived && order.customerEmail && parsed.event !== 'refund.failure') {
+        if (newRefArrived && parsed.event !== 'refund.failure') {
           const summary = resolveOrderRefundSummary({
             order: {
               ...order,

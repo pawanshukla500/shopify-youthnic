@@ -74,6 +74,10 @@ describe('isReturnScanClear', () => {
     expect(isReturnScanClear({ outcome: 'issue', issue_label: 'Damaged product' })).toBe(false);
     expect(isReturnScanClear({ outcome: 'issue', issue_label: 'SKU Change' })).toBe(false);
   });
+
+  it('returns false when a problem is flagged without saying which', () => {
+    expect(isReturnScanClear({ outcome: 'issue', issue_label: '' })).toBe(false);
+  });
 });
 
 describe('ReturnScanService.syncReturnScans', () => {
@@ -442,6 +446,47 @@ describe('ReturnScanService.syncReturnScans', () => {
         qcStatus: 'APPROVED',
       })
     );
+  });
+});
+
+describe('return scans never guess the money', () => {
+  const scanRow = { id: 201, scanned_at: new Date(), outcome: 'clear', issue_label: 'No issue', tracking_id_snapshot: 'TESTAWB1', order_number_snapshot: '#TEST1001' };
+  const delivered = {
+    id: 9,
+    shopifyOrderId: '999',
+    shopifyOrderName: '#TEST1001',
+    status: 'DELIVERED',
+    paymentMethod: 'Prepaid',
+    financialStatus: 'paid',
+    totalAmount: 1800,
+    shipment: { id: 1, status: 'DELIVERED' },
+    items: [{ id: 1, title: 'Blue Kurta', sku: 'KURTA-BLUE' }, { id: 2, title: 'Red Kurta', sku: 'KURTA-RED' }],
+    returns: [],
+  };
+
+  it('leaves the piece for the owner when a multi-piece order scan does not say which came back', async () => {
+    pgQueryStub.mockResolvedValueOnce({ rows: [{ ...scanRow, return_type: 'Customer Return', product_title: 'Kurta' }] });
+    prismaStub.order.findFirst.mockResolvedValueOnce({ ...delivered });
+    prismaStub.return.create.mockResolvedValueOnce({ id: 70, returnStatus: 'RECEIVED', qcStatus: 'PARTIAL', items: [] });
+    returnStub.processRefund.mockResolvedValueOnce({ success: false, refundAmount: 0 });
+
+    await returnScanService.syncReturnScans(30);
+
+    const data = prismaStub.return.create.mock.calls[0][0].data;
+    expect(data.items).toBeUndefined();
+    expect(data.qcStatus).toBe('PARTIAL');
+    expect(orderStub.processRtoRefund).not.toHaveBeenCalled();
+  });
+
+  it('never refunds a delivered order in full just because it has no return record', async () => {
+    pgQueryStub.mockResolvedValueOnce({ rows: [scanRow] });
+    prismaStub.order.findFirst.mockResolvedValueOnce({ ...delivered });
+
+    const result = await returnScanService.syncReturnScans(30);
+
+    expect(result.matchedOrders).toBe(1);
+    expect(orderStub.processRtoRefund).not.toHaveBeenCalled();
+    expect(prismaStub.shipment.update).not.toHaveBeenCalled();
   });
 });
 

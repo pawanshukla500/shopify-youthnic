@@ -120,7 +120,7 @@ async function recordManualRefundUnlocked(
     await logBlockedRefund({ orderId: input.orderId, returnId: input.returnId, actor: input.actor, source: 'MANUAL_PAYOUT', message, amount, existing });
     return new Error(message);
   };
-  const priorDbRefund = await findExistingDbRefund(input.orderId, input.returnId);
+  const priorDbRefund = await findExistingDbRefund(input.orderId, input.returnId, { ignoreTransferId: input.payout?.transferId });
   if (priorDbRefund) {
     throw await refuse(input.returnId ? `Return #${input.returnId} for order ${order.shopifyOrderName}` : `Order ${order.shopifyOrderName}`, priorDbRefund);
   }
@@ -174,9 +174,9 @@ async function recordManualRefundUnlocked(
     orderId: input.orderId,
     returnId: input.returnId,
     eventType: 'REFUND_MANUAL',
-    actorType: 'USER',
+    actorType: input.payout ? 'SYSTEM' : 'USER',
     actor: input.actor,
-    source: 'MANUAL_PAYOUT',
+    source: input.payout ? 'CASHFREE_PAYOUT' : 'MANUAL_PAYOUT',
     status: 'COMPLETED',
     amount,
     currency: order.currency || 'INR',
@@ -215,6 +215,7 @@ async function recordManualRefundUnlocked(
   }
 
   const manualRefundSource = formatManualRefundSource(input.refundMode, accountUsed);
+  const gatewayStatus = input.payout ? 'CREDITED' : 'MANUAL_RECORDED';
   const now = new Date();
 
   try {
@@ -225,7 +226,7 @@ async function recordManualRefundUnlocked(
         status: isPartialReturn ? (order.status === 'DELIVERED' ? 'DELIVERED' : 'RETURN_RECEIVED') : 'REFUNDED',
         ...(externalReference ? { refundRrn: externalReference } : {}),
         refundSource: manualRefundSource,
-        refundGatewayStatus: 'MANUAL_RECORDED',
+        refundGatewayStatus: gatewayStatus,
         refundReferenceUpdatedAt: now,
       },
     });
@@ -243,7 +244,7 @@ async function recordManualRefundUnlocked(
           refundAmount: amount,
           ...(externalReference ? { refundRrn: externalReference } : {}),
           refundSource: manualRefundSource,
-          refundGatewayStatus: 'MANUAL_RECORDED',
+          refundGatewayStatus: gatewayStatus,
           refundProcessedAt: now,
           refundCreditedAt: now,
           qcStatus: 'APPROVED',

@@ -95,10 +95,10 @@ app.use(
 // Serve static logos (Easebuzz, GoKwik, Delhivery)
 app.use('/logos', express.static(path.join(__dirname, '../frontend/public/logos')));
 
-// Raw body capture for Shopify webhooks (needed for HMAC verification)
+// Raw body capture for Shopify and Cashfree webhooks (needed for HMAC verification)
 // This must be registered BEFORE the JSON parser for the webhook route
 app.use(
-  '/webhooks/shopify',
+  ['/webhooks/shopify', '/webhooks/cashfree'],
   express.json({
     limit: '10mb',
     verify: (req: any, _res, buf) => {

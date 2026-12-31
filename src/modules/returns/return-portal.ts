@@ -4,6 +4,7 @@ import { config } from '../../config';
 import logger from '../../utils/logger';
 import notificationEngine from '../notifications/notification.service';
 import { recordAccountTrailEvent, type AccountTrailActor } from '../accounts/account-trail.service';
+import { isCodOrder } from './refund-guard';
 import { PRE_PICKUP_STATUSES } from './return-tracking';
 import { orderPortalLink, returnPortalLink, verifyPortalTarget } from './portal-link';
 import { lookupUpiId, upiLookupConfigured, type UpiLookup } from './upi-lookup';
@@ -38,7 +39,7 @@ export class PortalError extends Error {
 
 // ── Encryption (AES-256-GCM) ────────────────────────────────────────────
 
-function refundDetailsKey(raw = config.returnPortal.refundDetailsKey): Buffer | null {
+export function refundDetailsKey(raw = config.returnPortal.refundDetailsKey): Buffer | null {
   if (!raw) return null;
   const key = Buffer.from(raw, 'base64');
   return key.length === 32 ? key : null;
@@ -120,9 +121,6 @@ export function validatePickupDate(value: unknown, now = new Date()): string {
 
 type PortalRecord = NonNullable<Awaited<ReturnType<typeof loadRecord>>>;
 
-const isCodOrder = (order: { paymentMethod?: string | null; paymentGateway?: string | null }) =>
-  order.paymentMethod === 'COD' || /cash/i.test(order.paymentGateway || '');
-
 function isRefunded(r: PortalRecord): boolean {
   return r.refundStatus === 'PROCESSED' || r.returnStatus === 'REFUNDED' || r.order.financialStatus === 'refunded' || r.order.status === 'REFUNDED';
 }
@@ -155,6 +153,9 @@ export function buildPortalView(r: PortalRecord) {
   const refundGatewayStatus = r.refundGatewayStatus || r.order.refundGatewayStatus || null;
   const detailsShared = Boolean(r.refundDetails && !r.refundDetails.purgedAt);
   const refunded = isRefunded(r);
+  // Only the pieces coming back; a return recorded without them (warehouse scan) shows the order's.
+  const returned = ((r as any).items || []).map((line: any) => ({ ...line.orderItem, quantity: line.quantity }));
+  const lines = returned.length ? returned : (r.order as any).items;
   return {
     orderName: r.order.shopifyOrderName,
     customerFirstName: (r.order.customerName || '').trim().split(/\s+/)[0] || 'there',
@@ -164,8 +165,8 @@ export function buildPortalView(r: PortalRecord) {
     carrier: r.carrier,
     isExchange: r.isExchange,
     orderTotal: Number(r.order.totalAmount || 0),
-    items: Array.isArray((r.order as any).items)
-      ? (r.order as any).items.slice(0, 6).map((item: any) => ({
+    items: Array.isArray(lines)
+      ? lines.slice(0, 6).map((item: any) => ({
           title: String(item.title || ''),
           variantTitle: item.variantTitle || null,
           quantity: Number(item.quantity || 1),
@@ -197,21 +198,27 @@ export function buildPortalView(r: PortalRecord) {
 
 // ── Actions ─────────────────────────────────────────────────────────────
 
+const PORTAL_INCLUDE = {
+  order: { include: { items: true } },
+  items: { include: { orderItem: true } },
+  refundDetails: true,
+} as const;
+
 function loadRecord(id: number) {
-  return prisma.return.findUnique({ where: { id }, include: { order: { include: { items: true } }, refundDetails: true } });
+  return prisma.return.findUnique({ where: { id }, include: PORTAL_INCLUDE });
 }
 
 async function loadLatestCodOrActiveReturnByOrder(orderId: number) {
   const nonEx = await prisma.return.findFirst({
     where: { orderId, isExchange: false, returnStatus: { not: 'CANCELLED' } },
     orderBy: { createdAt: 'desc' },
-    include: { order: { include: { items: true } }, refundDetails: true },
+    include: PORTAL_INCLUDE,
   });
   if (nonEx) return nonEx;
   return prisma.return.findFirst({
     where: { orderId, returnStatus: { not: 'CANCELLED' } },
     orderBy: { createdAt: 'desc' },
-    include: { order: { include: { items: true } }, refundDetails: true },
+    include: PORTAL_INCLUDE,
   });
 }
 
@@ -335,6 +342,8 @@ export async function submitRefundDetails(token: string, body: any) {
       throw err;
     });
   }
+  // New details put a waiting or failed payout back in the queue.
+  await prisma.return.updateMany({ where: { id: r.id, errorMessage: { startsWith: 'Cashfree payout' } }, data: { errorMessage: null } });
   await recordAccountTrailEvent({
     orderId: r.orderId,
     returnId: r.id,
@@ -386,11 +395,26 @@ export async function requestCodRefundDetails(returnId: number): Promise<boolean
   const link = record ? orderPortalLink(record.orderId) || returnPortalLink(returnId) : null;
   if (!record?.order || !link || !isCodOrder(record.order)) return false;
   try {
-    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { amount: record.refundAmount });
   } catch (err: any) {
     logger.warn('COD refund details request not sent', { returnId, error: err.message });
   }
   return true;
+}
+
+/** A payout could not use these details: delete them and send the customer the form again. */
+export async function reopenRefundDetails(returnId: number): Promise<void> {
+  if (!config.returnPortal.secret || !refundDetailsKey()) return;
+  await prisma.customerRefundDetails.updateMany({ where: { returnId }, data: { encrypted: null, purgedAt: new Date() } });
+  await prisma.return.update({ where: { id: returnId }, data: { refundDetailsRequestedAt: new Date(), portalUpiLookups: 0 } });
+  const record = await prisma.return.findUnique({ where: { id: returnId }, include: { order: true } });
+  const link = record ? orderPortalLink(record.orderId) || returnPortalLink(returnId) : null;
+  if (!record?.order || !link) return;
+  try {
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { retry: true, amount: record.refundAmount });
+  } catch (err: any) {
+    logger.warn('COD refund details request not resent', { returnId, error: err.message });
+  }
 }
 
 /** Manual Support Desk trigger: send (or resend) the /r/:token COD refund form via Gmail thread + WhatsApp. */
@@ -450,13 +474,13 @@ export async function sendCodRefundDetailsLink(
       where: { id: returnId },
       data: { refundDetailsRequestedAt: new Date() },
     });
-    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { skipEmail: true });
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { skipEmail: true, amount: record.refundAmount });
   } else {
     await prisma.return.update({
       where: { id: returnId },
       data: { refundDetailsRequestedAt: new Date() },
     });
-    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link);
+    await notificationEngine.notifyCodRefundDetailsRequest(record.order, link, { amount: record.refundAmount });
   }
   await recordAccountTrailEvent({
     orderId: record.orderId,

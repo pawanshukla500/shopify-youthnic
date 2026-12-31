@@ -281,7 +281,7 @@ export function ReturnPortal() {
           </dl>
 
           {Array.isArray(view.items) && view.items.length > 0 && (
-            <ul className="portal-items" aria-label="Items in this order">
+            <ul className="portal-items" aria-label="Items being returned">
               {view.items.map((item, idx) => (
                 <li key={`${item.title}-${idx}`} className="portal-item-row">
                   {item.imageUrl ? (

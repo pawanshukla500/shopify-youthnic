@@ -21,6 +21,7 @@ const { prismaStub } = vi.hoisted(() => ({
     order: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
     return: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     returnItem: { updateMany: vi.fn() },
+    refundPayout: { findFirst: vi.fn() },
     accountTrailEvent: { create: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), upsert: vi.fn() },
     syncLog: { create: vi.fn(), count: vi.fn() },
     shipment: { update: vi.fn() },
@@ -591,6 +592,8 @@ describe('returnService.scanReturn and retryFailedRefunds', () => {
           OR: [{ qcStatus: 'APPROVED' }, { issueDecision: { in: ['FULL_REFUND', 'PARTIAL_REFUND'] } }],
           refundAttempts: { lt: REFUND_MAX_ATTEMPTS },
           isExchange: false,
+          // COD money goes out by payout or by hand, never through this gateway retry.
+          order: { NOT: [{ paymentMethod: 'COD' }, { paymentGateway: { contains: 'cash', mode: 'insensitive' } }] },
         },
       })
     );

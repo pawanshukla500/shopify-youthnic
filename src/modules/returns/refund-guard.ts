@@ -35,6 +35,25 @@ export class RefundLockBusyError extends Error {
   }
 }
 
+/** Cash was collected at the door, so there is no payment to reverse. */
+export const isCodOrder = (order: { paymentMethod?: string | null; paymentGateway?: string | null }): boolean =>
+  order.paymentMethod === 'COD' || /cash/i.test(order.paymentGateway || '');
+
+/** Every way a return says it is an exchange. An exchange is never refunded in money. */
+export function isExchangeReturn(r: {
+  isExchange?: boolean | null;
+  returnReason?: string | null;
+  order: { shopifyNote?: string | null; tags?: string | null; paymentMethod?: string | null };
+}): boolean {
+  return Boolean(
+    r.isExchange ||
+      /exchange/i.test(r.returnReason || '') ||
+      /exchange/i.test(r.order.shopifyNote || '') ||
+      (r.order.tags || '').includes('EXCHANGE') ||
+      r.order.paymentMethod === 'EXCHANGE'
+  );
+}
+
 export function alreadyRefundedMessage(existing: ExistingRefund): string {
   const at = existing.at ? new Date(existing.at) : null;
   const date =
@@ -78,8 +97,32 @@ export async function findExistingShopifyRefund(
   return pickBlockingShopifyRefund(refunds, opts);
 }
 
-/** Completed refund already in our account trail for this order (or this return). */
-export async function findExistingDbRefund(orderId: number, returnId?: number): Promise<ExistingRefund | null> {
+/**
+ * A Cashfree transfer for this order that may still pay, or has paid and is not
+ * in the books yet. `ignoreTransferId` is the one being booked right now.
+ */
+export async function findOpenPayout(orderId: number, ignoreTransferId?: string): Promise<ExistingRefund | null> {
+  const payout = await prisma.refundPayout.findFirst({
+    where: {
+      orderId,
+      ...(ignoreTransferId ? { transferId: { not: ignoreTransferId } } : {}),
+      OR: [{ status: { in: ['SENDING', 'PENDING'] } }, { status: 'PAID', recordedAt: null }],
+    },
+  });
+  return payout ? { at: payout.createdAt, ref: `Cashfree transfer ${payout.transferId} (${payout.status.toLowerCase()})` } : null;
+}
+
+/**
+ * Completed refund already in our account trail for this order (or this
+ * return), or a Cashfree transfer on its way for the order.
+ */
+export async function findExistingDbRefund(
+  orderId: number,
+  returnId?: number,
+  opts: { ignoreTransferId?: string } = {}
+): Promise<ExistingRefund | null> {
+  const open = await findOpenPayout(orderId, opts.ignoreTransferId);
+  if (open) return open;
   const event = await prisma.accountTrailEvent.findFirst({
     where: {
       orderId,

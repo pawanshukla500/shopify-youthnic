@@ -575,10 +575,7 @@ case 'IN_TRANSIT':
           where: { id: order.id },
           data: { status: 'RTO_INITIATED' },
         });
-        await notificationEngine.sendCustomMessage(
-          order,
-          `Hi ${order.customerName}, your order ${order.shopifyOrderName} is being returned to us (RTO initiated). If you'd like to re-attempt delivery, please contact us.`
-        );
+        await notificationEngine.notifyRtoInitiated(order, shipment.waybillNumber);
         break;
 
       case 'RTO_DELIVERED':
@@ -826,6 +823,11 @@ case 'IN_TRANSIT':
         },
       }).catch(() => undefined);
       progressed = true;
+    }
+
+    // Velocity's not_picked leaves the stage unchanged, so it has its own message.
+    if (mapped.description === 'Pickup Delayed' && shipment.order) {
+      await notificationEngine.notifyForwardPickupDelayed(shipment.order, shipment);
     }
 
     if (vTracking.activities && vTracking.activities.length > 0) {

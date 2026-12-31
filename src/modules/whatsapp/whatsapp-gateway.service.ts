@@ -13,7 +13,7 @@ export class WhatsAppGatewayService {
   private dispatchedKeys = new Set<string>();
 
   private getAuthHeader(): string {
-    const raw = config.whatsappGateway.auth || 'returnorders@vbexports.co.in:Xchange4WA$';
+    const raw = config.whatsappGateway.auth;
     return `Basic ${Buffer.from(raw).toString('base64')}`;
   }
 
@@ -119,13 +119,12 @@ export class WhatsAppGatewayService {
       return { success: false, error: 'Recipient is required' };
     }
 
-    if (
-      process.env.NODE_ENV === 'test' ||
-      Boolean(process.env.VITEST) ||
-      !config.whatsappGateway.enabled
-    ) {
-      logger.debug('WhatsApp gateway skipping send (test env or disabled)', { recipient: cleanRecipient });
+    if (process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST)) {
       return { success: true, messageId: 'TEST_ENV_SKIPPED' };
+    }
+    // Reported as not sent, so nothing records staff as told.
+    if (!config.whatsappGateway.enabled || !config.whatsappGateway.apiUrl) {
+      return { success: false, error: 'WhatsApp gateway is switched off' };
     }
 
     const jid = this.normalizeJid(cleanRecipient);
@@ -167,6 +166,9 @@ export class WhatsAppGatewayService {
   }
 
   async ping(): Promise<{ connected: boolean; device?: string; jid?: string; error?: string }> {
+    if (!config.whatsappGateway.enabled || !config.whatsappGateway.apiUrl) {
+      return { connected: false, error: 'WhatsApp gateway is switched off' };
+    }
     const url = `${config.whatsappGateway.apiUrl.replace(/\/+$/, '')}/app/devices`;
     try {
       const res = await axios.get(url, {
@@ -320,10 +322,11 @@ export class WhatsAppGatewayService {
    */
   async notifyOpsPickupProblem(params: {
     order: { id?: number; shopifyOrderName?: string; customerName?: string; customerPhone?: string };
-    returnId: number;
+    returnId?: number;
     title: string;
     lines: string[];
     dedupKey: string;
+    footer?: string;
   }): Promise<WhatsAppSendResult> {
     const orderId = typeof params.order?.id === 'number' ? params.order.id : undefined;
     const dedupKey = `EKTA_WA:PICKUP:${params.dedupKey}`;
@@ -338,7 +341,7 @@ export class WhatsAppGatewayService {
       `• *Customer:* ${params.order?.customerName || 'Customer'} (${params.order?.customerPhone || 'no phone'})`,
       ...params.lines.map((line) => `• ${line}`),
       ``,
-      `👉 Open the order in the OMS (Returns → Return in Transit) to fix it.`,
+      params.footer || `👉 Open the order in the OMS (Returns → Return in Transit) to fix it.`,
     ].join('\n');
     const result = await this.sendTextMessage(recipient, message);
     await this.recordDedup({ orderId, returnId: params.returnId, dedupKey, recipient, result });

@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { OrderStatus } from '@prisma/client';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import orderService from '../modules/orders/order.service';
 import {
@@ -29,6 +30,8 @@ import vmsService from '../modules/vms/vms.service';
 import { isVelocityCourier } from '../utils/courier';
 import { analyticsService } from '../modules/analytics/analytics.service';
 import { parsePositiveInt } from './api-helpers';
+import { isOperationalTab } from '../modules/orders/order-tabs';
+import { ORDER_CHANNELS, type OrderChannel } from '../modules/orders/order-list';
 import { invalidateDashboardStatsCache } from './api-dashboard';
 
 // ─── Orders ──────────────────────────────────────────────
@@ -43,10 +46,16 @@ const handle_get_orders_tab_counts = async (_req: Request, res: Response): Promi
   }
 };
 
+const unknownStatus = (values: string[]) => values.some((value) => !Object.values(OrderStatus).includes(value as OrderStatus));
+
 // Lightweight count endpoint for badge indicators (Layout.tsx, sidebar)
 const handle_get_orders_count = async (req: Request, res: Response): Promise<void> => {
   try {
     const status = req.query.status as string | undefined;
+    if (status && unknownStatus([status])) {
+      res.status(400).json({ error: 'Unknown order status' });
+      return;
+    }
     const where: any = {};
     if (status) {
       where.status = status;
@@ -91,6 +100,11 @@ const handle_get_orders = async (req: Request, res: Response): Promise<void> => 
     const limit = rawLimit === undefined ? undefined : Math.max(1, Math.min(Number.isFinite(rawLimit) ? rawLimit : 100, 500));
     const offset = rawOffset === undefined ? undefined : Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
 
+    if (unknownStatus([...(status ? [status] : []), ...(statuses ?? [])])) {
+      res.status(400).json({ error: 'Unknown order status' });
+      return;
+    }
+
     const orders = await orderService.getOrders({
       status: status || undefined,
       statuses,
@@ -103,9 +117,42 @@ const handle_get_orders = async (req: Request, res: Response): Promise<void> => 
       limit,
       offset,
     });
-    // The courier wallet ledger is only shown on the order page, which loads it itself.
-    res.json({ orders: orders.map((o: any) => (o.shipment ? { ...o, shipment: { ...o.shipment, walletTransactions: undefined } } : o)) });
+    res.json({ orders: orders.map(forList) });
   } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// The courier wallet ledger is only shown on the order page, which loads it itself.
+const forList = (order: any) =>
+  order.shipment ? { ...order, shipment: { ...order.shipment, walletTransactions: undefined } } : order;
+
+// One page of the Orders screen: tab, filter, search, summary cards and paging are done here.
+const handle_get_orders_page = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const text = (name: string) => String(req.query[name] ?? '').trim();
+    const tab = text('tab').toLowerCase() || 'all';
+    const channel = (text('channel').toUpperCase() || 'ALL') as OrderChannel;
+    const state = text('state');
+    const search = text('search');
+    const page = text('page') ? parsePositiveInt(text('page')) : 1;
+    const pageSize = text('pageSize') === '0' ? 0 : text('pageSize') ? parsePositiveInt(text('pageSize')) : 50;
+
+    const problem =
+      tab !== 'all' && !isOperationalTab(tab) ? 'Unknown tab'
+      : !ORDER_CHANNELS.includes(channel) ? 'Unknown channel filter'
+      : state.length > 100 || search.length > 100 ? 'state and search are limited to 100 characters'
+      : page === null || pageSize === null || pageSize > 500 ? 'page must be 1 or more; pageSize 0 (all) to 500'
+      : '';
+    if (problem) {
+      res.status(400).json({ error: problem });
+      return;
+    }
+
+    const result = await orderService.getOrderPage({ tab, channel, state, search, page: page!, pageSize: pageSize! });
+    res.json({ ...result, orders: result.orders.map(forList) });
+  } catch (error: any) {
+    logger.error('Failed to load the orders page', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 };
@@ -918,6 +965,7 @@ export function registerOrdersCoreRoutes(router: Router): void {
   router.get('/orders/count', handle_get_orders_count);
   router.get('/orders/exchange-sku-search', handle_get_orders_exchange_sku_search);
   router.get('/orders', handle_get_orders);
+  router.get('/orders/page', handle_get_orders_page);
   router.get('/orders/lookup', handle_get_orders_lookup);
   router.post('/orders/sync-dispatch-tags', handle_post_orders_sync_dispatch_tags);
   router.post('/orders/sync-ndr', handle_post_orders_sync_ndr);

@@ -1,4 +1,5 @@
 import prisma from '../../database/prisma';
+import { omitHeavy } from '../../database/report-columns';
 import logger from '../../utils/logger';
 import { isVelocityCourier } from '../../utils/courier';
 import { resendService } from '../email/resend.service';
@@ -112,7 +113,8 @@ export class AnalyticsService {
 
     const allOrdersFetched = await prisma.order.findMany({
       ...(Object.keys(prismaWhere).length ? { where: prismaWhere } : {}),
-      include: { items: true, shipment: true, returns: true },
+      omit: omitHeavy.order,
+      include: { items: true, shipment: { omit: omitHeavy.shipment }, returns: { omit: omitHeavy.return } },
       orderBy: { shopifyCreatedAt: 'asc' },
     });
 

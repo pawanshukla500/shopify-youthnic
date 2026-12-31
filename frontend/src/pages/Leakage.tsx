@@ -66,6 +66,8 @@ export function Leakage() {
 
   const summary = query.data?.summary
   const rows = (query.data?.rows ?? []).filter((r) => side === 'ALL' || r.side === side)
+  // Draw the table 100 rows at a time; the export still has every row.
+  const [visible, setVisible] = useState(100)
   const rtoCount = summary ? summary.outcomes.RTO_IN_TRANSIT + summary.outcomes.RTO_RECEIVED : 0
   const rtoRate = query.data?.dispatched ? (rtoCount / query.data.dispatched) * 100 : 0
 
@@ -79,7 +81,7 @@ export function Leakage() {
         <div className="leak-actions">
           <label>
             <span className="sr-only">Order date</span>
-            <select value={period} onChange={(e) => setParams(e.target.value === 'all' ? {} : { period: e.target.value })}>
+            <select value={period} onChange={(e) => { setVisible(100); setParams(e.target.value === 'all' ? {} : { period: e.target.value }) }}>
               {PERIODS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
@@ -125,11 +127,11 @@ export function Leakage() {
           </div>
 
           <div className="leak-sides" role="group" aria-label="Filter by side">
-            <button type="button" aria-pressed={side === 'ALL'} onClick={() => setSide('ALL')}>
+            <button type="button" aria-pressed={side === 'ALL'} onClick={() => { setVisible(100); setSide('ALL') }}>
               <span>All</span><strong>{summary.total}</strong>
             </button>
             {SIDES.map((key) => (
-              <button key={key} type="button" aria-pressed={side === key} onClick={() => setSide(key)}>
+              <button key={key} type="button" aria-pressed={side === key} onClick={() => { setVisible(100); setSide(key) }}>
                 <span>{FAULT_SIDE_LABEL[key]}</span>
                 <strong>{summary.bySide[key].count}</strong>
                 <small>{formatMoney(summary.bySide[key].value)}</small>
@@ -160,7 +162,7 @@ export function Leakage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row) => (
+                    {rows.slice(0, visible).map((row) => (
                       <tr key={row.orderId}>
                         <td>
                           <Link className="order-link" to={`/orders/${row.orderId}`}>{row.orderName}</Link>
@@ -200,6 +202,13 @@ export function Leakage() {
                     ))}
                   </tbody>
                 </table>
+                {rows.length > visible && (
+                  <div className="leak-more">
+                    <Button className="button-secondary" onClick={() => setVisible((n) => n + 100)}>
+                      Show 100 more ({rows.length - visible} left)
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </Panel>

@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { ReturnStatus } from '@prisma/client';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import returnService from '../modules/returns/return.service';
 import { PortalError, revealRefundDetails } from '../modules/returns/return-portal';
@@ -26,6 +27,10 @@ import { invalidateDashboardStatsCache } from './api-dashboard';
 const handle_get_returns = async (req: Request, res: Response): Promise<void> => {
   try {
     const status = req.query.status as string | undefined;
+    if (status && !Object.values(ReturnStatus).includes(status as ReturnStatus)) {
+      res.status(400).json({ error: 'Unknown return status' });
+      return;
+    }
     const returns = await returnService.getReturns(status);
     res.json({ returns });
   } catch (error: any) {
@@ -773,6 +778,10 @@ const handle_post_cod_mark_collected = async (req: Request, res: Response): Prom
     }
 
     const when = collectedAt ? new Date(collectedAt) : new Date();
+    if (Number.isNaN(when.getTime())) {
+      res.status(400).json({ error: 'collectedAt is not a valid date' });
+      return;
+    }
     const shipment = await prisma.shipment.findFirst({
       where: { waybillNumber: String(waybillNumber) },
       include: { order: true },
@@ -822,11 +831,28 @@ const handle_post_cod_remittance = async (req: Request, res: Response): Promise<
       return;
     }
 
+    // Check every amount before the first write, so a bad row cannot leave the batch half applied.
+    const wanted = [...new Set(waybills.map((w: unknown) => String(w ?? '').trim()).filter(Boolean))];
+    const paid = new Map<string, number>();
+    for (const waybill of wanted) {
+      const raw = amounts?.[waybill];
+      if (raw === undefined || raw === null) continue;
+      const amount = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
+      if (!Number.isFinite(amount) || amount < 0) {
+        res.status(400).json({ error: `Amount for ${waybill} must be a number of 0 or more, without commas` });
+        return;
+      }
+      paid.set(waybill, amount);
+    }
+    if (!wanted.length) {
+      res.status(400).json({ error: 'remittanceRef and a non-empty waybills array are required' });
+      return;
+    }
+
     let updated = 0;
     const missing: string[] = [];
 
-    for (const waybill of waybills) {
-      const cleanWbn = String(waybill).trim();
+    for (const cleanWbn of wanted) {
       const shipment = await prisma.shipment.findFirst({
         where: {
           OR: [
@@ -843,7 +869,7 @@ const handle_post_cod_remittance = async (req: Request, res: Response): Promise<
         continue;
       }
 
-      const remittedAmount = amounts?.[cleanWbn] ?? shipment.codAmount ?? shipment.order?.totalAmount ?? 0;
+      const remittedAmount = paid.get(cleanWbn) ?? shipment.codAmount ?? shipment.order?.totalAmount ?? 0;
 
       await prisma.shipment.update({
         where: { id: shipment.id },
@@ -889,7 +915,13 @@ const handle_post_cod_remittance_import = async (req: Request, res: Response): P
       res.status(400).json({ error: 'csvContent is required' });
       return;
     }
-    const sheets = await readSpreadsheet(fileName || 'remittance.csv', Buffer.from(csvContent, 'utf8'));
+    let sheets;
+    try {
+      sheets = await readSpreadsheet(fileName || 'remittance.csv', Buffer.from(csvContent, 'utf8'));
+    } catch (error: any) {
+      res.status(400).json({ error: `Could not read the file: ${error.message}` });
+      return;
+    }
     const result = await importDelhiveryRemittance(
       fileName || 'remittance.csv',
       sheets,

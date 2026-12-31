@@ -27,6 +27,14 @@ export function istDateRange(startDate: string, endDate: string) {
 const IST_OFFSET_MS = 5.5 * 3600 * 1000;
 
 /** Convert `period` into IST (+05:30) boundaries so server timezone (UTC on VPS) never shifts "today". */
+const DASHBOARD_PERIODS = ['all', 'today', 'yesterday', '7days', 'month'];
+
+/** A period name from a query string; anything unknown means all time. */
+export function dashboardPeriodKey(value: unknown): string {
+  const key = String(value ?? '').toLowerCase();
+  return DASHBOARD_PERIODS.includes(key) ? key : 'all';
+}
+
 export function dashboardPeriodRange(period: string, now = new Date()): { gte?: Date; lt?: Date } {
   const key = period.toLowerCase();
   if (!key || key === 'all') return {};

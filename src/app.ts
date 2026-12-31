@@ -18,6 +18,7 @@ import prisma from './database/prisma';
 import { normalizeLegacyShipmentCouriers } from './utils/courier';
 import { requireAuth } from './middleware/auth.middleware';
 
+import { safeErrors } from './routes/request-guards';
 import path from 'path';
 import fs from 'fs';
 
@@ -25,6 +26,10 @@ const app = express();
 
 // Trust reverse proxy (Traefik / Cloudflare multi-hop proxy)
 app.set('trust proxy', true);
+
+// One string per query key: a repeated or nested key (?q=a&q=b, ?q[x]=1) would reach handlers as
+// an array or object and fail with a 500.
+app.set('query parser', (query: string) => Object.fromEntries(new URLSearchParams(query)));
 
 // Unconditionally redirect HTTP to HTTPS behind reverse proxies
 app.use((req, res, next) => {
@@ -120,6 +125,7 @@ app.use('/webhooks', velocityWebhookRoutes);
 app.use('/api/webhooks', velocityWebhookRoutes);
 app.use('/', velocityWebhookRoutes);
 // Customer return portal: public, signed links (return-portal.ts). Must stay above the /api auth mount.
+app.use('/api', safeErrors);
 app.use('/api/portal', portalRoutes);
 app.use('/api/extensions', requireAuth, extensionsRoutes);
 app.use('/api/accounts', requireAuth, accountsRoutes);

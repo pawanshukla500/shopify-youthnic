@@ -20,6 +20,7 @@
 
 import { Prisma, ShipmentStatus, OrderStatus } from '@prisma/client';
 import prisma from '../../database/prisma';
+import { omitHeavy } from '../../database/report-columns';
 import logger from '../../utils/logger';
 import { gstService, resolvePosCode } from './gst.service';
 import { getGstStateCode, isRealSaleOrder, monthRange, money, sum, IST_OFFSET_MS } from './accounts-helpers';
@@ -153,6 +154,16 @@ export interface MonthlyContributionReport {
   notes: string;
 }
 
+/** Whether writing `next` over `current` would change nothing. Money columns hold two decimals. */
+function isStored(next: unknown, current: unknown): boolean {
+  if (next === undefined) return true;
+  if (next instanceof Date) return current instanceof Date && current.getTime() === next.getTime();
+  if (next instanceof Prisma.Decimal) {
+    return current != null && new Prisma.Decimal(current as Prisma.Decimal).toFixed(2) === next.toFixed(2);
+  }
+  return (next ?? null) === (current ?? null);
+}
+
 export class FinancialEventService {
   /**
    * Idempotently synchronize financial events for orders, returns, and settlements.
@@ -182,12 +193,26 @@ export class FinancialEventService {
             ],
           }
         : undefined,
+      omit: omitHeavy.order,
       include: {
-        shipment: true,
-        returns: { include: { items: true } },
+        shipment: { omit: omitHeavy.shipment },
+        returns: { omit: omitHeavy.return, include: { items: true } },
       },
       orderBy: { id: 'asc' },
     });
+
+    // Most events are already stored as they should be. Read them once and write only what differs:
+    // an upsert per event made every accounts page load rewrite the whole ledger.
+    const stored = new Map<string, Record<string, unknown>>();
+    if (orders.length && typeof (prisma.financialEvent as any).findMany === 'function') {
+      const rows = await prisma.financialEvent.findMany({ where: { orderId: { in: orders.map((o) => o.id) } } });
+      for (const row of rows ?? []) stored.set(row.eventId, row);
+    }
+    const upsert = async (args: Prisma.FinancialEventUpsertArgs) => {
+      const row = stored.get(args.where.eventId!);
+      if (row && Object.entries(args.update).every(([field, value]) => isStored(value, row[field]))) return null;
+      return prisma.financialEvent.upsert(args);
+    };
 
     for (const order of orders) {
       if (!isRealSaleOrder(order)) continue;
@@ -198,7 +223,7 @@ export class FinancialEventService {
       const isCod = !isPrepaidOrder(order);
 
       // A. Booking Event (Gross Order Value)
-      const bookingRes = await prisma.financialEvent.upsert({
+      const bookingRes = await upsert({
         where: { eventId: bookingEventId },
         create: {
           eventId: bookingEventId,
@@ -225,8 +250,10 @@ export class FinancialEventService {
           reference: order.shopifyOrderName,
         },
       });
-      if (bookingRes.createdAt.getTime() === bookingRes.updatedAt.getTime()) created++;
-      else updated++;
+      if (bookingRes) {
+        if (bookingRes.createdAt.getTime() === bookingRes.updatedAt.getTime()) created++;
+        else updated++;
+      }
 
       // B. Cancellation Event (if cancelled)
       if (order.status === 'CANCELLED' || order.cancelledAt) {
@@ -234,7 +261,7 @@ export class FinancialEventService {
         const cancelPeriod = dateToIstPeriod(cancelDate);
         const cancelEventId = `ORD-${order.id}-CANCELLATION`;
 
-        await prisma.financialEvent.upsert({
+        await upsert({
           where: { eventId: cancelEventId },
           create: {
             eventId: cancelEventId,
@@ -280,7 +307,7 @@ export class FinancialEventService {
         const rtoPeriod = dateToIstPeriod(rtoDate);
         const rtoEventId = `ORD-${order.id}-RTO_INITIATED`;
 
-        await prisma.financialEvent.upsert({
+        await upsert({
           where: { eventId: rtoEventId },
           create: {
             eventId: rtoEventId,
@@ -323,7 +350,7 @@ export class FinancialEventService {
         if (ret.isExchange) {
           // Exchange Event: Allocate freight to ORIGINAL order customer state
           const exEventId = `RET-${ret.id}-EXCHANGE_CREATED`;
-          await prisma.financialEvent.upsert({
+          await upsert({
             where: { eventId: exEventId },
             create: {
               eventId: exEventId,
@@ -353,7 +380,7 @@ export class FinancialEventService {
           // Exchange freight reverse leg (if billed)
           if (ret.shippingCharge && ret.shippingCharge > 0) {
             const exFreightId = `RET-${ret.id}-EXCHANGE_FREIGHT`;
-            await prisma.financialEvent.upsert({
+            await upsert({
               where: { eventId: exFreightId },
               create: {
                 eventId: exFreightId,
@@ -392,7 +419,7 @@ export class FinancialEventService {
             : (ret.receivedAt || ret.createdAt);
           const retPeriod = dateToIstPeriod(effectiveDate);
 
-          await prisma.financialEvent.upsert({
+          await upsert({
             where: { eventId: returnEventId },
             create: {
               eventId: returnEventId,
@@ -432,7 +459,7 @@ export class FinancialEventService {
         const gwName = (order.paymentAggregator || order.paymentProvider || order.paymentGateway || '').toUpperCase();
         const eventType = isCod ? 'COD_FEE_DEDUCTED' : 'GATEWAY_FEE_DEDUCTED';
 
-        await prisma.financialEvent.upsert({
+        await upsert({
           where: { eventId: feeEventId },
           create: {
             eventId: feeEventId,
@@ -466,7 +493,7 @@ export class FinancialEventService {
         const receiptEventId = `ORD-${order.id}-BANK_RECEIPT`;
         const isVerified = Boolean(order.paymentReceivedUtr);
 
-        await prisma.financialEvent.upsert({
+        await upsert({
           where: { eventId: receiptEventId },
           create: {
             eventId: receiptEventId,
@@ -501,7 +528,7 @@ export class FinancialEventService {
         const freightPeriod = dateToIstPeriod(freightDate);
         const freightEventId = `ORD-${order.id}-FREIGHT_EXPENSE`;
 
-        await prisma.financialEvent.upsert({
+        await upsert({
           where: { eventId: freightEventId },
           create: {
             eventId: freightEventId,

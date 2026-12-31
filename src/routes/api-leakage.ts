@@ -1,15 +1,20 @@
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.middleware';
 import prisma from '../database/prisma';
+import { cached } from '../database/data-cache';
+import { dashboardPeriodKey } from '../modules/accounts/settlement-summary';
 import { config } from '../config';
 import logger from '../utils/logger';
 import { FAULT_SIDES } from '../modules/tracking/delivery-failure';
 import { loadLeakage, refreshVelocityReasons } from '../modules/tracking/leakage.service';
 
 // GET /api/leakage?period=all|today|yesterday|7days|month (order date, as on Home).
+// summary=true leaves out the parcel rows, which Home does not show.
 const handle_get_leakage = async (req: Request, res: Response): Promise<void> => {
   try {
-    res.json(await loadLeakage(String(req.query.period || 'all')));
+    const period = dashboardPeriodKey(req.query.period);
+    const report = await cached(`leakage:${period}`, 30_000, () => loadLeakage(period));
+    res.json(req.query.summary === 'true' ? { ...report, rows: [] } : report);
   } catch (error: any) {
     logger.error('Failed to build leakage report', { error: error.message });
     res.status(500).json({ error: 'Could not build the leakage report.' });

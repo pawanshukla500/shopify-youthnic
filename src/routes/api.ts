@@ -8,10 +8,13 @@ import { registerSettingsRoutes } from './api-settings';
 import { registerProductsCommsRoutes } from './api-products-comms';
 import { registerSupportWebhooksRoutes } from './api-support-webhooks';
 import { registerLeakageRoutes } from './api-leakage';
+import { databaseId } from './request-guards';
 
 const router = Router();
 
 export { invalidateDashboardStatsCache };
+
+router.param('id', databaseId);
 
 registerDashboardRoutes(router);
 registerOrdersCoreRoutes(router);

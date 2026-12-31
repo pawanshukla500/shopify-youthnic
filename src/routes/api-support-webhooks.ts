@@ -71,6 +71,7 @@ import {
   resolveOrderRefundSummary,
 } from '../modules/returns/refund-details';
 import { analyticsService } from '../modules/analytics/analytics.service';
+import { parsePositiveInt } from './api-helpers';
 
 // ─── Support & Inbound Customer Communications Desk ──────────────
 
@@ -157,8 +158,8 @@ const handle_get_support_diagnostics = async (_req: Request, res: Response): Pro
 const handle_get_support_emails = async (req: Request, res: Response): Promise<void> => {
   try {
     const { urgency, category, status, search, scope = 'all', limit = '50', page = '1' } = req.query;
-    const take = parseInt(limit as string, 10) || 50;
-    const skip = (Math.max(1, parseInt(page as string, 10)) - 1) * take;
+    const take = Math.min(parsePositiveInt(limit) ?? 50, 200);
+    const skip = ((parsePositiveInt(page) ?? 1) - 1) * take;
     const cutoverIso = await getSupportCutoverIso();
     const cutoverDate = new Date(cutoverIso);
 

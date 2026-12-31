@@ -418,8 +418,9 @@ const handle_post_communications_notify_delayed_transit = async (req: Request, r
       ? [Number(orderId)]
       : [];
 
-    if (targetOrderIds.length === 0) {
-      res.status(400).json({ success: false, error: 'orderId or orderIds[] is required.' });
+    // Checked before the loop, so one bad id cannot stop the run after some emails have gone out.
+    if (targetOrderIds.length === 0 || !targetOrderIds.every((id) => Number.isInteger(id) && id > 0 && id <= 2_147_483_647)) {
+      res.status(400).json({ success: false, error: 'orderId or orderIds[] of valid order ids is required.' });
       return;
     }
 

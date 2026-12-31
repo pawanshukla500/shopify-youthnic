@@ -393,6 +393,22 @@ def run():
                                 "recentOrders": orders_state[:4],
                             }),
                         )
+                    elif "/api/orders/page" in url and method == "GET":
+                        # The Orders page asks the server to filter; NDR is the only filter used here.
+                        active = [o for o in orders_state if o["status"] == "FAILED_DELIVERY"]
+                        shown = active if "channel=NDR" in url else orders_state
+                        velocity = sum(o["shipment"]["courier"] == "Velocity" for o in active)
+                        metrics = dict.fromkeys(
+                            "totalAmt codCount codAmt gokwikCount gokwikAmt phonepeCount phonepeAmt needsDispatchCount "
+                            "delayedDispatchCount pendingAwbCount exchangeCount totalShippingCost avgShippingCost".split(), 0
+                        )
+                        metrics.update(totalCount=len(orders_state), ndrCount=len(active), ndrVelocityCount=velocity, ndrDelhiveryCount=len(active) - velocity)
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"orders": shown, "total": len(shown), "page": 1, "metrics": metrics,
+                                             "states": sorted({o["customerState"] for o in orders_state})}),
+                        )
                     elif "/api/orders" in url and method == "GET":
                         filtered = [o for o in orders_state if o["status"] == "FAILED_DELIVERY"] if "filter=NDR" in url else orders_state
                         route.fulfill(

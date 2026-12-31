@@ -1,8 +1,9 @@
 import { api } from './api-client'
 import type { FaultSide, LeakageReport } from './types'
 
-export async function getLeakage(period: string): Promise<LeakageReport> {
-  return (await api.get<LeakageReport>('/api/leakage', { params: { period } })).data
+/** `summaryOnly` leaves out the parcel rows. */
+export async function getLeakage(period: string, summaryOnly = false): Promise<LeakageReport> {
+  return (await api.get<LeakageReport>('/api/leakage', { params: { period, summary: summaryOnly || undefined } })).data
 }
 
 /** `null` returns the order to the automatic reading. */

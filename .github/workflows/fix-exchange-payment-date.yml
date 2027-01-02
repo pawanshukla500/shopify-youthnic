@@ -1,0 +1,30 @@
+name: Fix exchange payment date (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      order_name:
+        description: Exchange replacement order, e.g. 26YOU6184
+        required: true
+        type: string
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run fix inside the Shopify container
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOST: ${{ secrets.HOSTINGER_HOST || '200.141.1.119' }}
+          USER_: ${{ secrets.HOSTINGER_USER || 'root' }}
+          PORT_: ${{ secrets.HOSTINGER_SSH_PORT || 22 }}
+          ORDER_NAME: ${{ inputs.order_name }}
+        run: |
+          mkdir -p ~/.ssh && echo "$HOSTINGER_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh -p "$PORT_" -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new "$USER_@$HOST" \
+            "docker exec -i -e ORDER_NAME='$ORDER_NAME' Shopify node -" < scripts/fix-exchange-payment-date.js

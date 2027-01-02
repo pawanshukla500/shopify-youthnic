@@ -67,7 +67,7 @@ def make_pack_checks(month: str):
             {"area": "RTO charge", "orderNo": "#26YOU5954", "reference": "30100810012950", "issue": "Not an actual billed charge (ESTIMATE)", "amount": 137.44},
             {"area": "Gateway settlement", "orderNo": "#26YOU6352", "reference": "PhonePe-Prepaid", "issue": "Delivered prepaid order with no settlement recorded", "amount": 584.1},
         ]
-        if month == "2026-11"
+        if month != "2026-10"
         else []
     )
     return {

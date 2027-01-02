@@ -228,13 +228,18 @@ export function returnValue(ret: any, order: any): { value: number; basis: strin
 /** Delhivery was stopped on 1 Nov 2026; later months only carry leftover charges on older parcels. */
 const DELHIVERY_LAST_MONTH = '2026-10';
 
-const bareOrderRef = (ref: string) => ref.replace(/^#+/, '').replace(/-R\d+$/i, '').trim().toUpperCase();
+const bareOrderRef = (ref: string) =>
+  ref.replace(/^#+/, '').replace(/(?:-EX-FWD|-R\d+|-P\d+)+$/gi, '').trim().toUpperCase();
 
 /**
  * Where a courier's itemised bill is on file it is the record of what was actually deducted, so it
  * replaces our per-parcel entries for that month and each billed parcel is checked against our order.
  */
-export function applyBillLines(charges: ChargeLine[], data: Pick<PackData, 'orders' | 'invoices'>, month: string) {
+export function applyBillLines(
+  charges: ChargeLine[],
+  data: Pick<PackData, 'orders' | 'invoices'> & Partial<Pick<PackData, 'replacementShipments'>>,
+  month: string
+) {
   const byAwb = new Map<string, { orderNo: string; recorded: number | null }>();
   const byName = new Map<string, string>();
   for (const o of data.orders) {
@@ -246,7 +251,18 @@ export function applyBillLines(charges: ChargeLine[], data: Pick<PackData, 'orde
     }
     for (const r of o.returns || []) {
       if (r.returnWaybillNumber) byAwb.set(r.returnWaybillNumber, { orderNo: o.shopifyOrderName, recorded: r.shippingCharge ?? null });
+      if (r.exchangeForwardAwb && !byAwb.has(r.exchangeForwardAwb)) {
+        const rep = data.replacementShipments?.get(r.exchangeForwardAwb);
+        const recorded = rep && (rep.forwardCharge != null || rep.rtoCharge != null) ? n(rep.forwardCharge) + n(rep.rtoCharge) : null;
+        byAwb.set(r.exchangeForwardAwb, { orderNo: o.shopifyOrderName, recorded });
+      }
     }
+  }
+  for (const [awb, rep] of data.replacementShipments || []) {
+    if (byAwb.has(awb)) continue;
+    const orderNo = rep?.order?.shopifyOrderName || awb;
+    const recorded = rep && (rep.forwardCharge != null || rep.rtoCharge != null) ? n(rep.forwardCharge) + n(rep.rtoCharge) : null;
+    byAwb.set(awb, { orderNo, recorded });
   }
 
   let out = charges;

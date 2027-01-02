@@ -436,8 +436,9 @@ router.post('/provider-bills', async (req: AuthenticatedRequest, res: Response):
 router.post('/provider-bills/upload', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const buffer = Buffer.from(String(req.body?.contentBase64 || ''), 'base64');
-    if (!buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('Upload a PDF smaller than 5 MB.');
-    res.json(await importUploadedBill(String(req.body?.fileName || 'invoice.pdf'), buffer, req.user?.email || undefined));
+    if (!buffer.length || buffer.length > 10 * 1024 * 1024) throw new Error('Upload a PDF or Excel file smaller than 10 MB.');
+    const period = typeof req.body?.period === 'string' && req.body.period ? requestedMonth(req.body.period) : undefined;
+    res.json(await importUploadedBill(String(req.body?.fileName || 'invoice.pdf'), buffer, req.user?.email || undefined, period));
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }

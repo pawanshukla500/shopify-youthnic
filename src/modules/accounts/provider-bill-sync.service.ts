@@ -256,31 +256,101 @@ export function parsePhonePeInvoicePdf(pdfBuffer: Buffer): ParsedProviderBill {
   };
 }
 
-/** Parse Velocity invoice email + itemised_bill_*.xlsx attachment into a ProviderInvoice payload. */
+/** Parse Velocity's monthly GST tax invoice PDF (White Wizard Technologies Pvt. Ltd.). */
+export function parseVelocityInvoicePdf(pdfBuffer: Buffer): ParsedProviderBill {
+  const txt = extractPdfText(pdfBuffer).replace(/\s+/g, ' ');
+  const invNo = txt.match(/Invoice No\.?\s*:\s*([A-Z0-9/-]+)/i)?.[1]?.trim();
+  const dateRaw = txt.match(/Invoice Date\s*:\s*(\d{1,2}[-/][A-Za-z0-9]{2,9}[-/]20\d{2})/i)?.[1];
+  if (!invNo || !dateRaw) {
+    throw new Error('Could not read the invoice number and date from this Velocity PDF.');
+  }
+  const parsedDate = parseDateLoose(dateRaw);
+  if (!parsedDate) throw new Error(`Unrecognized Velocity invoice date "${dateRaw}" on ${invNo}.`);
+  const invoiceDate = toIstYmd(parsedDate);
+
+  const periodMatch = txt.match(/Invoice Period\s*:\s*(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\s+to\s+(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/i);
+  const day = Number(invoiceDate.slice(8, 10));
+  const period = periodMatch
+    ? `${periodMatch[3]}-${periodMatch[2].padStart(2, '0')}`
+    : day <= 10 ? shiftMonth(invoiceDate.slice(0, 7), -1) : invoiceDate.slice(0, 7);
+
+  const numAfter = (re: RegExp): number | null => {
+    const m = txt.match(re)?.[1];
+    return m ? round2(Number(m.replace(/,/g, ''))) : null;
+  };
+  const taxableAmount = numAfter(/Velocity Freight Charges\s*(?:Rs\.?|INR)?\s*([\d,]+\.\d{2})/i)
+    ?? numAfter(/\b996812\s+.*?([\d,]+\.\d{2})/i);
+  const igst = numAfter(/IGST\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*(?:Rs\.?|INR)?\s*([\d,]+\.\d{2})/i) ?? 0;
+  const cgst = numAfter(/CGST\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*(?:Rs\.?|INR)?\s*([\d,]+\.\d{2})/i) ?? 0;
+  const sgst = numAfter(/SGST\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*(?:Rs\.?|INR)?\s*([\d,]+\.\d{2})/i) ?? 0;
+  const totalAmount = numAfter(/Grand Total Value\s*(?:Rs\.?|INR)?\s*([\d,]+\.\d{2})/i);
+  if (taxableAmount === null || totalAmount === null) {
+    throw new Error(`Could not read the amounts on Velocity invoice ${invNo}.`);
+  }
+
+  return {
+    provider: 'VELOCITY',
+    period,
+    invoiceNumber: invNo,
+    invoiceDate,
+    taxableAmount,
+    igst,
+    cgst,
+    sgst,
+    totalAmount,
+    note: 'Read from the Velocity tax invoice PDF',
+  };
+}
+
+/** Extract a Velocity invoice number like SF/0127/2486 from an itemised_bill filename. */
+export function extractVelocityInvoiceNumberFromFileName(fileName: string): string | null {
+  const base = fileName.replace(/\.[^.]+$/, '');
+  const sf = base.match(/\b([A-Z]{2,4})[_/-](\d{4})[_/-](\d+)\b/i);
+  if (sf) return `${sf[1].toUpperCase()}/${sf[2]}/${sf[3]}`;
+  const stripped = base.replace(/^itemi[sz]ed[_ -]*bill[_ -]*/i, '').trim();
+  return stripped ? stripped.replace(/_/g, '/') : null;
+}
+
+/** Parse Velocity invoice email + itemised_bill_*.xlsx (and optional tax invoice PDF) into a ProviderInvoice payload. */
 export async function parseVelocityInvoiceEmailAndXlsx(params: {
   subject?: string;
   emailBody: string;
   xlsxBuffer?: Buffer | null;
+  pdfBuffer?: Buffer | null;
   resolvePeriodForAwbs?: (awbs: string[]) => Promise<string | null>;
   sellerStateCode?: string;
   velocityStateCode?: string;
 }): Promise<ParsedProviderBill & { awbs: string[] }> {
   const { subject = '', emailBody } = params;
+  let pdfBill: ParsedProviderBill | null = null;
+  if (params.pdfBuffer) {
+    try {
+      pdfBill = parseVelocityInvoicePdf(params.pdfBuffer);
+    } catch {
+      pdfBill = null;
+    }
+  }
   const invNo =
+    pdfBill?.invoiceNumber ||
     subject.match(/#([A-Z0-9/-]+)/i)?.[1] ||
     emailBody.match(/Invoice Number\s+([A-Z0-9/-]+)/i)?.[1];
-  const dateRaw = emailBody.match(/Invoice Date\s+(\d{1,2}[-/][A-Za-z0-9]{2,9}[-/]\d{4})/i)?.[1];
+  const dateRaw = emailBody.match(/Invoice Date\s+(\d{4}-\d{2}-\d{2}|\d{1,2}[-/][A-Za-z0-9]{2,9}[-/]\d{4})/i)?.[1];
   const amountRaw = emailBody.match(/Invoice Amount\s*(?:₹|INR|Rs\.?)?\s*([0-9,]+(?:\.\d+)?)/i)?.[1];
 
-  if (!invNo || !dateRaw) {
+  if (!invNo || (!dateRaw && !pdfBill)) {
     throw new Error(`Could not extract Velocity invoice number/date from "${subject}".`);
   }
-  const parsedDate = parseDateLoose(dateRaw);
-  if (!parsedDate) {
-    throw new Error(`Unrecognized Velocity invoice date "${dateRaw}" on ${invNo}.`);
+  let invoiceDate: string;
+  if (pdfBill) {
+    invoiceDate = pdfBill.invoiceDate;
+  } else {
+    const parsedDate = parseDateLoose(dateRaw!);
+    if (!parsedDate) {
+      throw new Error(`Unrecognized Velocity invoice date "${dateRaw}" on ${invNo}.`);
+    }
+    invoiceDate = toIstYmd(parsedDate);
   }
-  const invoiceDate = toIstYmd(parsedDate);
-  const emailAmount = amountRaw ? round2(Number(amountRaw.replace(/,/g, ''))) : null;
+  const emailAmount = pdfBill?.totalAmount ?? (amountRaw ? round2(Number(amountRaw.replace(/,/g, ''))) : null);
 
   let taxableAmount = 0;
   let totalGst = 0;
@@ -406,17 +476,32 @@ export async function parseVelocityInvoiceEmailAndXlsx(params: {
     throw new Error(`Velocity invoice ${invNo} has neither itemised XLSX nor email amount.`);
   }
 
-  // White Wizard Technologies Pvt Ltd GSTIN state is Karnataka (29); Youthnic is Gujarat (24) -> IGST
-  const sellerState = (params.sellerStateCode || config.company?.gstin || '24').slice(0, 2);
-  const vendorState = (params.velocityStateCode || '29').slice(0, 2);
-  const isInterState = sellerState !== vendorState;
-  const igst = isInterState ? totalGst : 0;
-  const cgst = isInterState ? 0 : round2(totalGst / 2);
-  const sgst = isInterState ? 0 : round2(totalGst - cgst);
+  // Use PDF tax summary when available; otherwise reconcile <=₹1 paise rounding drift between XLSX lines and email total.
+  const finalTotal = emailAmount ?? totalAmount;
+  let igst: number;
+  let cgst: number;
+  let sgst: number;
+  if (pdfBill) {
+    taxableAmount = pdfBill.taxableAmount;
+    igst = pdfBill.igst;
+    cgst = pdfBill.cgst;
+    sgst = pdfBill.sgst;
+  } else {
+    if (Math.abs(taxableAmount + totalGst - finalTotal) > 0.01 && Math.abs(taxableAmount + totalGst - finalTotal) <= 1.0) {
+      taxableAmount = round2(finalTotal - totalGst);
+    }
+    // White Wizard Technologies Pvt Ltd GSTIN state is Karnataka (29); Youthnic is Gujarat (24) -> IGST
+    const sellerState = (params.sellerStateCode || config.company?.gstin || '24').slice(0, 2);
+    const vendorState = (params.velocityStateCode || '29').slice(0, 2);
+    const isInterState = sellerState !== vendorState;
+    igst = isInterState ? totalGst : 0;
+    cgst = isInterState ? 0 : round2(totalGst / 2);
+    sgst = isInterState ? 0 : round2(totalGst - cgst);
+  }
 
-  // Determine service month: resolved AWB manifest dates -> VAS dates -> early-month previous month -> invoice month
-  let period: string | null = null;
-  if (params.resolvePeriodForAwbs && awbs.length > 0) {
+  // Determine service month: PDF Invoice Period -> resolved AWB manifest dates -> VAS dates -> early-month previous month -> invoice month
+  let period: string | null = pdfBill?.period || null;
+  if (!period && params.resolvePeriodForAwbs && awbs.length > 0) {
     period = await params.resolvePeriodForAwbs([...new Set(awbs)]);
   }
   if (!period && vasMonths.length > 0) {
@@ -438,7 +523,7 @@ export async function parseVelocityInvoiceEmailAndXlsx(params: {
     igst,
     cgst,
     sgst,
-    totalAmount: emailAmount ?? totalAmount,
+    totalAmount: finalTotal,
     note: `Fetched automatically from Velocity Gmail (${sheetNotes.join(', ') || 'email'})`,
     lines,
     awbs: [...new Set(awbs)],
@@ -459,6 +544,9 @@ function extractBodyText(payload: any): string {
     .join('\n')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
+    .replace(/&#8377;|&#x20b9;/gi, '₹')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -477,7 +565,7 @@ function collectAttachments(part: any): Array<{ filename: string; attachmentId: 
 async function resolveServicePeriodFromDbAwbs(awbs: string[]): Promise<string | null> {
   if (!awbs.length) return null;
   const shipments = await prisma.shipment.findMany({
-    where: { waybillNumber: { in: awbs.slice(0, 500) } },
+    where: { waybillNumber: { in: awbs.slice(0, 2000) } },
     select: { omsManifestedAt: true, createdAt: true },
   });
   if (!shipments.length) return null;
@@ -507,7 +595,8 @@ async function saveSyncedBill(
   parsed: ParsedProviderBill,
   result: ProviderBillSyncResult,
   files: BillFile[] = [],
-  createdBy = 'gmail-bill-sync'
+  createdBy = 'gmail-bill-sync',
+  mergeDocuments = false
 ): Promise<void> {
   const validated = validateProviderInvoice(parsed);
   const closed = await prisma.monthlyClosingSnapshot.findUnique({ where: { period: validated.period } });
@@ -526,7 +615,7 @@ async function saveSyncedBill(
   const existing = await prisma.providerInvoice.findUnique({
     where: { provider_invoiceNumber: { provider: validated.provider, invoiceNumber: validated.invoiceNumber } },
   });
-  const documents = [];
+  const documents: Array<{ path: string; fileName: string; contentType: string }> = [];
   for (const file of files) {
     try {
       documents.push(await storeBillFile(parsed, file));
@@ -535,11 +624,22 @@ async function saveSyncedBill(
       result.errors.push(`${parsed.provider} ${parsed.invoiceNumber}: ${file.fileName} was not stored in Firebase (${err.message})`);
     }
   }
+  let finalDocuments: typeof documents | undefined;
+  if (documents.length && (documents.length === files.length || !existing?.documents)) {
+    if (mergeDocuments && Array.isArray(existing?.documents)) {
+      const prior = (existing.documents as typeof documents).filter(
+        (d) => !documents.some((n) => n.path === d.path || n.fileName === d.fileName)
+      );
+      finalDocuments = [...prior, ...documents];
+    } else {
+      finalDocuments = documents;
+    }
+  }
   const data = {
     ...validated,
     ...(parsed.lines?.length ? { lines: parsed.lines as unknown as Prisma.InputJsonValue } : {}),
     // A copy that failed on a re-fetch must not drop a file stored earlier.
-    ...(documents.length && (documents.length === files.length || !existing?.documents) ? { documents } : {}),
+    ...(finalDocuments ? { documents: finalDocuments } : {}),
   };
   await prisma.providerInvoice.upsert({
     where: { provider_invoiceNumber: { provider: validated.provider, invoiceNumber: validated.invoiceNumber } },
@@ -652,12 +752,13 @@ export async function syncProviderBillsFromGmail(options: {
             const xlsxAtt = atts.find((a) => /\.xlsx$/i.test(a.filename));
             const xlsxBuf = xlsxAtt ? await download(xlsxAtt) : null;
             const pdfAtt = atts.find((a) => /\.pdf$/i.test(a.filename));
-            if (pdfAtt) await download(pdfAtt);
+            const pdfBuf = pdfAtt ? await download(pdfAtt) : null;
             const body = extractBodyText(payload);
             const vParsed = await parseVelocityInvoiceEmailAndXlsx({
               subject,
               emailBody: body,
               xlsxBuffer: xlsxBuf,
+              pdfBuffer: pdfBuf,
               resolvePeriodForAwbs: resolveServicePeriodFromDbAwbs,
             });
             vParsed.awbs.forEach((a) => collectedVelocityAwbs.add(a));
@@ -709,20 +810,61 @@ export async function syncProviderBillsFromGmail(options: {
   return result;
 }
 
-/** Read a PhonePe or Easebuzz invoice PDF someone uploaded, store it and record the bill. */
-export async function importUploadedBill(fileName: string, buffer: Buffer, createdBy?: string) {
-  if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('Upload the invoice as a PDF.');
-  const text = extractPdfText(buffer);
+/** Read a PhonePe, Easebuzz, or Velocity invoice PDF (or Velocity itemised .xlsx), store it and record the bill. */
+export async function importUploadedBill(fileName: string, buffer: Buffer, createdBy?: string, fallbackPeriod?: string) {
+  const isPdf = buffer.subarray(0, 5).equals(Buffer.from('%PDF-'));
+  const isXlsx = buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) && /\.xlsx$/i.test(fileName);
+  if (!isPdf && !isXlsx) throw new Error('Upload a PDF invoice or a Velocity itemised_bill .xlsx file.');
+
   let parsed: ParsedProviderBill;
-  if (/PhonePe/i.test(text)) parsed = parsePhonePeInvoicePdf(buffer);
-  else if (/Easebuzz/i.test(text)) parsed = parseEasebuzzGstInvoicePdf(buffer, { subject: fileName });
-  else throw new Error('Only PhonePe and Easebuzz invoice PDFs can be read. Enter other bills with the form.');
+  if (isPdf) {
+    const text = extractPdfText(buffer);
+    if (/PhonePe/i.test(text)) parsed = parsePhonePeInvoicePdf(buffer);
+    else if (/Easebuzz/i.test(text)) parsed = parseEasebuzzGstInvoicePdf(buffer, { subject: fileName });
+    else if (/White Wizard|Velocity/i.test(text)) parsed = parseVelocityInvoicePdf(buffer);
+    else throw new Error('Only PhonePe, Easebuzz and Velocity invoice PDFs can be read. Enter other bills with the form.');
+  } else {
+    const invNo = extractVelocityInvoiceNumberFromFileName(fileName);
+    if (!invNo) throw new Error('Could not read the Velocity invoice number from this Excel filename (expected e.g. itemised_bill_SF_0127_2486.xlsx).');
+    const existing = await prisma.providerInvoice.findUnique({
+      where: { provider_invoiceNumber: { provider: 'VELOCITY', invoiceNumber: invNo } },
+    });
+    const fallbackDate = existing
+      ? toIstYmd(existing.invoiceDate)
+      : fallbackPeriod
+        ? `${shiftMonth(fallbackPeriod, 1)}-01`
+        : toIstYmd(new Date());
+    const vParsed = await parseVelocityInvoiceEmailAndXlsx({
+      subject: `#${invNo}`,
+      emailBody: `Invoice Number ${invNo} Invoice Date ${fallbackDate}`,
+      xlsxBuffer: buffer,
+      resolvePeriodForAwbs: async (awbs) => existing?.period || (await resolveServicePeriodFromDbAwbs(awbs)) || fallbackPeriod || null,
+    });
+    parsed = existing
+      ? {
+          ...vParsed,
+          period: existing.period,
+          invoiceDate: toIstYmd(existing.invoiceDate),
+          // Keep exact PDF/entered tax summary when within ₹1 of XLSX lines, while attaching all parcel lines.
+          ...(Math.abs(Number(existing.totalAmount) - vParsed.totalAmount) <= 1.0
+            ? {
+                taxableAmount: Number(existing.taxableAmount),
+                igst: Number(existing.igst),
+                cgst: Number(existing.cgst),
+                sgst: Number(existing.sgst),
+                totalAmount: Number(existing.totalAmount),
+              }
+            : {}),
+          note: `Uploaded Velocity itemised Excel (${vParsed.lines?.length || 0} parcel lines)`,
+        }
+      : { ...vParsed, note: `Uploaded Velocity itemised Excel (${vParsed.lines?.length || 0} parcel lines)` };
+  }
 
   const result: ProviderBillSyncResult = {
     success: true, configured: true, scanned: 1, imported: 0, updated: 0, skippedClosed: 0, skippedHistorical: 0, bills: [], errors: [],
   };
-  await saveSyncedBill(parsed, result, [{ fileName, buffer }], createdBy);
+  await saveSyncedBill(parsed, result, [{ fileName, buffer }], createdBy, true);
   if (result.skippedClosed) throw new Error(`Accounting period ${parsed.period} is closed`);
   const { period, invoiceNumber, totalAmount, provider } = parsed;
-  return { provider, period, invoiceNumber, totalAmount, warning: result.errors[0] || null };
+  return { provider, period, invoiceNumber, totalAmount, linesCount: parsed.lines?.length || 0, warning: result.errors[0] || null };
 }

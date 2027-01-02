@@ -249,9 +249,9 @@ function ProviderBillsTab({ month }: { month: string }) {
   })
 
   const upload = useMutation({
-    mutationFn: uploadProviderBill,
+    mutationFn: (file: File) => uploadProviderBill(file, month),
     onSuccess: (bill) => {
-      toast.toast('success', `${bill.provider} bill ${bill.invoiceNumber} saved for ${bill.period}: ${formatMoney(bill.totalAmount)}.`)
+      toast.toast('success', `${bill.provider} bill ${bill.invoiceNumber} saved for ${bill.period}: ${formatMoney(bill.totalAmount)}${bill.linesCount ? ` (${bill.linesCount} parcel lines)` : ''}.`)
       if (bill.warning) toast.toast('error', bill.warning)
       queryClient.invalidateQueries({ queryKey: ['provider-bills'] })
       queryClient.invalidateQueries({ queryKey: ['pack-checks'] })
@@ -305,10 +305,10 @@ function ProviderBillsTab({ month }: { month: string }) {
           Purchase voucher for the bill and a Journal that cancels it against the charges already deducted, so the provider ledger closes to zero.
         </p>
         <div style={{ marginBottom: '12px' }}>
-          <FormField label="Upload a PhonePe or Easebuzz invoice PDF">
+          <FormField label="Upload a provider bill (PhonePe / Easebuzz / Velocity PDF or Velocity itemised .xlsx)">
             <input
               type="file"
-              accept="application/pdf"
+              accept="application/pdf,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               disabled={upload.isPending}
               onChange={(e) => {
                 const file = e.target.files?.[0]
@@ -316,7 +316,7 @@ function ProviderBillsTab({ month }: { month: string }) {
                 if (file) upload.mutate(file)
               }}
             />
-            <small className="field-hint">{upload.isPending ? 'Reading the invoice…' : 'The number, date and amounts are read from the PDF and the file is stored privately.'}</small>
+            <small className="field-hint">{upload.isPending ? 'Reading the invoice…' : 'Number, date, GST split and Velocity parcel lines are read automatically and the file is stored privately.'}</small>
           </FormField>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', alignItems: 'end' }}>

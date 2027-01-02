@@ -23,7 +23,7 @@ beforeEach(() => {
   });
   db.warehousePickupBatch.update.mockImplementation(async ({ data }: any) => (row = { ...row, ...data }));
   db.shipment.findMany.mockResolvedValue([{ id: 1, orderId: 11, waybillNumber: 'W1' }, { id: 2, orderId: 12, waybillNumber: 'W2' }]);
-  db.shipment.findUnique.mockResolvedValue({ id: 1, orderId: 11, manifestedByOms: true, courier: 'Delhivery', status: 'CREATED', waybillNumber: 'W1', pickupBatchKey: null, order: { status: 'DISPATCHED', shopifyCreatedAt: now } });
+  db.shipment.findUnique.mockResolvedValue({ id: 1, orderId: 11, manifestedByOms: true, courier: 'Delhivery', status: 'CREATED', waybillNumber: 'W1', pickupBatchKey: null, order: { status: 'DISPATCHED', shopifyCreatedAt: new Date(Math.max(now.getTime(), config.shopify.syncStartDate.getTime())) } });
   db.shipment.updateMany.mockResolvedValue({ count: 1 });
   db.pickupRequest.findFirst.mockResolvedValue(null);
   request.mockResolvedValue({ success: true, pickupId: 'PUR1', message: 'Scheduled' });

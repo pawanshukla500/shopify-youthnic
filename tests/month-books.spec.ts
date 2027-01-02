@@ -107,6 +107,36 @@ describe("a courier's itemised bill", () => {
     });
   });
 
+  it('maps exchange replacements (-EX-FWD, -EX-FWD-R1), split parcels (-P2) and blank-ref reverse returns', () => {
+    const extOrders = [
+      {
+        shopifyOrderName: '#26YOU6924',
+        shipment: { waybillNumber: 'VELP-FWD', forwardCharge: 37.76, rtoCharge: null },
+        returns: [{ returnWaybillNumber: 'VELR-RET', shippingCharge: 118, exchangeForwardAwb: 'VELP-EX' }],
+      },
+      {
+        shopifyOrderName: '#26YOU6731',
+        shipment: { waybillNumber: 'VELP-P1', forwardCharge: 53.1, rtoCharge: null },
+        returns: [],
+      },
+    ];
+    const replacementShipments = new Map<string, any>([
+      ['VELP-EX', { waybillNumber: 'VELP-EX', forwardCharge: 37.76, rtoCharge: null, order: { shopifyOrderName: '#26YOU6924-EX-FWD' } }],
+    ]);
+    const extInvoices = [{
+      provider: 'VELOCITY', period: '2026-12', invoiceNumber: 'SF/0127/2486', invoiceDate: IST('2027-01-01'),
+      lines: [
+        { awb: 'VELP-EX', ref: '26YOU6924-EX-FWD', kind: 'Exchange', total: 37.76, gst: 5.76 },
+        { awb: 'VELP-EX-R1', ref: '#26YOU6924-EX-FWD-R1', kind: 'Exchange', total: 31.86, gst: 4.86 },
+        { awb: 'VELP-P2', ref: '#26YOU6731-P2', kind: 'Forward', total: 53.1, gst: 8.1 },
+        { awb: 'VELR-RET', ref: '', kind: 'Reverse', total: 118, gst: 18 },
+      ],
+    }] as any;
+    const { charges, checks } = applyBillLines([], { orders: extOrders, invoices: extInvoices, replacementShipments }, '2026-12');
+    expect(charges.map((c) => c.orderNo)).toEqual(['#26YOU6924', '#26YOU6924', '#26YOU6731', '#26YOU6924']);
+    expect(checks.get('VELOCITY')).toEqual({ matched: 4, notFound: [], differs: [] });
+  });
+
   it('leaves a month without an itemised bill alone', () => {
     expect(applyBillLines(ours, { orders, invoices }, '2027-02').charges).toBe(ours);
   });

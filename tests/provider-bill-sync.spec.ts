@@ -38,8 +38,11 @@ vi.mock('axios', () => ({
 import { config } from '../src/config';
 import {
   extractPdfText,
+  extractVelocityInvoiceNumberFromFileName,
+  importUploadedBill,
   parseEasebuzzGstInvoicePdf,
   parseVelocityInvoiceEmailAndXlsx,
+  parseVelocityInvoicePdf,
   syncProviderBillsFromGmail,
 } from '../src/modules/accounts/provider-bill-sync.service';
 
@@ -166,6 +169,72 @@ describe('Easebuzz & Velocity automated provider bill parsing', () => {
         xlsxBuffer: xlsx,
       })
     ).rejects.toThrow(/differs from email/);
+  });
+
+  it('reconciles <=₹1 paise rounding drift between Velocity XLSX lines and email total so validation passes', async () => {
+    const xlsx = await makeVelocityXlsx({ includeVas: true }); // XLSX total = 75.38, GST = 11.50
+    const parsed = await parseVelocityInvoiceEmailAndXlsx({
+      subject: 'New Invoice from Velocity Shipping #SF/0127/2486',
+      emailBody: 'Invoice Number SF/0127/2486 Invoice Date 01-Jan-2027 Invoice Amount ₹ 75.46',
+      xlsxBuffer: xlsx,
+    });
+    expect(parsed.totalAmount).toBe(75.46);
+    expect(Number((parsed.taxableAmount + parsed.igst).toFixed(2))).toBe(75.46);
+  });
+
+  it('parses Velocity Tax Invoice PDF including Invoice Period and exact IGST summary', () => {
+    const pdf = makeCompressedPdf(`
+      BT
+      (White Wizard Technologies Pvt. Ltd.) Tj
+      (TAX INVOICE) Tj
+      (Invoice Period: 01/12/2026 to 31/12/2026) Tj
+      (Invoice No.: SF/0127/2486) Tj
+      (Invoice Date: 01/01/2027) Tj
+      (996812 Velocity Freight Charges 29,586.54) Tj
+      (IGST \\(18%\\) 5,325.58) Tj
+      (Grand Total Value 34,912.12) Tj
+      ET
+    `);
+    expect(parseVelocityInvoicePdf(pdf)).toMatchObject({
+      provider: 'VELOCITY',
+      period: '2026-12',
+      invoiceNumber: 'SF/0127/2486',
+      invoiceDate: '2027-01-01',
+      taxableAmount: 29586.54,
+      igst: 5325.58,
+      cgst: 0,
+      sgst: 0,
+      totalAmount: 34912.12,
+    });
+  });
+
+  it('extracts Velocity invoice numbers from itemised_bill filenames and imports uploaded XLSX + PDF merging documents', async () => {
+    expect(extractVelocityInvoiceNumberFromFileName('itemised_bill_SF_0127_2486.xlsx')).toBe('SF/0127/2486');
+    const xlsx = await makeVelocityXlsx({ includeVas: true });
+    prismaStub.providerInvoice.findUnique.mockResolvedValue({
+      provider: 'VELOCITY',
+      period: '2026-12',
+      invoiceNumber: 'SF/0127/2486',
+      invoiceDate: new Date('2027-01-01T00:00:00+05:30'),
+      taxableAmount: 63.88,
+      igst: 11.5,
+      cgst: 0,
+      sgst: 0,
+      totalAmount: 75.38,
+      documents: [{ path: 'bills/velocity/2026-12/existing.pdf', fileName: 'SF_0127_2486.pdf', contentType: 'application/pdf' }],
+    });
+    const res = await importUploadedBill('itemised_bill_SF_0127_2486.xlsx', xlsx, 'ops@youthnic.com', '2026-12');
+    expect(res).toMatchObject({
+      provider: 'VELOCITY',
+      period: '2026-12',
+      invoiceNumber: 'SF/0127/2486',
+      totalAmount: 75.38,
+      linesCount: 3,
+    });
+    const upsertArg = prismaStub.providerInvoice.upsert.mock.calls[0][0];
+    expect(upsertArg.update.lines).toHaveLength(3);
+    expect(upsertArg.update.documents).toHaveLength(2);
+    expect(upsertArg.update.documents.map((d: any) => d.fileName)).toEqual(['SF_0127_2486.pdf', 'itemised_bill_SF_0127_2486.xlsx']);
   });
 });
 

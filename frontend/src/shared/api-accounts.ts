@@ -604,10 +604,10 @@ export async function saveProviderBill(payload: ProviderBillInput): Promise<unkn
   return response.data
 }
 
-/** Read and record an uploaded PhonePe or Easebuzz invoice PDF. */
-export async function uploadProviderBill(file: File): Promise<{ provider: ProviderCode; period: string; invoiceNumber: string; totalAmount: number; warning: string | null }> {
+/** Read and record an uploaded PhonePe, Easebuzz, or Velocity invoice PDF or Velocity itemised .xlsx. */
+export async function uploadProviderBill(file: File, period?: string): Promise<{ provider: ProviderCode; period: string; invoiceNumber: string; totalAmount: number; linesCount?: number; warning: string | null }> {
   const contentBase64 = await fileToBase64(file)
-  const response = await api.post('/api/accounts/provider-bills/upload', { fileName: file.name, contentBase64 })
+  const response = await api.post('/api/accounts/provider-bills/upload', { fileName: file.name, contentBase64, period })
   return response.data
 }
 
